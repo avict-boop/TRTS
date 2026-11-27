@@ -118,3 +118,37 @@ def test_turkish_mandatory_disclaimer_is_not_a_claim():
     text = ("Takviye edici gıdalar ilaç değildir. Hastalıkların önlenmesi veya tedavi edilmesi "
             "amacıyla kullanılmaz.")
     assert "medical_claim" not in codes(analyze(product_from_text("Çinko 10 mg", label_text=text)))
+
+
+# --- реальная этикетка (текст, распознанный с фото «Просеив Ф») -------------------------
+def test_real_label_from_photo():
+    from bad_checker.parser import fix_ocr_text
+    text = fix_ocr_text((Path(__file__).parent / "fixtures" / "proceive_ocr.txt").read_text(encoding="utf-8"))
+    r = analyze(product_from_text(text))
+    c = codes(r)
+    # зарегистрированный продукт: нет ложных нарушений
+    assert r.count(__import__("bad_checker.models", fromlist=["Level"]).Level.CRITICAL) == 0, c
+    assert "label_not_drug" not in c          # «Не является лекарством»
+    assert "sgr_found" in c and "sgr_suspicious" not in c   # армянский номер AM.01.01.01.003…
+    assert "no_upper:vit_b12" in c            # B12 25 мкг — ВДУ не установлен, не нарушение
+    names = [i.name for i in r.product.ingredients]
+    assert "тримагния цитрат" in names and "колекальциферол" in names
+    assert {"Магний", "Витамин B6", "Селен", "Витамин B12"} <= set(names)
+
+
+def test_table_two_columns_and_label_pct():
+    from bad_checker.parser import split_segment
+    got = [(i.name, i.amount, i.unit, i.label_pct) for i in split_segment("Мио-инозитол] 2000 мг 400% *|| Астаксантин | 1 мг | 50% *")]
+    assert got == [("Мио-инозитол", 2000, "мг", 400), ("Астаксантин", 1, "мг", 50)]
+
+
+def test_amount_cross_check_with_label_pct():
+    r = analyze(product_from_text("Состав: магний; цинк; селен; кальций\nМагний 196 мг 25% *\nЦинк 15 мг 125% *"))
+    c = codes(r)
+    assert "amount_check:magnesium" in c and "amount_check:zinc" not in c
+
+
+def test_ocr_fixes():
+    from bad_checker.parser import fix_ocr_text
+    assert fix_ocr_text("Сосгав: x\nМагний 100 м! 25%\nКоэнзим 010\nВитамин BE 5мг\nСелен 50 мкr") == \
+        "Состав: x\nМагний 100 мг 25%\nКоэнзим Q10\nВитамин B6 5 мг\nСелен 50 мкг"

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from bad_checker import analyze
-from bad_checker.parser import product_from_text
+from bad_checker.parser import fix_ocr_text, product_from_text
 
 ROOT = Path(__file__).parent.parent
 NODE = shutil.which("node")
@@ -31,15 +31,19 @@ CASES = [
     {"text": (ROOT / "examples" / "tr_label.txt").read_text(encoding="utf-8"), "units_per_day": 2},
     {"text": "BİLEŞENLER: Demir (demir bisglisinat) 14 mg; Bakır 1 mg; İyot 150 mcg; Kenevir yağı 100 mg; Sinameki 50 mg\n"
              "Bu ürün hastalıkları tedavi eder ve şifa verir."},
+    {"text": (ROOT / "tests" / "fixtures" / "proceive_ocr.txt").read_text(encoding="utf-8"), "ocr": True},
+    {"text": "Магний 196 м! 25% *|| Витамин BE 5мг | 250% * **\nКоэнзим 010 100 Mr 333%\nВитамин 03 15 мкr (600 МЕ) 150%",
+     "ocr": True},
     {"text": ""},
 ]
 
 
 def python_result(c):
-    p = product_from_text(c["text"], units_per_day=c.get("units_per_day", 1))
+    text = fix_ocr_text(c["text"]) if c.get("ocr") else c["text"]
+    p = product_from_text(text, units_per_day=c.get("units_per_day", 1))
     r = analyze(p)
-    return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings),
-            "ingredients": [[i.name, i.amount, i.unit] for i in p.ingredients],
+    return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
+            "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],
             "nutrients": [[n.nutrient_id, round(n.daily_amount, 6)] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings)}
 
@@ -51,6 +55,7 @@ def test_js_engine_matches_python():
     js = json.loads(out.stdout)
     for case, js_r in zip(CASES, js):
         py_r = python_result(case)
+        assert js_r["fixed"] == py_r["fixed"], case["text"][:60]
         assert js_r["ingredients"] == py_r["ingredients"], case["text"][:60]
         assert js_r["codes"] == py_r["codes"], case["text"][:60]
         assert js_r["nutrients"] == py_r["nutrients"], case["text"][:60]

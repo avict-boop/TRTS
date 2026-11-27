@@ -74,3 +74,24 @@ def test_service_worker_caches_existing_files():
             continue
         base = ROOT / "bad_checker" if f.startswith("data/") else ROOT / "site"
         assert (base / f).exists(), f
+
+
+def test_api_debug_log(server):
+    body = json.dumps({"composition_text": "Состав:\nЦинк 10 мг\nЭфедра 5 мг", "debug": True}).encode()
+    req = urllib.request.Request(server + "/api/analyze", data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        res = json.loads(r.read())
+    log = "\n".join(res["debug_log"])
+    for expected in ("Блок состава", "компонент: «Цинк»", "нормируемое вещество: zinc", "ЗАПРЕЩЁННЫЙ", "Итог:"):
+        assert expected in log, expected
+
+
+def test_cli_debug_flag(tmp_path, capsys):
+    from bad_checker.cli import main
+    f = tmp_path / "label.txt"
+    f.write_text("Состав:\nВитамин C 900 мг", encoding="utf-8")
+    log_file = tmp_path / "debug.log"
+    code = main([str(f), "--debug", "--log-file", str(log_file)])
+    assert code == 2
+    text = log_file.read_text(encoding="utf-8")
+    assert "vit_c" in text and "900 мг" in text and "Итог: НЕ СООТВЕТСТВУЕТ" in text

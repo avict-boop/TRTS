@@ -8,11 +8,13 @@ const engine = createEngine({ prohibited: load("prohibited"), nutrients: load("n
   additives: load("additives"), rules: load("rules") });
 const cases = JSON.parse(fs.readFileSync(0, "utf8"));
 const out = cases.map((c) => {
-  const p = engine.productFromText(c.text, { units_per_day: c.units_per_day ?? 1,
-    label_text: c.label_text ?? c.text });
+  const text = c.ocr ? engine.fixOcrText(c.text) : c.text;
+  const p = engine.productFromText(text, { units_per_day: c.units_per_day ?? 1,
+    label_text: c.label_text ?? text });
   const r = engine.analyze(p);
   return { verdict: r.verdict, codes: r.findings.map((f) => f.code).sort(),
-    ingredients: r.ingredients.map((i) => [i.name, i.amount, i.unit]),
+    fixed: text,
+    ingredients: p.ingredients.map((i) => [i.name, i.amount, i.unit, i.label_pct ?? null]),
     nutrients: r.nutrients.map((n) => [n.nutrient_id, +n.daily_amount.toFixed(6)]),
     messages: r.findings.map((f) => f.message).sort() };
 });

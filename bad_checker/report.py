@@ -34,7 +34,7 @@ def to_text(report: Report) -> str:
         for n in report.nutrients:
             over = times(n.ratio_upper) if n.ratio_upper > 1 else "—"
             lines.append(f"  {n.name[:27]:<28}{n.daily_amount:>9.4g} {n.unit:<3}"
-                         f"{n.pct_adequate:>7.0f}%  {n.pct_upper:>6.0f}%  {over}")
+                         f"{n.pct_adequate:>7.0f}%  {'—' if n.upper is None else f'{n.pct_upper:.0f}%':>7}  {over}")
         lines.append("")
     for f in _sorted(report):
         lines.append(f"[{f.level.label}] {f.message}")
@@ -51,7 +51,7 @@ def to_markdown(report: Report) -> str:
         out += ["| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|"]
         for n in report.nutrients:
             over = f"**{times(n.ratio_upper)}**" if n.ratio_upper > 1 else "—"
-            out.append(f"| {n.name} | {n.daily_amount:.4g} {n.unit} | {n.pct_adequate:.0f}% | {n.pct_upper:.0f}% | {over} |")
+            out.append(f"| {n.name} | {n.daily_amount:.4g} {n.unit} | {n.pct_adequate:.0f}% | {'не уст.' if n.upper is None else f'{n.pct_upper:.0f}%'} | {over} |")
         out.append("")
     out.append("## Результаты проверки\n")
     for f in _sorted(report):

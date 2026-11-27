@@ -94,6 +94,7 @@ h3 { font-size: 16px; margin: 18px 0 8px; }
   border-radius: 999px; margin-top: 6px; }
 .badge.over { background: var(--crit); color: var(--surface); }
 .badge.fine { background: var(--ok-bg); color: var(--ok); }
+.badge.none { background: var(--info-bg); color: var(--info); }
 .meter { grid-column: 1 / -1; height: 6px; background: var(--line); border-radius: 3px; position: relative; margin-top: 6px; overflow: hidden; }
 .meter i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ok); border-radius: 3px; }
 .meter i.over { background: var(--crit); }
@@ -115,5 +116,11 @@ h3 { font-size: 16px; margin: 18px 0 8px; }
 .ingredients summary { cursor: pointer; }
 .ingredients li { margin: 2px 0; }
 .disclaimer { color: var(--muted); font-size: 12.5px; margin-top: 14px; }
+.debug { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; }
+.debug summary { cursor: pointer; color: var(--muted); font-size: 14px; min-height: 32px; display: flex; align-items: center; }
+.debug .actions { margin-top: 8px; }
+.debug .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
+.debug-log { margin: 10px 0 0; max-height: 60vh; overflow: auto; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .foot { color: var(--muted); font-size: 12.5px; padding-block: 0 24px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

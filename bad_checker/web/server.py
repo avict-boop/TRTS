@@ -7,16 +7,20 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import logging
 import re
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ..analyzer import analyze
+from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
+log = logging.getLogger("bad_checker.web")
 ROOT = Path(__file__).resolve().parent.parent.parent
 SITE = ROOT / "site"                                   # фронтенд (тот же, что на GitHub Pages)
 DATA = Path(__file__).resolve().parent.parent / "data"  # справочники
@@ -36,12 +40,26 @@ def ocr_status() -> dict:
 
 
 def handle_analyze(payload: dict) -> dict:
+    """Анализ по запросу API. С "debug": true в ответ добавляется журнал всех шагов (debug_log)."""
+    if payload.get("debug"):
+        with capture_logs() as records:
+            result = _handle_analyze(payload)
+        result["debug_log"] = records
+        return result
+    return _handle_analyze(payload)
+
+
+def _handle_analyze(payload: dict) -> dict:
+    t0 = time.time()
+    log.debug("Запрос: %s", {k: (f"<{len(v)} символов>" if isinstance(v, str) and len(v) > 200 else v)
+                             for k, v in payload.items()})
     ocr_text = ""
     image = payload.get("image")
     if image:
         m = re.match(r"data:image/[\w.+-]+;base64,(.*)", image, re.S)
         raw = base64.b64decode(m.group(1) if m else image)
-        ocr_text = image_to_text(raw)
+        log.debug("Фото: %d байт", len(raw))
+        ocr_text = image_to_text(raw, langs=payload.get("langs"))
 
     composition = (payload.get("composition_text") or "").strip()
     label = (payload.get("label_text") or "").strip()
@@ -60,6 +78,7 @@ def handle_analyze(payload: dict) -> dict:
     result = to_dict(report)
     result["ocr_text"] = ocr_text
     result["markdown"] = to_markdown(report)
+    log.info("Анализ «%s»: %s за %.2f с", product.name, report.verdict, time.time() - t0)
     return result
 
 
@@ -105,15 +124,18 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError) as e:
             self._json(400, {"error": f"Некорректные данные: {e}"})
 
-    def log_message(self, fmt, *args):  # тише в консоли
-        print(f"[web] {self.address_string()} {fmt % args}")
+    def log_message(self, fmt, *args):
+        log.info("%s %s", self.address_string(), fmt % args)
 
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="bad_checker.web", description="Веб-интерфейс анализатора БАД")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--debug", action="store_true", help="подробный журнал всех шагов анализа в консоль")
+    ap.add_argument("--log-file", help="дополнительно записать журнал в файл")
     args = ap.parse_args(argv)
+    setup_logging(logging.DEBUG if args.debug else logging.INFO, args.log_file)
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Анализатор БАД: http://{args.host}:{args.port}  (Ctrl+C — остановить)")
     try:

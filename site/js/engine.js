@@ -14,16 +14,20 @@
   const UB = `(?:(?<!${W})(?=${W})|(?<=${W})(?!${W}))`;
   /** Python-регэксп (\b, \w — Unicode) → JS RegExp. */
   function pyRe(src, flags = "") {
-    let out = "", i = 0;
+    let out = "", i = 0, inClass = false;
     while (i < src.length) {
       const c = src[i];
       if (c === "\\" && i + 1 < src.length) {
         const n = src[i + 1];
-        if (n === "b") out += UB;
-        else if (n === "w") out += W;
+        if (n === "b" && !inClass) out += UB;
+        else if (n === "w") out += inClass ? "\\p{L}\\p{N}_" : W;
         else out += c + n;
         i += 2;
-      } else { out += c; i += 1; }
+        continue;
+      }
+      if (c === "[" && !inClass) inClass = true;
+      else if (c === "]" && inClass) inClass = false;
+      out += c; i += 1;
     }
     return new RegExp(out, "u" + flags);
   }
@@ -86,31 +90,110 @@
     return { name, amount: toFloat(m.groups.num, m.groups.unit), unit, raw };
   }
 
-  function makeTextTools(rules) {
+  const NAME_JUNK_LEAD = /^(?:[\s|*'"‘’“”`~^°•·_\-–—:;,.\][{}<>!]+|\d+(?:[.,]\d+)?\s*%\s*[*^]*)+/u;
+  const NAME_JUNK_TAIL = /[\s|*'"‘’“”`~^°•·_\-–—:;,([{<!\]}]+$/u;
+  const NAME_LONE_DIGIT = /^\d\s+(?=[A-ZА-ЯЁ])/u; // «1 Магний» — рамка таблицы, распознанная как цифра
+  const AMOUNT_RE_G = new RegExp(AMOUNT_RE.source, "giu");
+
+  const PCT_AFTER_RE = /^[\s|*]*(?:\([^)]{0,20}\)\s*)?(\d{1,4}(?:[.,]\d+)?)\s*%/u;
+  function pctAfter(segment, pos) {
+    const m = PCT_AFTER_RE.exec(segment.slice(pos, pos + 40));
+    return m ? parseFloat(m[1].replace(",", ".")) : null;
+  }
+
+  function cleanName(name) {
+    if (name.includes("|")) {
+      const cells = name.split("|").filter((c) => strip(c, " \t*%.,;:_-"));
+      name = cells.length ? cells[cells.length - 1] : "";
+    }
+    name = name.replace(/\|/g, " ").replace(NAME_JUNK_LEAD, "").replace(NAME_JUNK_TAIL, "").replace(NAME_LONE_DIGIT, "");
+    return name.replace(/\s+/g, " ").trim();
+  }
+  const joinHyphenated = (t) => t.replace(/([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])/gu, "$1");
+
+  function makeTextTools(rules, L) {
     const head = pyRe(rules.composition_head, "i");
     const section = pyRe(rules.label_section, "i");
     const headSticky = pyRe("^(?:" + rules.composition_head.replace(/^\^/, "") + ")", "i");
+    const ocrFixes = (rules.ocr_fixes || []).map((f) => ({
+      re: pyRe(f.pattern, "g" + ((f.flags || "").includes("i") ? "i" : "")),
+      repl: f.replace.replace(/\\(\d)/g, "$$$1"), note: f.note || f.pattern,
+    }));
+
+    function splitSegment(segment) {
+      segment = strip(segment, " \t.;,");
+      const matches = [...segment.matchAll(AMOUNT_RE_G)];
+      if (matches.length <= 1) {
+        const ing = parseIngredient(segment);
+        if (!ing) return [];
+        ing.name = cleanName(ing.name) || ing.name;
+        if (!strip(ing.name, " \t.;,|*")) return [];
+        ing.label_pct = matches.length ? pctAfter(segment, matches[0].index + matches[0][0].length) : null;
+        return [ing];
+      }
+      const out = [];
+      let prev = 0;
+      for (const m of matches) {
+        const name = cleanName(segment.slice(prev, m.index));
+        prev = m.index + m[0].length;
+        if (!name) { L(`  пропущено количество без названия «${m[0]}» (альтернативная запись)`); continue; }
+        out.push({ name, amount: toFloat(m.groups.num, m.groups.unit), unit: UNIT_ALIASES[m.groups.unit.toLowerCase()],
+          raw: `${name} ${m[0]}`, label_pct: pctAfter(segment, m.index + m[0].length) });
+      }
+      L(`  строка таблицы разделена на ${out.length} компонент(а): ${out.map((i) => i.raw).join(" | ")}`);
+      return out;
+    }
 
     function parseCompositionText(text) {
-      const parts = [];
-      for (let line of String(text).split(/\r?\n/)) {
-        line = line.replace(headSticky, "");
-        parts.push(...line.split(";"));
+      text = joinHyphenated(String(text));
+      const lines = text.split(/\r?\n/).map((l) => l.replace(headSticky, ""));
+      const result = [];
+      if ((text.match(/;/g) || []).length >= 3) {
+        let end = lines.findIndex((l, i) => /\.$/.test(l.trimEnd()) && lines.slice(0, i + 1).join(" ").includes(";"));
+        if (end < 0) end = lines.reduce((acc, l, i) => (l.includes(";") ? i : acc), -1);
+        const region = lines.slice(0, end + 1).join(" "), rest = lines.slice(end + 1);
+        L(`Состав списком через «;»: строки 1–${end + 1} склеены, ${rest.length} строк после списка`);
+        // Делим по «;» и по запятым вне скобок (не «1,5»): OCR часто путает «;» и «,»
+        for (const part of region.split(/;|,(?!\d)(?![^();]*\))/u)) result.push(...splitSegment(part));
+        for (const line of rest) {
+          for (const ing of splitSegment(line)) {
+            if (ing.amount != null) result.push(ing);
+            else { L(`  строка без количества после списка пропущена: «${line.trim().slice(0, 80)}»`); break; }
+          }
+        }
+      } else {
+        L(`Состав построчно: ${lines.length} строк`);
+        for (const line of lines) for (const part of line.split(";")) result.push(...splitSegment(part));
       }
-      return parts.map(parseIngredient).filter(Boolean);
+      for (const i of result) L(`  компонент: «${i.name}» → ${i.amount == null ? "—" : i.amount} ${i.unit || ""}` +
+        (i.label_pct == null ? "" : ` (на этикетке ${i.label_pct}% АУП)`));
+      return result;
     }
     function extractComposition(text) {
       const lines = String(text).split(/\r?\n/);
       const start = lines.findIndex((l) => head.test(l));
-      if (start < 0) return text;
+      if (start < 0) { L(`Заголовок «Состав» не найден — разбирается весь текст (${lines.length} строк)`); return text; }
       const block = [];
-      for (const line of lines.slice(start)) {
-        if (block.length && section.test(line)) break;
-        block.push(line);
+      let stopped = false;
+      for (let i = start; i < lines.length; i++) {
+        if (block.length && section.test(lines[i])) {
+          L(`Блок состава: строки ${start + 1}–${i}; закончился на «${lines[i].trim().slice(0, 60)}»`);
+          stopped = true; break;
+        }
+        block.push(lines[i]);
       }
+      if (!stopped) L(`Блок состава: строки ${start + 1}–${lines.length} (до конца текста)`);
+      L(`Заголовок состава: «${lines[start].trim().slice(0, 80)}»`);
       return block.join("\n");
     }
-    return { parseCompositionText, extractComposition };
+    function fixOcrText(text) {
+      for (const f of ocrFixes) {
+        const n = (text.match(f.re) || []).length;
+        if (n) { text = text.replace(f.re, f.repl); L(`OCR-исправление «${f.note}»: ${n} раз`); }
+      }
+      return text;
+    }
+    return { parseCompositionText, extractComposition, fixOcrText };
   }
 
   // ---------- СГР -------------------------------------------------------------
@@ -136,7 +219,8 @@
     if (n.month < 1 || n.month > 12) out.push(`месяц выдачи «${String(n.month).padStart(2, "0")}» некорректен`);
     if (n.year > y || (n.year === y && n.month > mo)) out.push("дата выдачи в будущем");
     if (n.year < 2010) out.push("год выдачи раньше 2010 — свидетельства ЕАЭС выдаются с 2010 г.");
-    if (n.kind !== "11") out.push(`код вида продукции «${n.kind}» — для БАД обычно «11»; проверьте, что СГР выдано именно на БАД`);
+    // Структура кода проверена только для российских СГР; у Армении, Казахстана и др. своя нумерация.
+    if (n.country === "RU" && n.kind !== "11") out.push(`код вида продукции «${n.kind}» — для БАД обычно «11»; проверьте, что СГР выдано именно на БАД`);
     return out;
   }
   function malformedSgr(text) {
@@ -167,11 +251,14 @@
   const DISCLAIMER = "Результат носит справочный характер и не заменяет экспертизу и государственную " +
     "регистрацию (СГР). Справочники требуют сверки с актуальными редакциями нормативных актов.";
   const MASS = { "г": 1e6, "мг": 1e3, "мкг": 1 };
+  const OCR_CHECK_TOLERANCE = 0.35; // как в Python-версии
 
   // ---------- движок ------------------------------------------------------------
-  function createEngine(db) {
+  function createEngine(db, opts = {}) {
     const { prohibited, nutrients, additives, rules } = db;
-    const text = makeTextTools(rules);
+    let L = typeof opts.log === "function" ? opts.log : () => {};
+    const log = (msg) => L(msg);
+    const text = makeTextTools(rules, log);
     const minerals = new Set(rules.minerals);
 
     const stem = (w) => (w.length > 4 ? w.replace(/[аяыиоейьу]+$/u, "") : w);
@@ -189,18 +276,19 @@
     const nutrientAliases = nutrients.items
       .flatMap((n) => n.aliases.map((a) => [normalize(a), n]))
       .sort((a, b) => b[0].length - a[0].length)
-      .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])", "u"), n]);
+      .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])", "u"), n, a]);
     const labelReq = rules.label_requirements.map((r) => ({ ...r, res: r.patterns.map((p) => pyRe(p)) }));
     const claims = rules.medical_claims.map((p) => pyRe(p));
     const additiveRes = additives.items.map((item) => [item,
       new RegExp(`(?<![a-zа-я0-9])[eе][\\s-]?${item.code.slice(1)}(?![0-9])`, "u"),
       new RegExp("(?<![а-яa-z])" + esc(normalize(item.name)) + "(?![а-яa-z])", "u")]);
 
-    function findNutrient(name) {
+    function matchNutrient(name) {
       const t = normalize(name);
-      for (const [re, n] of nutrientAliases) if (re.test(t)) return n;
-      return null;
+      for (const [re, n, alias] of nutrientAliases) if (re.test(t)) return [n, alias];
+      return [null, null];
     }
+    const findNutrient = (name) => matchNutrient(name)[0];
     function convert(amount, unit, n) {
       if (unit === "МЕ") return n.iu_to_unit ? amount * n.iu_to_unit : null;
       if (unit in MASS && n.unit in MASS) return (amount * MASS[unit]) / MASS[n.unit];
@@ -211,6 +299,9 @@
       const p = { name: "Без названия", ingredients: [], units_per_day: 1, amounts_per_unit: true,
         unit_name: "порция", label_text: "", ...product };
       const findings = [], nutrientsOut = [];
+      log(`Анализ «${p.name}»: ${p.ingredients.length} компонентов, ${p.units_per_day} приёмов/сут, количества ` +
+        `${p.amounts_per_unit ? "на 1 приём" : "на сутки"}; текст этикетки ${(p.label_text || "").length} символов`);
+      const withAmount = new Set(p.ingredients.filter((i) => i.amount != null).map((i) => findNutrient(i.name)).filter(Boolean).map((n) => n.id));
       const add = (level, code, message, extra = {}) =>
         findings.push({ level, code, message, ingredient: extra.ingredient ?? null, basis: extra.basis ?? null });
 
@@ -218,21 +309,27 @@
       else if (!(p.units_per_day > 0)) add("critical", "bad_dose", "Суточная доза должна быть больше нуля");
       else {
         for (const ing of p.ingredients) {
+          log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
           checkProhibited(ing, add);
           checkAdditives(ing, add);
-          checkNutrient(ing, p, add, findings, nutrientsOut);
+          checkNutrient(ing, p, add, findings, nutrientsOut, withAmount);
         }
         checkFullText(p, add, findings);
         if (p.label_text) checkLabel(p.label_text, add);
         else add("info", "label_missing", "Текст этикетки не передан — проверка маркировки не выполнялась");
       }
-      return buildReport(p, findings, nutrientsOut);
+      const rep = buildReport(p, findings, nutrientsOut);
+      log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +
+        `инфо ${rep.counts.info}, ok ${rep.counts.ok})`);
+      return rep;
     }
 
     function checkProhibited(ing, add) {
       const t = normalize(ing.raw || ing.name);
       for (const [item, pats] of prohibitedPats) {
-        if (pats.some((re) => re.test(t))) {
+        const hit = pats.map((re) => t.match(re)).find(Boolean);
+        if (hit) {
+          log(`  ЗАПРЕЩЁННЫЙ/ОГРАНИЧЕННЫЙ: «${ing.name}» → ${item.id} (совпадение «${hit[0]}»)`);
           const sev = item.severity || "critical";
           const verb = sev === "critical" ? "запрещён для использования в БАД" : "ограничен — требует проверки";
           add(sev, `prohibited:${item.id}`, `Компонент «${ing.name}» (${item.category}) ${verb}. ${item.note}`,
@@ -244,23 +341,27 @@
       const t = normalize(ing.raw || ing.name);
       for (const [item, codeRe, nameRe] of additiveRes) {
         if (codeRe.test(t) || nameRe.test(t)) {
+          log(`  ПИЩЕВАЯ ДОБАВКА: «${ing.name}» → ${item.code}`);
           add(item.severity || "critical", `additive:${item.code}`,
             `Пищевая добавка ${item.code} (${item.name}): ${item.note}`,
             { ingredient: ing.name, basis: "ТР ТС 029/2012, прил. 2" });
         }
       }
     }
-    function checkNutrient(ing, p, add, findings, out) {
-      const n = findNutrient(ing.name);
+    function checkNutrient(ing, p, add, findings, out, withAmount) {
+      const [n, alias] = matchNutrient(ing.name);
       if (!n) {
+        log("  нет в справочнике нормируемых веществ");
         if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
           add("info", "unknown_ingredient",
             `«${ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе`,
             { ingredient: ing.name });
         return;
       }
+      log(`  нормируемое вещество: ${n.id} (синоним «${alias}»)`);
       if (ing.amount == null || !ing.unit) {
-        add("warning", "no_amount", `Для «${ing.name}» (${n.name}) не указано количество — невозможно сверить с ВДУ`,
+        if (withAmount.has(n.id)) { log("  количество указано в другом месте состава — пропускаю"); return; }
+        add("info", "no_amount", `Для «${ing.name}» (${n.name}) не указано количество — сверка с ВДУ не выполнялась`,
           { ingredient: ing.name });
         return;
       }
@@ -270,12 +371,21 @@
           { ingredient: ing.name });
         return;
       }
+      if (ing.label_pct && n.adequate) {
+        const expected = (ing.label_pct / 100) * n.adequate, dev = Math.abs(value - expected) / expected;
+        log(`  сверка с % АУП на этикетке: ${ing.label_pct}% → ≈${expected} ${n.unit}, распознано ${value} (расхождение ${Math.round(dev * 100)}%)`);
+        if (dev > OCR_CHECK_TOLERANCE)
+          add("warning", `amount_check:${n.id}`,
+            `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
+            `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
+      }
       const daily = p.amounts_per_unit ? value * p.units_per_day : value;
+      log(`  ${ing.amount} ${ing.unit} → ${value} ${n.unit} на приём → ${daily} ${n.unit}/сут; АУП ${n.adequate}, ВДУ ${n.upper}`);
       const res = {
         nutrient_id: n.id, name: n.name, ingredient: ing.name, daily_amount: daily, unit: n.unit,
         adequate: n.adequate, upper: n.upper,
-        pct_adequate: (100 * daily) / n.adequate, pct_upper: (100 * daily) / n.upper,
-        ratio_adequate: daily / n.adequate, ratio_upper: daily / n.upper,
+        pct_adequate: n.adequate ? (100 * daily) / n.adequate : 0, pct_upper: n.upper ? (100 * daily) / n.upper : 0,
+        ratio_adequate: n.adequate ? daily / n.adequate : 0, ratio_upper: n.upper ? daily / n.upper : 0,
       };
       out.push(res);
       const basis = nutrients._meta.short_source;
@@ -287,6 +397,14 @@
           `«${ing.name}»: похоже, указана масса соединения, а не элементарного вещества (${n.name}). ` +
           "Нормы установлены для элемента — уточните пересчёт", { ingredient: ing.name });
 
+      if (n.upper == null) {
+        const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
+        add("info", `no_upper:${n.id}`,
+          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП${over}; ` +
+          "верхний допустимый уровень в справочнике не установлен — превышение не оценивалось",
+          { ingredient: ing.name, basis });
+        return;
+      }
       const upper = `${fmt(n.upper)} ${n.unit}`;
       if (daily > n.upper) {
         add("critical", `over_upper:${n.id}`,
@@ -311,9 +429,11 @@
       const t = normalize(p.label_text);
       for (const [item, pats] of prohibitedPats) {
         const code = `prohibited:${item.id}`;
-        if (!already.has(code) && pats.some((re) => re.test(t)))
+        if (!already.has(code) && pats.some((re) => re.test(t))) {
+          log(`Запрещённый компонент упомянут в тексте этикетки: ${item.id}`);
           add(item.severity || "critical", code,
             `В тексте этикетки упомянут «${item.names.slice(0, 2).join("/")}» — ${item.note}`, { basis: item.basis });
+        }
       }
     }
     function checkLabel(label, add) {
@@ -323,10 +443,15 @@
         add("warning", "label_not_russian",
           "Маркировка не на русском языке. Для обращения в РФ информация на этикетке " +
           "должна быть на русском языке (допускается наклейка-перевод)", { basis: "ТР ТС 022/2011, ст. 4.8" });
-      for (const r of labelReq) if (!r.res.some((re) => re.test(t))) add("warning", r.code, r.message, { basis: r.basis });
+      for (const r of labelReq) {
+        const hit = r.res.map((re) => t.match(re)).find(Boolean);
+        log(`Маркировка ${r.code}: ${hit ? `есть («${hit[0]}»)` : "НЕ НАЙДЕНО"}`);
+        if (!hit) add("warning", r.code, r.message, { basis: r.basis });
+      }
       checkSgr(label, add);
       for (const re of claims) {
         const m = re.exec(t);
+        if (m) log(`Лечебное заявление: «${m[0]}» (шаблон ${re.source.slice(0, 60)})`);
         if (m) add("critical", "medical_claim",
           `Недопустимое заявление лечебных свойств: «${m[0]}». БАД не может позиционироваться как лекарственное средство`,
           { basis: rules.medical_claims_basis });
@@ -334,6 +459,7 @@
     }
     function checkSgr(label, add) {
       const numbers = findSgr(label);
+      log(`СГР: найдено номеров ${numbers.length}${numbers.map((n) => "; " + n.raw).join("")}`);
       if (!numbers.length) {
         const bad = malformedSgr(label);
         if (bad) add("warning", "sgr_malformed", `Номер СГР «${bad}» не соответствует формату RU.77.99.11.003.R.000000.01.24`,
@@ -374,7 +500,7 @@
       };
     }
 
-    return { analyze, productFromText, findNutrient, ...text };
+    return { analyze, productFromText, findNutrient, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
   }
 
   function toMarkdown(r) {
@@ -382,7 +508,7 @@
     if (r.nutrients.length) {
       out.push("| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|");
       for (const n of r.nutrients)
-        out.push(`| ${n.name} | ${+n.daily_amount.toPrecision(4)} ${n.unit} | ${pct(n.pct_adequate)}% | ${pct(n.pct_upper)}% | ` +
+        out.push(`| ${n.name} | ${+n.daily_amount.toPrecision(4)} ${n.unit} | ${pct(n.pct_adequate)}% | ${n.upper == null ? "не уст." : pct(n.pct_upper) + "%"} | ` +
           `${n.ratio_upper > 1 ? "**" + times(n.ratio_upper) + "**" : "—"} |`);
       out.push("");
     }

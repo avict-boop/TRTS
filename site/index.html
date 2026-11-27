@@ -65,6 +65,17 @@
       <button class="btn ghost" type="button" id="clear">Очистить</button>
     </div>
     <div id="err" role="alert"></div>
+
+    <details class="debug" id="debug">
+      <summary>Журнал отладки (<span id="debug-count">0</span>)</summary>
+      <p class="hint">Все шаги: обработка фото, сырой текст распознавания, исправления, разбор состава и каждая проверка. Если результат неверный — скопируйте журнал и пришлите разработчику.</p>
+      <div class="actions">
+        <button class="btn ghost" type="button" id="debug-copy">Скопировать журнал</button>
+        <button class="btn ghost" type="button" id="debug-save">Сохранить (.txt)</button>
+        <button class="btn ghost" type="button" id="debug-clear">Очистить</button>
+      </div>
+      <pre id="debug-log" class="debug-log" tabindex="0"></pre>
+    </details>
   </section>
 
   <section class="panel results" id="result" aria-live="polite">

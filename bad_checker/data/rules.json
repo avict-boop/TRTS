@@ -2,7 +2,8 @@
  "_meta": {
   "note": "Общие правила для Python- и JavaScript-движков. Регулярные выражения в синтаксисе Python; \\b и \\w — с поддержкой Unicode.",
   "compound_markers": "Признаки того, что указана масса соли/соединения минерала, а не элемента",
-  "elemental_markers": "Признаки того, что количество уже указано в пересчёте на элемент (в т.ч. «Zinc (as zinc citrate) 10 mg» на этикетках США)"
+  "elemental_markers": "Признаки того, что количество уже указано в пересчёте на элемент (в т.ч. «Zinc (as zinc citrate) 10 mg» на этикетках США)",
+  "ocr_fixes": "Исправления типичных ошибок распознавания фото. Применяются только к тексту, полученному с фото. pattern — Python-регэксп, replace — замена (\\\\1 — группа), flags: i — без учёта регистра"
  },
  "label_requirements": [
   {
@@ -17,7 +18,8 @@
   {
    "code": "label_not_drug",
    "patterns": [
-    "не является лекарственн\\w* (средством|препаратом)"
+    "не является лекарственн\\w* (средством|препаратом)",
+    "не является лекарством"
    ],
    "message": "Нет надписи «Не является лекарственным средством»",
    "basis": "ТР ТС 022/2011, ст. 4.4"
@@ -197,6 +199,74 @@
   "elementel",
   "olarak)"
  ],
- "composition_head": "^\\s*(состав|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
- "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)"
+ "composition_head": "^\\s*(состав|[сc][оo][сc][тгtr][аa][взbs](?=\\s*:)|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
+ "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)",
+ "ocr_fixes": [
+  {
+   "pattern": "(?<=\\d)\\s?(?:м[!іi1'’l|]|[мm][rг]|M[rR]|мт)(?!\\w)",
+   "replace": " мг",
+   "flags": "",
+   "note": "100 м! / 180 Mr → мг"
+  },
+  {
+   "pattern": "(?<=\\d)\\s?(?:[мm][кk][rгі1!]|MK[rг]|mcq|meg)(?!\\w)",
+   "replace": " мкг",
+   "flags": "",
+   "note": "50 мкr / mkr → мкг"
+  },
+  {
+   "pattern": "(?<=\\d)\\s?(?:ME|МЕ|ME\\.|IU|1U|lU)(?!\\w)",
+   "replace": " МЕ",
+   "flags": "",
+   "note": "единицы МЕ латиницей"
+  },
+  {
+   "pattern": "\\b(ко[эе]нзим|koenzim|co-?enzyme?|coenzym|кофермент)\\s*[QqOoОо0]\\s?[1lI|]\\s?[0OoОо]\\b",
+   "replace": "\\1 Q10",
+   "flags": "i",
+   "note": "Коэнзим 010 → Q10"
+  },
+  {
+   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb][ЕеEe6б]\\b",
+   "replace": "\\1 B6",
+   "flags": "i",
+   "note": "Витамин BE / Вб → B6"
+  },
+  {
+   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb]\\s?[1lI|]\\s?2\\b",
+   "replace": "\\1 B12",
+   "flags": "i",
+   "note": "Витамин B 12 / Bl2 → B12"
+  },
+  {
+   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[0OoОоДд]\\s?3\\b",
+   "replace": "\\1 D3",
+   "flags": "i",
+   "note": "Витамин 03 / Д3 → D3"
+  },
+  {
+   "pattern": "(?<![\\w])[СсCc][ОоOo][СсCc][ТтГгTtRr][АаAa][ВвЗзBbSs](?=\\s*:)",
+   "replace": "Состав",
+   "flags": "",
+   "note": "Сосгав: / Cocras: → Состав:"
+  },
+  {
+   "pattern": "(?<=\\d)[OoОо](?=\\d|\\s?(?:мг|мкг|г|mg)\\b)",
+   "replace": "0",
+   "flags": "",
+   "note": "2O00 → 2000"
+  },
+  {
+   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[©@]",
+   "replace": "\\1 C",
+   "flags": "i",
+   "note": "Витамин © → C"
+  },
+  {
+   "pattern": "[\\[{(|]?\\s*\\b[нвh]е\\s+установлен[оаo]?\\b\\s*[\\]})|]?",
+   "replace": " | ",
+   "flags": "i",
+   "note": "ячейка «не установлен» → граница ячейки"
+  }
+ ]
 }

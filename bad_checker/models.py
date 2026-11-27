@@ -30,6 +30,8 @@ class Ingredient:
     amount: Optional[float] = None
     unit: Optional[str] = None
     raw: str = ""
+    # «% от АУП», напечатанный на этикетке рядом с количеством (для сверки распознанного числа)
+    label_pct: Optional[float] = None
 
 
 @dataclass

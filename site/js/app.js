@@ -15,13 +15,45 @@
   let engine = null, report = null, filter = "all";
   let worker = null, workerLangs = "";
 
+  // ---------- журнал отладки ----------------------------------------------------
+  // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
+  const APP_VERSION = "2026-11-27";
+  const LOG = [];
+  const T0 = performance.now();
+  function dbg(msg, level = "debug") {
+    const line = `${((performance.now() - T0) / 1000).toFixed(3).padStart(8)} с  ${level === "debug" ? "" : level.toUpperCase() + " "}${msg}`;
+    LOG.push(line);
+    if (LOG.length > 5000) LOG.splice(0, LOG.length - 5000);
+    (console[level] || console.log).call(console, "[БАД]", msg);
+    scheduleLogRender();
+  }
+  let logTimer = 0;
+  function scheduleLogRender() {
+    if (logTimer) return;
+    logTimer = setTimeout(() => {
+      logTimer = 0;
+      const box = $("debug-log");
+      if (!box) return;
+      box.textContent = LOG.join("\n");
+      $("debug-count").textContent = LOG.length;
+      if ($("debug").open) box.scrollTop = box.scrollHeight;
+    }, 150);
+  }
+  window.addEventListener("error", (e) => dbg(`Ошибка JS: ${e.message} (${e.filename}:${e.lineno})`, "error"));
+  window.addEventListener("unhandledrejection", (e) => dbg(`Необработанная ошибка: ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`, "error"));
+  dbg(`Анализатор БАД ${APP_VERSION}; ${navigator.userAgent}`);
+  dbg(`Экран ${screen.width}×${screen.height} @${devicePixelRatio}x, окно ${innerWidth}×${innerHeight}, язык ${navigator.language}, ` +
+    `${navigator.onLine ? "онлайн" : "ОФЛАЙН"}, адрес ${location.href}`);
+
   // ---------- справочники и движок --------------------------------------------
   const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules"].map((n) =>
     fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.json(); })))
     .then(([prohibited, nutrients, additives, rules]) => {
-      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules });
+      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules }, { log: (m) => dbg(m) });
+      dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
+        `добавок ${additives.items.length}, OCR-исправлений ${(rules.ocr_fixes || []).length}`);
     })
-    .catch(() => showError("Не удалось загрузить справочники. Обновите страницу."));
+    .catch((e) => { dbg(`Справочники не загрузились: ${e.message}`, "error"); showError("Не удалось загрузить справочники. Обновите страницу."); });
 
   // ---------- элементы --------------------------------------------------------
   function el(tag, attrs, ...kids) {
@@ -59,24 +91,77 @@
       document.head.append(s);
     });
   }
-  /** Уменьшить большое фото и перевести в оттенки серого — быстрее и точнее распознаётся. */
-  async function prepareImage(file) {
-    const bmp = await createImageBitmap(file).catch(() => null);
-    const img = bmp || await new Promise((res, rej) => {
-      const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file);
+  const TARGET_WIDTH = 1700, MAX_SCALE = 2.5, MAX_PIXELS = 12e6, PSM = "4"; // как в Python-версии (ocr.py)
+
+  async function loadBitmap(file) {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => null);
+    if (bmp) return bmp;
+    return new Promise((res, rej) => {
+      const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Не удалось открыть фото")); i.src = URL.createObjectURL(file);
     });
-    const max = 2400, w0 = img.width, h0 = img.height;
-    const k = Math.min(1, max / Math.max(w0, h0)), k2 = Math.max(w0, h0) < 1200 ? 1200 / Math.max(w0, h0) : k;
-    const c = el("canvas"); c.width = Math.round(w0 * k2); c.height = Math.round(h0 * k2);
-    const ctx = c.getContext("2d");
-    ctx.filter = "grayscale(1) contrast(1.25)";
-    ctx.drawImage(img, 0, 0, c.width, c.height);
+  }
+
+  /** Найти светлую область с текстом (наклейку) — тот же алгоритм, что find_label_box в ocr.py. */
+  function findLabelBox(img) {
+    const k0 = Math.min(1, 400 / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * k0)), h = Math.max(1, Math.round(img.height * k0));
+    const c = el("canvas"); c.width = w; c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+    let lo = 255, hi = 0;
+    for (let i = 0; i < w * h; i++) {
+      const v = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
+      g[i] = v; if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    const thr = lo + (hi - lo) * 0.66, rows = [], cols = [];
+    for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) n += g[y * w + x] > thr; if (n / w > 0.45) rows.push(y); }
+    for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < h; y++) n += g[y * w + x] > thr; if (n / h > 0.45) cols.push(x); }
+    if (!rows.length || !cols.length) { dbg("Светлая область не найдена — обрезка не нужна"); return null; }
+    const k = img.width / w;
+    const box = [Math.floor(cols[0] * k), Math.floor(rows[0] * k),
+      Math.ceil((cols[cols.length - 1] + 1) * k), Math.ceil((rows[rows.length - 1] + 1) * k)];
+    const share = ((box[2] - box[0]) * (box[3] - box[1])) / (img.width * img.height);
+    if (!(share > 0.12 && share < 0.92)) {
+      dbg(`Светлая область ${box.join(",")} занимает ${Math.round(share * 100)}% фото — обрезка не делается`);
+      return null;
+    }
+    dbg(`Найдена этикетка: x ${box[0]}–${box[2]}, y ${box[1]}–${box[3]} (${Math.round(share * 100)}% площади фото)`);
+    return box;
+  }
+
+  /** Обрезать по этикетке, увеличить до рабочей ширины, перевести в серый и растянуть контраст. */
+  async function prepareImage(file) {
+    const t = performance.now();
+    const img = await loadBitmap(file);
+    dbg(`Фото: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ, ${img.width}×${img.height}`);
+    const box = findLabelBox(img) || [0, 0, img.width, img.height];
+    const cw = box[2] - box[0], ch = box[3] - box[1];
+    let k = Math.min(MAX_SCALE, Math.max(1, TARGET_WIDTH / cw));
+    if (cw * ch * k * k > MAX_PIXELS) k = Math.sqrt(MAX_PIXELS / (cw * ch));
+    const c = el("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, box[0], box[1], cw, ch, 0, 0, c.width, c.height);
+    const id = ctx.getImageData(0, 0, c.width, c.height), d = id.data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      d[i] = v; if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) { const v = ((d[i] - lo) * 255) / span; d[i] = d[i + 1] = d[i + 2] = v; }
+    ctx.putImageData(id, 0, 0);
+    dbg(`Подготовка: обрезка ${cw}×${ch}, масштаб ×${k.toFixed(2)} → ${c.width}×${c.height}, ` +
+      `контраст ${Math.round(lo)}–${Math.round(hi)} → 0–255, ${Math.round(performance.now() - t)} мс`);
     return c;
   }
+
   const STAGES = {
     "loading tesseract core": "Загружаю модуль распознавания…",
     "initializing tesseract": "Запускаю распознавание…",
     "loading language traineddata": "Загружаю языковые данные (один раз)…",
+    "loading language traineddata (from cache)": "Загружаю языковые данные из кэша…",
     "initializing api": "Готовлю языки…",
     "recognizing text": "Распознаю текст…",
   };
@@ -87,21 +172,36 @@
     bar.hidden = false; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     const langs = [...chosen].join("+");
+    const t0 = performance.now();
+    dbg(`=== Распознавание фото: языки ${langs}, режим разметки PSM ${PSM} ===`);
     try {
       await loadScript(TESSERACT_URL);
       if (!worker || workerLangs !== langs) {
         if (worker) await worker.terminate();
+        let lastStage = "";
         worker = await Tesseract.createWorker([...chosen], 1, {
           logger: (m) => {
             status.textContent = STAGES[m.status] || "Распознаю…";
             if (typeof m.progress === "number") fill.style.width = Math.round(m.progress * 100) + "%";
+            if (m.status !== lastStage) { lastStage = m.status; dbg(`Tesseract: ${m.status}`); }
           },
+          errorHandler: (e) => dbg(`Tesseract ошибка: ${e}`, "error"),
         });
         workerLangs = langs;
+        dbg(`Tesseract готов за ${Math.round(performance.now() - t0)} мс`);
       }
+      await worker.setParameters({ tessedit_pageseg_mode: PSM, preserve_interword_spaces: "1" });
       const canvas = await prepareImage(file);
+      const t1 = performance.now();
       const { data } = await worker.recognize(canvas);
-      const text = cleanOcr(data.text || "");
+      const raw = data.text || "";
+      dbg(`Распознано за ${Math.round(performance.now() - t1)} мс: ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
+      const weak = (data.words || []).filter((w) => w.confidence < 60).map((w) => `${w.text}(${Math.round(w.confidence)})`);
+      if (weak.length) dbg(`Слова с низкой уверенностью (${weak.length}): ${weak.slice(0, 120).join(" ")}`);
+      dbg(`Сырой текст OCR:\n${raw}`);
+      await dataReady;
+      const text = cleanOcr(raw);
+      dbg(`Текст после исправлений:\n${text}`);
       if (!text.trim()) throw new Error("Текст на фото не найден. Снимите этикетку ближе и при хорошем свете.");
       $("text").value = text;
       status.textContent = `Распознано (${Math.round(data.confidence || 0)}% уверенности). Проверьте текст и исправьте ошибки, если они есть.`;
@@ -109,14 +209,15 @@
       run();
     } catch (e) {
       status.textContent = "";
+      dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
       showError(e.message || String(e));
     } finally {
       setTimeout(() => { bar.hidden = true; }, 600);
     }
   }
   function cleanOcr(t) {
-    return t.replace(/­/g, "").replace(/-\n(?=[a-zа-яё])/g, "").replace(/[ \t]+/g, " ")
-      .replace(/\n{3,}/g, "\n\n").trim();
+    t = t.replace(/­/g, "").replace(/-\n(?=[a-zа-яё])/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    return engine ? engine.fixOcrText(t) : t;
   }
   for (const id of ["camera", "gallery"]) {
     $(id).addEventListener("change", (e) => {
@@ -137,7 +238,10 @@
     const product = engine.productFromText(text, {
       units_per_day: isFinite(perDay) ? perDay : 0, amounts_per_unit: $("perunit").checked,
     });
+    dbg(`=== Проверка: ${text.length} символов, ${product.units_per_day} приёмов/сут ===`);
+    const ta = performance.now();
     report = engine.analyze(product);
+    dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     store.set("draft", { text, perDay: $("perday").value, perUnit: $("perunit").checked });
     render();
@@ -159,17 +263,18 @@
       nodes.push(el("h3", {}, "Суточные дозы"));
       const list = el("div", { class: "doses" });
       for (const n of [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper)) {
-        const isOver = n.ratio_upper > 1;
+        const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
         list.append(el("div", { class: "dose" + (isOver ? " is-over" : "") },
           el("div", { class: "nm" }, n.name),
           el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
           el("div", { class: "src" }, n.ingredient),
-          el("div", { class: "badge " + (isOver ? "over" : "fine") },
-            isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper)}` : `${Math.round(n.pct_upper)}% от допустимого предела`),
-          el("div", { class: "meter", title: "Доля от верхнего допустимого уровня" },
+          el("div", { class: "badge " + (isOver ? "over" : noUpper ? "none" : "fine") },
+            isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper)}`
+              : noUpper ? "Верхний предел не установлен" : `${Math.round(n.pct_upper)}% от допустимого предела`),
+          noUpper ? null : el("div", { class: "meter", title: "Доля от верхнего допустимого уровня" },
             el("i", { class: isOver ? "over" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
           el("div", { class: "sub" },
-            `Предел (ВДУ): ${fmtNum(n.upper)} ${n.unit} · потребность (АУП): ${fmtNum(n.adequate)} ${n.unit} — ` +
+            `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ${fmtNum(n.adequate)} ${n.unit} — ` +
             (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`))));
       }
       nodes.push(list);
@@ -232,6 +337,21 @@
     report = null; store.set("draft", null);
     $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку или вставьте состав текстом.")));
   });
+
+  // ---------- панель журнала ------------------------------------------------------
+  $("debug-copy").addEventListener("click", async () => {
+    const text = LOG.join("\n");
+    try { await navigator.clipboard.writeText(text); $("debug-copy").textContent = "Скопировано"; }
+    catch { const r = document.createRange(); r.selectNodeContents($("debug-log")); getSelection().removeAllRanges(); getSelection().addRange(r); }
+    setTimeout(() => { $("debug-copy").textContent = "Скопировать журнал"; }, 1500);
+  });
+  $("debug-save").addEventListener("click", () => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([LOG.join("\n")], { type: "text/plain" })), download: `журнал-бад-${Date.now()}.txt` });
+    document.body.append(a); a.click(); a.remove();
+  });
+  $("debug-clear").addEventListener("click", () => { LOG.length = 0; scheduleLogRender(); });
+  $("debug").addEventListener("toggle", () => { store.set("debugOpen", $("debug").open); scheduleLogRender(); });
+  if (store.get("debugOpen", false) || /debug/.test(location.hash)) $("debug").open = true;
 
   const draft = store.get("draft", null);
   if (draft && draft.text) {

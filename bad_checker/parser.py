@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from pathlib import Path
 
 from .models import Ingredient, Product
+
+log = logging.getLogger("bad_checker.parser")
 
 # Единицы → каноническое обозначение
 UNIT_ALIASES = {
@@ -71,28 +74,131 @@ def parse_ingredient(raw: str) -> Ingredient | None:
     return Ingredient(name=name, amount=_to_float(m.group("num"), m.group("unit")), unit=unit, raw=raw)
 
 
-def parse_composition_text(text: str) -> list[Ingredient]:
-    """Разбивает текст состава на компоненты.
+_NAME_JUNK_LEAD = re.compile(r"^(?:[\s|*'\"‘’“”`~^°•·_\-–—:;,.\]\[{}<>!]+|\d+(?:[.,]\d+)?\s*%\s*[*^]*)+")
+_NAME_JUNK_TAIL = re.compile(r"[\s|*'\"‘’“”`~^°•·_\-–—:;,(\[{<!\]}]+$")
+_NAME_LONE_DIGIT = re.compile(r"^\d\s+(?=[A-ZА-ЯЁ])")  # «1 Магний» — рамка таблицы, распознанная как цифра
 
-    Каждый компонент — отдельная строка или элемент, разделённый «;».
-    Запятые внутри строки не разделяют (они встречаются в «1,5 мг»).
+
+def clean_name(name: str) -> str:
+    """Убрать мусор таблиц и OCR вокруг названия: «| 400% *|| Астаксантин |» → «Астаксантин».
+
+    Если есть границы ячеек «|», название — последняя непустая ячейка.
     """
-    parts: list[str] = []
-    for line in text.splitlines():
-        line = _COMPOSITION_HEAD_RE.sub("", line)
-        parts.extend(line.split(";"))
-    result = []
-    for p in parts:
-        ing = parse_ingredient(p)
+    if "|" in name:
+        cells = [c for c in name.split("|") if c.strip(" \t*%.,;:_-")]
+        name = cells[-1] if cells else ""
+    name = _NAME_JUNK_TAIL.sub("", _NAME_JUNK_LEAD.sub("", name.replace("|", " ")))
+    name = _NAME_LONE_DIGIT.sub("", name)
+    return re.sub(r"\s+", " ", name).strip()
+
+
+def split_segment(segment: str) -> list[Ingredient]:
+    """Один фрагмент → один или несколько компонентов.
+
+    В таблицах «в две колонки» в одной строке бывает несколько пар «название количество»:
+    «Мио-инозитол 2000 мг 400% * Астаксантин 1 мг 50% *».
+    Второе количество без названия («15 мкг (600 МЕ)») считается альтернативной записью и пропускается.
+    """
+    segment = segment.strip(" \t.;,")
+    matches = list(AMOUNT_RE.finditer(segment))
+    if len(matches) <= 1:
+        ing = parse_ingredient(segment)
         if ing:
-            result.append(ing)
+            ing.name = clean_name(ing.name) or ing.name
+            if not ing.name.strip(" \t.;,|*"):
+                return []
+            if matches:
+                ing.label_pct = _pct_after(segment, matches[0].end())
+        return [ing] if ing else []
+    out: list[Ingredient] = []
+    prev = 0
+    for m in matches:
+        name = clean_name(segment[prev:m.start()])
+        prev = m.end()
+        if not name:
+            log.debug("  пропущено количество без названия «%s» (альтернативная запись)", m.group(0))
+            continue
+        unit = UNIT_ALIASES[m.group("unit").lower()]
+        out.append(Ingredient(name=name, amount=_to_float(m.group("num"), m.group("unit")), unit=unit,
+                              raw=f"{name} {m.group(0)}", label_pct=_pct_after(segment, m.end())))
+    log.debug("  строка таблицы разделена на %d компонент(а): %s", len(out), " | ".join(i.raw for i in out))
+    return out
+
+
+_PCT_AFTER_RE = re.compile(r"^[\s|*]*(?:\([^)]{0,20}\)\s*)?(\d{1,4}(?:[.,]\d+)?)\s*%")
+
+
+def _pct_after(segment: str, pos: int) -> float | None:
+    """«% от АУП» сразу после количества: «100 мг 25% *» → 25 (скобки «(600 МЕ)» пропускаются)."""
+    m = _PCT_AFTER_RE.match(segment[pos:pos + 40])
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+_LIST_SPLIT_RE = re.compile(r";|,(?!\d)(?![^();]*\))")
+
+
+def join_hyphenated(text: str) -> str:
+    """Склеить переносы слов: «колекальци-\nферол» → «колекальциферол»."""
+    return re.sub(r"([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])", r"\1", text)
+
+
+def parse_composition_text(text: str) -> list[Ingredient]:
+    """Разбить текст состава на компоненты.
+
+    * Если состав записан списком через «;» (как на российских этикетках), строки списка склеиваются
+      до первой строки, оканчивающейся точкой, и делятся только по «;» — переносы строк названия не ломают.
+      Из строк после списка (таблица «Состав содержимого…») берутся только пары «название количество».
+    * Иначе каждый компонент — отдельная строка или часть строки через «;».
+    """
+    text = join_hyphenated(text)
+    lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in text.splitlines()]
+    result: list[Ingredient] = []
+    if text.count(";") >= 3:
+        end = next((i for i, l in enumerate(lines)
+                    if l.rstrip().endswith(".") and ";" in " ".join(lines[: i + 1])), None)
+        if end is None:
+            end = max(i for i, l in enumerate(lines) if ";" in l)
+        region, rest = " ".join(lines[: end + 1]), lines[end + 1:]
+        log.debug("Состав списком через «;»: строки 1–%d склеены, %d строк после списка", end + 1, len(rest))
+        # Делим по «;» и по запятым вне скобок (не «1,5»): OCR часто путает «;» и «,»
+        for part in _LIST_SPLIT_RE.split(region):
+            for ing in split_segment(part):
+                result.append(ing)
+        for line in rest:
+            for ing in split_segment(line):
+                if ing.amount is not None:
+                    result.append(ing)
+                else:
+                    log.debug("  строка без количества после списка пропущена: «%s»", line.strip()[:80])
+                    break
+    else:
+        log.debug("Состав построчно: %d строк", len(lines))
+        for line in lines:
+            for part in line.split(";"):
+                result.extend(split_segment(part))
+    for ing in result:
+        log.debug("  компонент: «%s» → %s %s%s", ing.name,
+                  "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "",
+                  "" if ing.label_pct is None else f" (на этикетке {ing.label_pct:g}% АУП)")
     return result
+
+
+def fix_ocr_text(text: str) -> str:
+    """Исправить типичные ошибки распознавания (правила — в rules.json → ocr_fixes)."""
+    for pattern, repl, flags in _OCR_FIXES:
+        new, n = pattern.subn(repl, text)
+        if n:
+            log.debug("OCR-исправление «%s» → «%s»: %d раз", pattern.pattern[:40], repl, n)
+            text = new
+    return text
 
 
 _RULES = json.loads((Path(__file__).parent / "data" / "rules.json").read_text(encoding="utf-8"))
 # Строки этикетки, которые заканчивают блок «Состав»
 _LABEL_SECTION_RE = re.compile(_RULES["label_section"], re.IGNORECASE)
 _COMPOSITION_HEAD_RE = re.compile(_RULES["composition_head"], re.IGNORECASE)
+_OCR_FIXES = [(re.compile(f["pattern"], re.IGNORECASE if "i" in f.get("flags", "") else 0), f["replace"], f.get("flags", ""))
+              for f in _RULES["ocr_fixes"]]
 
 
 def extract_composition(text: str) -> str:
@@ -103,12 +209,17 @@ def extract_composition(text: str) -> str:
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if _COMPOSITION_HEAD_RE.match(l)), None)
     if start is None:
+        log.debug("Заголовок «Состав» не найден — разбирается весь текст (%d строк)", len(lines))
         return text
     block = []
-    for line in lines[start:]:
+    for i, line in enumerate(lines[start:], start):
         if block and _LABEL_SECTION_RE.match(line):
+            log.debug("Блок состава: строки %d–%d; закончился на «%s»", start + 1, i, line.strip()[:60])
             break
         block.append(line)
+    else:
+        log.debug("Блок состава: строки %d–%d (до конца текста)", start + 1, len(lines))
+    log.debug("Заголовок состава: «%s»", lines[start].strip()[:80])
     return "\n".join(block)
 
 
@@ -149,10 +260,11 @@ def product_from_dict(data: dict) -> Product:
     )
 
 
-def load_product(path: str | Path, units_per_day: float | None = None) -> Product:
+def load_product(path: str | Path, units_per_day: float | None = None, langs: str | None = None) -> Product:
     path = Path(path)
     from .ocr import image_to_text, is_image
-    text = image_to_text(path) if is_image(path) else path.read_text(encoding="utf-8")
+    log.debug("Файл: %s", path)
+    text = image_to_text(path, langs=langs) if is_image(path) else path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
         product = product_from_dict(json.loads(text))
     else:
