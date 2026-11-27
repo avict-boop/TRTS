@@ -68,8 +68,6 @@
       <h3 class="step-title" tabindex="-1">Чем распознать фото</h3>
       <div id="photo" class="photo">
         <img id="photo-img" alt="Выбранное фото этикетки">
-        <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
-        <div class="progress" id="ocr-progress" hidden><i></i></div>
       </div>
       <fieldset class="langs">
         <legend class="sr-only">Инструмент распознавания</legend>
@@ -93,7 +91,9 @@
         <legend>Язык этикетки <span class="hint">— можно несколько</span></legend>
         <div id="langs" class="chips"></div>
       </fieldset>
-      <div class="actions">
+      <div class="actions bar">
+        <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
+        <div class="progress" id="ocr-progress" hidden><i></i></div>
         <button class="btn primary" type="button" id="recognize-btn">Распознать</button>
         <button class="btn ghost" type="button" id="back-1">Другое фото</button>
       </div>
@@ -104,7 +104,7 @@
       <h3 class="step-title" tabindex="-1">Проверьте и исправьте распознанное</h3>
       <p class="hint" id="review-note"></p>
       <h4>Состав <span class="hint" id="comp-count"></span></h4>
-      <div class="comp-head" aria-hidden="true"><span>Компонент</span><span>Кол-во</span><span>Ед.</span><span>% АУП</span><span></span></div>
+      <div class="comp-head" aria-hidden="true"><span>Компонент</span><span>Кол-во</span><span>Ед.</span><span title="Процент от адекватного уровня потребления, указанный на этикетке">% АУП</span><span></span></div>
       <div id="comp-list" class="comp-list"></div>
       <button class="btn ghost small" type="button" id="comp-add">+ Добавить компонент</button>
       <details class="comp-more" id="comp-more">
@@ -122,16 +122,19 @@
         </label>
       </div>
       <p class="hint" id="perday-hint"></p>
-      <h4>Текст этикетки <span class="hint">— для проверки маркировки</span></h4>
-      <div id="sec-list" class="sec-list"></div>
+      <details class="sec-box" id="sec-box">
+        <summary><b>Текст этикетки</b> <span class="hint" id="sec-count"></span>
+          <span class="hint">— рекомендации, противопоказания, изготовитель; нужен для проверки маркировки</span></summary>
+        <div id="sec-list" class="sec-list"></div>
+      </details>
       <details class="raw-box">
         <summary>Исходный распознанный текст</summary>
         <textarea id="raw-text" rows="10" spellcheck="false"></textarea>
         <button class="btn ghost small" type="button" id="reparse">Разобрать этот текст заново</button>
       </details>
-      <div class="actions">
-        <button class="btn primary" type="button" id="go">Подтвердить и проверить</button>
-        <button class="btn ghost" type="button" id="restart">Начать заново</button>
+      <div class="actions bar">
+        <button class="btn primary" type="button" id="go">Проверить состав</button>
+        <button class="btn ghost" type="button" id="restart">Заново</button>
       </div>
     </div>
 

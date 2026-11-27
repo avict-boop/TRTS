@@ -293,3 +293,34 @@ textarea { font-family: var(--font); line-height: 1.45; }
 .debug { margin: 0 0 16px; padding-top: 10px; border-top: 0; }
 .foot { padding-top: 4px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* ===================== удобство: путь обычного пользователя ===================== */
+/* заголовки шагов не прячутся под липкими вкладками */
+#steps, .step-title, #result, #verdict-title { scroll-margin-top: 64px; }
+/* превью фото меньше — кнопка «Распознать» ближе */
+.photo img { max-height: 170px; }
+/* главная кнопка шага всегда под рукой */
+.actions.bar { position: sticky; bottom: 0; z-index: 4; background: var(--surface); margin: 16px -16px 0;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+.actions.bar .ocr-status { flex-basis: 100%; margin: 0; font-size: 14px; }
+.actions.bar .ocr-status:empty { display: none; }
+.actions.bar .progress { flex-basis: 100%; margin: 0; }
+.btn:disabled { opacity: .7; cursor: progress; }
+/* подписи столбцов состава и на телефоне */
+@media (max-width: 520px) {
+  .comp-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 2.2em; padding: 0 9px 2px; }
+  .comp-head span:first-child { display: none; }
+}
+/* текст этикетки — свёрнут, раскрывается по нажатию */
+.sec-box { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+.sec-box > summary { cursor: pointer; min-height: 48px; padding: 10px 0; display: block; }
+.sec-box > summary .hint { font-size: 13px; }
+.sec-box[open] { padding-bottom: 12px; }
+/* списки справочника и доз — без маркеров */
+.ref-list { list-style: none; margin: 0; padding: 0; }
+.ref-list li { list-style: none; }
+.info-box .doses { margin-top: 4px; display: grid; gap: 8px; }
+.actions.bar { flex-wrap: wrap; }
+.actions.bar .btn { flex: 0 0 auto; }
+.actions.bar .btn.primary { flex: 1 1 0; min-width: 0; }
+@media (max-width: 520px) { .actions.bar .btn.primary { flex-basis: 0; } .actions.bar .btn.ghost { padding-inline: 12px; } }

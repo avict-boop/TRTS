@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.4";
+  const APP_VERSION = "2026-11-28.5";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -63,6 +63,7 @@
   function el(tag, attrs, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
       if (k === "class") e.className = v;
       else if (k === "style") e.style.cssText = v;
       else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
@@ -219,7 +220,8 @@
   };
   async function recognize(file) {
     const status = $("ocr-status"), bar = $("ocr-progress"), fill = bar.firstElementChild;
-    $("recognize-btn").disabled = true;
+    const btn = $("recognize-btn");
+    btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
     bar.hidden = false; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     const langs = [...chosen].join("+");
@@ -287,9 +289,10 @@
       status.textContent = "";
       dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
       showError(e.message || String(e));
+      if (e.needKey) { $("ai-key").scrollIntoView({ block: "center" }); $("ai-key").focus({ preventScroll: true }); }
     } finally {
       setTimeout(() => { bar.hidden = true; }, 600);
-      $("recognize-btn").disabled = false;
+      btn.disabled = false; btn.textContent = "Распознать";
     }
   }
   function cleanOcr(t) {
@@ -390,7 +393,7 @@
     await dataReady;
     if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
     const key = $("ai-key").value.trim();
-    if (!key) throw new Error("Введите ключ OpenRouter (раздел «Как распознавать фото») или выберите «На устройстве».");
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше или выберите «На устройстве»."), { needKey: true });
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
     let img = await prepareImageForAI(file);
     let r = await callAI(key, model, img.url, status);
@@ -628,10 +631,11 @@
     countComps();
     const secs = splitSections(text, block === text ? "" : block);
     $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
+    $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
     const g = guessPerDay(text);
     if (g) { $("perday").value = g.n; $("perday-hint").textContent = `Определено по тексту: «${g.from.slice(0, 90)}». Проверьте.`; }
     else { $("perday").value = 1; $("perday-hint").textContent = "Укажите, сколько таблеток/капсул/порций принимается в сутки."; }
-    $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Подтвердить и проверить».`;
+    $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
     showStep(3);
     focusStep(3);
@@ -731,12 +735,9 @@
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
 
-    if (r.nutrients.length) {
-      nodes.push(el("h3", {}, "Суточные дозы"));
-      const list = el("ul", { class: "doses" });
-      for (const n of [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper)) {
+    const doseItem = (n) => {
         const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
-        list.append(el("li", { class: "dose" + (isOver ? " is-over" : "") },
+        return (el("li", { class: "dose" + (isOver ? " is-over" : "") },
           el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
           el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
           el("div", { class: "src" }, n.ingredient),
@@ -749,9 +750,10 @@
             `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
             (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
               (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`)))));
-      }
-      nodes.push(list);
-    }
+    };
+    const sorted = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper);
+    const restDoses = sorted.filter((n) => !(n.ratio_upper > 1));
+    if (over.length) nodes.push(el("h3", {}, "Превышение норм"), el("ul", { class: "doses" }, ...over.sort((a, b) => b.ratio_upper - a.ratio_upper).map(doseItem)));
 
     // замечания по группам; маркировка — компактным списком
     const by = Object.fromEntries([...GROUPS.map(([k]) => [k, []]), ["info", []]]);
@@ -769,8 +771,13 @@
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
+    if (restDoses.length) {
+      nodes.push(el("details", { class: "info-box", open: !over.length && !c.critical ? "" : null },
+        el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
+        el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
+    }
     if (by.info.length) {
-      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `В норме и справочно (${by.info.length})`),
+      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочные замечания (${by.info.length})`),
         el("ul", { class: "findings" }, ...by.info.map(findingCard))));
     }
     if (r.ingredients.length) {
