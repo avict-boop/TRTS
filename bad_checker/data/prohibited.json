@@ -20,7 +20,10 @@
     "eisenhut",
     "aconit",
     "乌头",
-    "附子"
+    "附子",
+    "kurtboğan",
+    "kurtbogan",
+    "akonit"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -38,7 +41,10 @@
     "belladonna",
     "deadly nightshade",
     "atropine",
-    "tollkirsche"
+    "tollkirsche",
+    "güzelavratotu",
+    "guzelavratotu",
+    "atropin"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -53,7 +59,8 @@
     "Hyoscyamus",
     "henbane",
     "bilsenkraut",
-    "jusquiame"
+    "jusquiame",
+    "banotu"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -69,7 +76,9 @@
     "jimsonweed",
     "thorn apple",
     "stechapfel",
-    "曼陀罗"
+    "曼陀罗",
+    "tatula",
+    "boru çiçeği"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -93,7 +102,10 @@
     "efedra",
     "efedrina",
     "麻黄",
-    "麻黄碱"
+    "麻黄碱",
+    "efedrin",
+    "psödoefedrin",
+    "psodoefedrin"
    ],
    "category": "растение / вещество",
    "basis": "ТР ТС 021/2011, прил. 7; эфедрин и псевдоэфедрин — прекурсоры (Постановление Правительства РФ № 681)",
@@ -114,7 +126,10 @@
     "aristolochiasaure",
     "马兜铃",
     "关木通",
-    "马兜铃酸"
+    "马兜铃酸",
+    "loğusa otu",
+    "lohusa otu",
+    "aristolokik asit"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -131,7 +146,9 @@
     "greater celandine",
     "celandine",
     "schollkraut",
-    "chelidoine"
+    "chelidoine",
+    "kırlangıçotu",
+    "kirlangicotu"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -147,7 +164,9 @@
     "Claviceps",
     "ergot",
     "mutterkorn",
-    "ergot alkaloids"
+    "ergot alkaloids",
+    "çavdarmahmuzu",
+    "cavdar mahmuzu"
    ],
    "category": "гриб",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -164,7 +183,9 @@
     "opium poppy",
     "opium",
     "schlafmohn",
-    "罂粟"
+    "罂粟",
+    "haşhaş",
+    "hashas"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7; 3-ФЗ",
@@ -184,7 +205,9 @@
     "thc",
     "tetrahydrocannabinol",
     "hashish",
-    "大麻"
+    "大麻",
+    "kenevir",
+    "esrar"
    ],
    "category": "растение / вещество",
    "basis": "3-ФЗ; Постановление Правительства РФ № 934",
@@ -262,7 +285,10 @@
     "strychnine",
     "brucine",
     "brechnuss",
-    "马钱子"
+    "马钱子",
+    "kargabüken",
+    "kargabuken",
+    "striknin"
    ],
    "category": "растение / вещество",
    "basis": "ТР ТС 021/2011, прил. 7; ПП РФ № 964",
@@ -280,7 +306,10 @@
     "foxglove",
     "digoxin",
     "digitoxin",
-    "fingerhut"
+    "fingerhut",
+    "yüksükotu",
+    "yuksukotu",
+    "digoksin"
    ],
    "category": "растение / вещество",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -295,7 +324,10 @@
     "Convallaria",
     "lily of the valley",
     "maiglockchen",
-    "muguet"
+    "muguet",
+    "inci çiçeği",
+    "inci cicegi",
+    "müge"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -326,7 +358,11 @@
     "Colchicum",
     "colchicine",
     "autumn crocus",
-    "herbstzeitlose"
+    "herbstzeitlose",
+    "acı çiğdem",
+    "aci cigdem",
+    "kolşisin",
+    "kolsisin"
    ],
    "category": "растение / вещество",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -358,7 +394,9 @@
     "poison hemlock",
     "hemlock",
     "schierling",
-    "cicuta maculata"
+    "cicuta maculata",
+    "baldıran",
+    "baldiran"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -405,7 +443,9 @@
     "Symphytum",
     "comfrey",
     "beinwell",
-    "consoude"
+    "consoude",
+    "karakafes otu",
+    "karakafesotu"
    ],
    "category": "растение",
    "basis": "ТР ТС 021/2011, прил. 7",
@@ -518,7 +558,12 @@
     "hgh",
     "somatropin",
     "dehydroepiandrosterone",
-    "prohormone"
+    "prohormone",
+    "büyüme hormonu",
+    "buyume hormonu",
+    "testosteron",
+    "östradiol",
+    "androstenedion"
    ],
    "category": "гормоны",
    "basis": "ТР ТС 021/2011, прил. 7 (гормоны человека и животных)",
@@ -551,7 +596,11 @@
     "Octopamine",
     "bitter orange",
     "citrus aurantium",
-    "p-synephrine"
+    "p-synephrine",
+    "sinefrin",
+    "acı portakal",
+    "aci portakal",
+    "oktopamin"
    ],
    "category": "вещество",
    "basis": "Требует проверки по прил. 7 и решению о госрегистрации",
@@ -577,7 +626,9 @@
     "frangula",
     "aloe latex",
     "aloin",
-    "anthraquinones"
+    "anthraquinones",
+    "sinameki",
+    "senozit"
    ],
    "category": "растение",
    "basis": "Антрагликозиды ограничены по дозе в Единых сан.-эпид. требованиях (Приложение 5)",

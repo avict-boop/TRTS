@@ -5,7 +5,7 @@
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
   const LANGS = [
     ["rus", "Русский"], ["eng", "English"], ["deu", "Deutsch"], ["fra", "Français"],
-    ["spa", "Español"], ["ita", "Italiano"], ["chi_sim", "中文"],
+    ["spa", "Español"], ["ita", "Italiano"], ["tur", "Türkçe"], ["chi_sim", "中文"],
   ];
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },

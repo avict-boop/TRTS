@@ -28,6 +28,9 @@ CASES = [
     {"text": "Цинк 25,5 мг; Хром 0,15 мг; Йод 0.3 мг; Витамин A 10000 МЕ", "units_per_day": 1.5},
     {"text": "配料: 维生素C 1000毫克\n锌 30毫克\n麻黄提取物 50毫克\n维生素D3 2000国际单位\n本品可以治疗疲劳。"
              "每日一次，每次两粒。生产商：示例有限公司。保质期：两年。储存于阴凉干燥处。适用人群：成人。"},
+    {"text": (ROOT / "examples" / "tr_label.txt").read_text(encoding="utf-8"), "units_per_day": 2},
+    {"text": "BİLEŞENLER: Demir (demir bisglisinat) 14 mg; Bakır 1 mg; İyot 150 mcg; Kenevir yağı 100 mg; Sinameki 50 mg\n"
+             "Bu ürün hastalıkları tedavi eder ve şifa verir."},
     {"text": ""},
 ]
 

@@ -13,7 +13,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 
 # Языки распознавания: используются те, что установлены (tesseract-ocr-deu, -fra, …)
-PREFERRED_LANGS = ("rus", "eng", "deu", "fra", "spa", "ita")
+PREFERRED_LANGS = ("rus", "eng", "deu", "fra", "spa", "ita", "tur")
 OCR_LANGS = "rus+eng"
 
 

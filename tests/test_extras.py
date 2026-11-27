@@ -97,3 +97,24 @@ def test_web_analyze_image():
     res = handle_analyze({"image": "data:image/png;base64," + img})
     assert "эфедр" in res["ocr_text"].lower()
     assert res["counts"]["critical"] >= 2
+
+
+# --- турецкий -----------------------------------------------------------------
+def test_turkish_normalization():
+    from bad_checker.parser import normalize
+    assert normalize("İÇİNDEKİLER Çinko, Bakır, Iyot") == "icindekiler cinko, bakir, iyot"
+
+
+def test_turkish_label():
+    from bad_checker import load_product
+    r = analyze(load_product(EXAMPLES / "tr_label.txt", units_per_day=2))
+    c = codes(r)
+    assert {"prohibited:ephedra", "over_upper:vit_c", "over_upper:caffeine", "medical_claim", "label_not_russian"} <= c
+    names = [i.name for i in r.product.ingredients]
+    assert names[0] == "Magnezyum sitrat" and not any("Kullanım" in n for n in names)
+
+
+def test_turkish_mandatory_disclaimer_is_not_a_claim():
+    text = ("Takviye edici gıdalar ilaç değildir. Hastalıkların önlenmesi veya tedavi edilmesi "
+            "amacıyla kullanılmaz.")
+    assert "medical_claim" not in codes(analyze(product_from_text("Çinko 10 mg", label_text=text)))

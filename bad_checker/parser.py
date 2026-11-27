@@ -35,7 +35,9 @@ def _strip_latin_accents(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    text = _strip_latin_accents(text.lower().replace("ё", "е"))
+    # Турецкие İ/ı приводим к обычной i (OCR их тоже часто путает)
+    text = text.replace("İ", "i").replace("I\u0307", "i").lower().replace("ı", "i").replace("\u0307", "")
+    text = _strip_latin_accents(text.replace("ё", "е"))
     text = text.replace("–", "-").replace("—", "-")
     return re.sub(r"\s+", " ", text).strip()
 

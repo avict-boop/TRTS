@@ -39,7 +39,9 @@
     return out.replace(/ß/g, "ss");
   }
   function normalize(text) {
-    text = stripLatinAccents(String(text).toLowerCase().replace(/ё/g, "е"));
+    // Турецкие İ/ı приводим к обычной i (OCR их тоже часто путает)
+    text = String(text).replace(/İ/g, "i").replace(/I\u0307/g, "i").toLowerCase().replace(/ı/g, "i").replace(/\u0307/g, "");
+    text = stripLatinAccents(text.replace(/ё/g, "е"));
     text = text.replace(/[–—]/g, "-");
     return text.replace(/\s+/g, " ").trim();
   }

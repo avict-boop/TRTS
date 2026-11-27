@@ -96,7 +96,12 @@
   "\\bheilung\\b",
   "\\bguerit\\b",
   "\\bcura\\b",
-  "\\bcurativ\\w*"
+  "\\bcurativ\\w*",
+  "\\btedavi eder\\w*",
+  "\\bhastaliklari tedavi\\w*",
+  "\\biyilestirir\\w*",
+  "\\bsifa verir\\w*",
+  "\\bsifa kaynagi\\w*"
  ],
  "medical_claims_basis": "ТР ТС 022/2011, ст. 4.4; ФЗ № 38-ФЗ «О рекламе», ст. 25",
  "minerals": [
@@ -161,7 +166,20 @@
   "chelate",
   "aspartate",
   "malate",
-  "orotate"
+  "orotate",
+  "sitrat",
+  "oksit",
+  "sulfat",
+  "glukonat",
+  "glisinat",
+  "pikolinat",
+  "laktat",
+  "klorur",
+  "iyodur",
+  "iyodat",
+  "selenit",
+  "molibdat",
+  "selat"
  ],
  "elemental_markers": [
   "в пересчете на",
@@ -175,8 +193,10 @@
   "(als ",
   "sous forme",
   "en forma de",
-  "(come "
+  "(come ",
+  "elementel",
+  "olarak)"
  ],
- "composition_head": "^\\s*(состав|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|配料|成分|原料)\\s*:?\\s*",
- "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze)"
+ "composition_head": "^\\s*(состав|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
+ "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)"
 }
