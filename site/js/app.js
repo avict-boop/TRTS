@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27.5";
+  const APP_VERSION = "2026-11-27.6";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -51,7 +51,8 @@
     .then(([prohibited, nutrients, additives, rules, special]) => {
       engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => dbg(m) });
       dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
-        `добавок ${additives.items.length}, OCR-исправлений ${(rules.ocr_fixes || []).length}`);
+        `разрешённых добавок ${Object.keys(additives.permitted || {}).length}, форм веществ ${Object.keys(special.forms_adult || {}).length}, ` +
+        `OCR-исправлений ${(rules.ocr_fixes || []).length}`);
     })
     .catch((e) => { dbg(`Справочники не загрузились: ${e.message}`, "error"); showError("Не удалось загрузить справочники. Обновите страницу."); });
 

@@ -95,3 +95,16 @@ def test_cli_debug_flag(tmp_path, capsys):
     assert code == 2
     text = log_file.read_text(encoding="utf-8")
     assert "vit_c" in text and "1000 мг" in text and "Итог: НЕ СООТВЕТСТВУЕТ" in text
+
+
+def test_app_js_uses_existing_data_fields():
+    """app.js обращается к полям справочников (additives.permitted и т. п.) — они должны существовать.
+
+    Регрессия: после перестройки additives.json строка журнала читала additives.items и ломала загрузку.
+    """
+    import re
+    app = (ROOT / "site" / "js" / "app.js").read_text(encoding="utf-8")
+    data = {n: json.loads((ROOT / "bad_checker" / "data" / f"{n}.json").read_text(encoding="utf-8"))
+            for n in ("prohibited", "nutrients", "additives", "rules", "special")}
+    for name, field in set(re.findall(r"\b(prohibited|nutrients|additives|rules|special)\.(\w+)", app)):
+        assert field in data[name], f"app.js: {name}.{field} — такого поля нет в {name}.json"
