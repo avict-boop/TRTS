@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.8";
+  const APP_VERSION = "2026-11-28.9";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -467,10 +467,78 @@
   }
 
   // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
+  // ---------- каркас приложения: верхняя панель, разделы, история ---------------------------
+  const EMPTY_RESULT = $("result").innerHTML;
+  const APP = window.APP = {
+    view: "check", back: null,
+    /** Заголовок верхней панели и действие кнопки «Назад» (null — кнопки нет). */
+    setBar(title, back) {
+      $("appbar-title").textContent = title;
+      this.back = back || null;
+      $("nav-back").hidden = !back;
+    },
+    /** Смена раздела (вызывает маршрутизатор в ref.js). */
+    onView(view) {
+      this.view = view;
+      for (const v of ["check", "ref", "history"]) document.body.classList.toggle("view-" + v, v === view);
+      if (view === "check") showStep(curStep);
+      else if (view === "history") { this.setBar("История", null); renderHistory(); document.title = "История — Анализатор БАД"; }
+    },
+  };
+  $("nav-back").addEventListener("click", () => APP.back && APP.back());
+  addEventListener("scroll", () => document.querySelector(".appbar").classList.toggle("scrolled", scrollY > 4), { passive: true });
+
+  const HISTORY_KEY = "history", HISTORY_MAX = 30;
+  const history = () => store.get(HISTORY_KEY, []);
+  function saveHistory(product) {
+    const c = report.counts, list = history();
+    const entry = { id: Date.now(), date: new Date().toISOString(), product: product.name, verdict: report.verdict,
+      kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
+      text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit };
+    // повторная проверка того же текста — обновить запись, а не плодить копии
+    const same = list.findIndex((h) => h.text === entry.text);
+    if (same >= 0) list.splice(same, 1);
+    list.unshift(entry);
+    store.set(HISTORY_KEY, list.slice(0, HISTORY_MAX));
+  }
+  function renderHistory() {
+    const list = history();
+    $("hist-clear").hidden = !list.length;
+    if (!list.length) {
+      $("hist-list").replaceChildren(el("li", { class: "hist-empty" }, el("div", {}, el("b", {}, "Пока пусто"),
+        "Здесь появятся проверенные этикетки — их можно открыть снова и скачать отчёт.")));
+      return;
+    }
+    const fmtDate = (d) => new Date(d).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    $("hist-list").replaceChildren(...list.map((h) => {
+      const what = h.critical ? plural(h.critical, "нарушение", "нарушения", "нарушений")
+        : h.warning ? plural(h.warning, "замечание", "замечания", "замечаний") : "нарушений нет";
+      const ico = icon(h.kind); ico.classList.add("k-" + h.kind);
+      return el("li", {},
+        el("button", { type: "button", class: "hist-open", onclick: () => openHistory(h) }, ico,
+          el("span", { class: "hist-text" }, el("b", {}, h.product), el("small", {}, `${h.verdict.toLowerCase()} · ${what} · ${fmtDate(h.date)}`))),
+        el("button", { type: "button", class: "hist-del", "aria-label": `Удалить «${h.product}» из истории`, title: "Удалить",
+          onclick: () => { store.set(HISTORY_KEY, history().filter((x) => x.id !== h.id)); renderHistory(); } }, "×"));
+    }));
+  }
+  $("hist-clear").addEventListener("click", () => { if (confirm("Удалить всю историю проверок на этом устройстве?")) { store.set(HISTORY_KEY, []); renderHistory(); } });
+  /** Открыть проверку из истории: текст снова разбирается и проверяется по действующим нормам. */
+  async function openHistory(h) {
+    location.hash = "#check";
+    await fromText(h.text, `Из истории: проверка от ${new Date(h.date).toLocaleDateString("ru-RU")}.`);
+    $("pname").value = h.product === "Без названия" ? "" : h.product;
+    $("perday").value = h.perDay; $("perunit").checked = h.perUnit;
+    await run();
+  }
+
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
   /** Шаг доступен, если до него уже дошли: можно вернуться назад и снова вперёд без потери данных. */
   const stepReady = (k) => k === 1 || (k === 2 && !!currentFile) || (k === 3 && hasReview) || (k === 4 && !!report);
+  let curStep = 1;
+  const STEP_TITLES = { 1: "Анализатор БАД", 2: "Распознавание", 3: "Проверка текста", 4: "Результат" };
   function showStep(n) {
+    curStep = n;
+    for (let i = 1; i <= 4; i++) document.body.classList.toggle("at-step-" + i, i === n);
     for (let i = 1; i <= 3; i++) $("step-" + i).hidden = i !== Math.min(n, 3);
     for (const li of $("steps").children) {
       const k = +li.dataset.step;
@@ -479,6 +547,7 @@
       li.firstElementChild.setAttribute("aria-current", k === n ? "step" : "false");
     }
     $("photo-open-3").hidden = !photoUrl;
+    if (APP.view === "check") APP.setBar(STEP_TITLES[n], n > 1 ? () => { const k = n - 1; showStep(k); focusStep(k); } : null);
     dbg(`Шаг ${n}`);
   }
   for (const li of $("steps").children) li.firstElementChild.addEventListener("click", () => {
@@ -489,7 +558,7 @@
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
     report = null; stale = false;
-    $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.")));
+    $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
   // правка полей после проверки — результат помечается как устаревший
@@ -643,7 +712,7 @@
         inputmode: "decimal", "aria-label": "Количество", placeholder: "кол-во" }),
       unit,
       el("input", { type: "text", class: "c-pct", value: c.label_pct != null ? String(c.label_pct).replace(".", ",") : "",
-        inputmode: "decimal", "aria-label": "% АУП на этикетке", placeholder: "% АУП" }),
+        inputmode: "decimal", "aria-label": "% АУП на этикетке", placeholder: "—" }),
       el("button", { type: "button", class: "c-del", "aria-label": "Удалить компонент", title: "Удалить",
         onclick: () => { row.remove(); countComps(); } }, "×"));
     row.querySelector(".c-name").addEventListener("input", countComps);
@@ -737,6 +806,7 @@
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
     report = engine.analyze(product); stale = false;
+    saveHistory(product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();

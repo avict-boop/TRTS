@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Анализатор БАД</title>
 <meta name="description" content="Проверка состава и маркировки БАД по законодательству РФ и ЕАЭС: фото этикетки на любом языке, запрещённые компоненты, превышение суточных норм.">
-<meta name="theme-color" content="#2f6b4f" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1a211d" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f1f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1411" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -15,19 +15,20 @@
 </head>
 <body>
 <a class="skip" href="#main">К содержимому</a>
-<header class="top">
-  <div class="wrap">
-    <h1>Анализатор БАД</h1>
-    <p>Проверка состава и маркировки по требованиям ЕАЭС</p>
-  </div>
-</header>
-
-<nav class="tabs" aria-label="Разделы">
-  <div class="wrap">
-    <a href="#check" id="tab-check" class="on">Проверка</a>
-    <a href="#ref" id="tab-ref">Справочник</a>
-  </div>
+<div class="app">
+<nav class="navbar" aria-label="Разделы">
+  <div class="brand"><img src="icons/icon-192.png" alt="" width="32" height="32"><span>Анализатор БАД<small>Проверка по требованиям ЕАЭС</small></span></div>
+  <a href="#check" id="tab-check" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6a1 1 0 0 1 1 1v1h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2V3a1 1 0 0 1 1-1zm1 2v2h4V4h-4zm-.7 9.3-1.4 1.4L11 17.8l5.1-5.1-1.4-1.4-3.7 3.7-1.7-1.7z"/></svg><span>Проверка</span></a>
+  <a href="#ref" id="tab-ref"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm1 3v2h10V5H7zm0 4v2h10V9H7zm0 4v2h7v-2H7z"/></svg><span>Справочник</span></a>
+  <a href="#history" id="tab-history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3a9 9 0 1 1-8.95 10h2.02A7 7 0 1 0 8 7.7L10 10H3V3l2.6 2.6A8.97 8.97 0 0 1 13 3zm-1 5h2v4.6l3.2 1.9-1 1.7L12 13.7V8z"/></svg><span>История</span></a>
+  <p class="nav-note">Справочный инструмент. Не заменяет экспертизу и государственную регистрацию.</p>
 </nav>
+
+<div class="app-main">
+<header class="appbar">
+  <button type="button" class="appbar-back" id="nav-back" aria-label="Назад" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
+  <h1 id="appbar-title">Анализатор БАД</h1>
+</header>
 
 <main id="main" tabindex="-1">
 <div class="wrap layout" id="view-check" role="region" aria-label="Проверка этикетки">
@@ -42,25 +43,32 @@
 
     <!-- Шаг 1: откуда взять этикетку -->
     <div class="step" id="step-1">
-      <h3 class="step-title" tabindex="-1">Откуда взять этикетку</h3>
-      <div class="photo-actions">
-        <label class="btn primary big" for="camera">
+      <div class="hero">
+        <h3 class="step-title" tabindex="-1">Проверьте БАД по этикетке</h3>
+        <p>Состав, суточные дозы, запрещённые компоненты и маркировка — по требованиям ТР ТС 021, 022 и Единым сан.-эпид. требованиям.</p>
+      </div>
+      <div class="source-grid">
+        <label class="tile tile-main" for="camera">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5L9 4zm3 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>
-          Сфотографировать
+          <b>Сфотографировать</b><small>этикетку с составом</small>
         </label>
-        <input type="file" id="camera" accept="image/*" capture="environment" hidden>
-        <div class="row2">
-          <label class="btn ghost" for="gallery">Выбрать файл</label>
-          <input type="file" id="gallery" accept="image/*,.txt,text/plain" hidden>
-          <button class="btn ghost" type="button" id="paste-btn">Вставить из буфера</button>
-        </div>
+        <input type="file" id="camera" class="sr-only" accept="image/*" capture="environment">
+        <label class="tile" for="gallery">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
+          <b>Из галереи</b><small>фото или файл .txt</small>
+        </label>
+        <input type="file" id="gallery" class="sr-only" accept="image/*,.txt,text/plain">
+        <button class="tile" type="button" id="paste-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h-1.2A3 3 0 0 0 12 1a3 3 0 0 0-2.8 2H8a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 17H8V5h1v2h6V5h1v15z"/></svg>
+          <b>Вставить</b><small>из буфера обмена</small>
+        </button>
       </div>
-      <label for="paste-zone">…или вставьте сюда картинку или текст состава <span class="hint">(долгое нажатие → «Вставить»), либо наберите вручную</span></label>
-      <textarea id="paste-zone" rows="4" spellcheck="false" placeholder="Состав: Витамин C – 80 мг; Цинк – 10 мг…"></textarea>
-      <div class="actions">
+      <div class="text-card">
+        <label for="paste-zone">Или введите текст состава <span class="hint">— можно вставить долгим нажатием</span></label>
+        <textarea id="paste-zone" rows="3" spellcheck="false" placeholder="Состав: Витамин C – 80 мг; Цинк – 10 мг…"></textarea>
         <button class="btn primary" type="button" id="text-next">Разобрать текст</button>
-        <button class="btn ghost" type="button" id="example">Пример</button>
       </div>
+      <p class="example-row"><button class="link-btn" type="button" id="example">Посмотреть на примере →</button></p>
     </div>
 
     <!-- Шаг 2: чем распознавать -->
@@ -150,8 +158,13 @@
 
   <section class="panel results" id="result" aria-live="polite">
     <div class="empty">
-      <p><strong>Шаг 1.</strong> Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.</p>
-      <p>Затем выберите, чем распознать текст, проверьте распознанное и подтвердите проверку. Программа найдёт запрещённые для БАД компоненты, сравнит суточные дозы с допустимыми уровнями и покажет, во сколько раз превышена норма, а также проверит маркировку и номер СГР.</p>
+      <p class="empty-title">Здесь появится результат</p>
+      <ol class="how">
+        <li>Сфотографируйте этикетку или вставьте текст состава</li>
+        <li>Выберите, чем распознать текст</li>
+        <li>Сверьте распознанное с фото и исправьте ошибки</li>
+        <li>Получите вывод: запрещённые компоненты, превышение норм, маркировка, СГР</li>
+      </ol>
     </div>
   </section>
 </div>
@@ -167,6 +180,16 @@
   <section class="panel ref-main" id="ref-detail" aria-live="polite"></section>
 </div>
 
+<div class="wrap view-history" id="view-history" role="region" aria-label="История проверок" hidden>
+  <section class="panel">
+    <div class="hist-head">
+      <p class="hint">Последние проверки. Хранятся только на этом устройстве; фото не сохраняются.</p>
+      <button class="btn ghost small" type="button" id="hist-clear">Очистить</button>
+    </div>
+    <ul class="hist-list" id="hist-list"></ul>
+  </section>
+</div>
+
 <div class="wrap">
   <details class="debug" id="debug">
     <summary>Журнал отладки (<span id="debug-count">0</span>)</summary>
@@ -179,11 +202,12 @@
     <pre id="debug-log" class="debug-log" tabindex="0"></pre>
   </details>
 </div>
-</main>
-
 <footer class="wrap foot">
   Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото обрабатываются на вашем устройстве и никуда не отправляются.</span>
 </footer>
+</main>
+</div>
+</div>
 
 <dialog id="photo-dlg" class="photo-dlg" aria-labelledby="photo-dlg-title">
   <div class="pd-bar">

@@ -219,18 +219,22 @@
   // ---------- маршрутизация ----------------------------------------------------------
   function route() {
     const h = decodeURIComponent(location.hash.slice(1));
-    const isRef = h.startsWith("ref");
-    $("view-check").hidden = isRef;
-    $("view-ref").hidden = !isRef;
-    $("tab-check").classList.toggle("on", !isRef);
-    $("tab-ref").classList.toggle("on", isRef);
-    $("tab-check").setAttribute("aria-current", isRef ? "false" : "page");
-    $("tab-ref").setAttribute("aria-current", isRef ? "page" : "false");
-    if (!isRef) { document.title = "Анализатор БАД"; return; }
+    const view = h.startsWith("ref") ? "ref" : h.startsWith("history") ? "history" : "check";
+    const changed = window.APP && window.APP.view !== view;
+    for (const v of ["check", "ref", "history"]) {
+      $("view-" + v).hidden = v !== view;
+      $("tab-" + v).classList.toggle("on", v === view);
+      $("tab-" + v).setAttribute("aria-current", v === view ? "page" : "false");
+    }
+    if (changed) scrollTo({ top: 0 });
+    if (window.APP) window.APP.onView(view);
+    const isRef = view === "ref";
+    if (!isRef) { if (view === "check") document.title = "Анализатор БАД"; return; }
     if (!DATA) return;
     const [, type, id] = h.split("/");
-    if (type && id) renderDetail(type, id);
-    else { $("ref-detail").replaceChildren(el("p", { class: "empty" }, "Выберите запись в списке или найдите вещество по названию.")); $("view-ref").classList.remove("has-detail"); document.title = "Справочник — Анализатор БАД"; }
+    if (type && id) { renderDetail(type, id); window.APP?.setBar("Справочник", () => { location.hash = "#ref"; }); }
+    else {
+      window.APP?.setBar("Справочник", null); $("ref-detail").replaceChildren(el("p", { class: "empty" }, "Выберите запись в списке или найдите вещество по названию.")); $("view-ref").classList.remove("has-detail"); document.title = "Справочник — Анализатор БАД"; }
   }
 
   let t = 0;
