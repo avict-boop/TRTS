@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.1";
+  const APP_VERSION = "2026-11-28.2";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -213,8 +213,7 @@
   };
   async function recognize(file) {
     const status = $("ocr-status"), bar = $("ocr-progress"), fill = bar.firstElementChild;
-    $("photo").hidden = false;
-    $("photo-img").src = URL.createObjectURL(file);
+    $("recognize-btn").disabled = true;
     bar.hidden = false; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     const langs = [...chosen].join("+");
@@ -226,9 +225,8 @@
         const r = mode === "ai" ? await recognizeAI(file, status) : await recognizeServer(file, status);
         dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
         dbg(`Текст от ИИ:\n${r.text}`);
-        $("text").value = r.text;
-        status.textContent = `${r.note} Проверьте текст и исправьте ошибки, если они есть.`;
-        run();
+        status.textContent = r.note;
+        toReview(r.text, r.note);
         return;
       }
       dbg(`=== Распознавание фото на устройстве: языки ${langs}, режим разметки PSM ${PSM} ===`);
@@ -275,16 +273,17 @@
       dbg(`Текст после исправлений:\n${text}`);
       if (letters(text) < 15) throw new Error(`Текст на фото не найден (распознано ${letters(text)} букв). Снимите этикетку ближе, ровно и при хорошем свете ` +
         "или выберите «ИИ через OpenRouter». Подробности — в «Журнале отладки» внизу.");
-      $("text").value = text;
-      status.textContent = `Распознано (${Math.round(data.confidence || 0)}% уверенности). Проверьте текст и исправьте ошибки, если они есть.`;
+      const note = `Распознано на устройстве (${Math.round(data.confidence || 0)}% уверенности).`;
+      status.textContent = note;
       fill.style.width = "100%";
-      run();
+      toReview(text, note);
     } catch (e) {
       status.textContent = "";
       dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
       showError(e.message || String(e));
     } finally {
       setTimeout(() => { bar.hidden = true; }, 600);
+      $("recognize-btn").disabled = false;
     }
   }
   function cleanOcr(t) {
@@ -447,32 +446,222 @@
   }
 
   for (const id of ["camera", "gallery"]) {
-    $(id).addEventListener("change", (e) => {
+    $(id).addEventListener("change", async (e) => {
       const f = e.target.files && e.target.files[0];
-      dbg(`Выбран файл (${id === "camera" ? "камера" : "медиатека"}): ${f ? `${f.name || "без имени"}, ${f.type || "тип неизвестен"}, ${(f.size / 1024).toFixed(0)} КБ` : "НЕТ ФАЙЛА"}`);
+      dbg(`Выбран файл (${id === "camera" ? "камера" : "файл"}): ${f ? `${f.name || "без имени"}, ${f.type || "тип неизвестен"}, ${(f.size / 1024).toFixed(0)} КБ` : "НЕТ ФАЙЛА"}`);
       e.target.value = "";
-      if (f) { showError(""); recognize(f); }
+      if (!f) return;
+      showError("");
+      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) toReview(await f.text(), `Текст из файла «${f.name}».`);
+      else toTool(f, id === "camera" ? "камера" : "файл");
     });
   }
 
-  // ---------- анализ -----------------------------------------------------------
+  // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
+  let currentFile = null;
+  function showStep(n) {
+    for (let i = 1; i <= 3; i++) $("step-" + i).hidden = i !== Math.min(n, 3);
+    for (const li of $("steps").children) {
+      const k = +li.dataset.step;
+      li.className = k === n ? "on" : k < n ? "done" : "";
+      li.firstElementChild.disabled = k > n || (k === 2 && !currentFile);
+      li.firstElementChild.setAttribute("aria-current", k === n ? "step" : "false");
+    }
+    dbg(`Шаг ${n}`);
+  }
+  for (const li of $("steps").children) li.firstElementChild.addEventListener("click", () => showStep(+li.dataset.step));
+
+  /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
+  function toTool(file, source) {
+    currentFile = file;
+    $("photo-img").src = URL.createObjectURL(file);
+    $("ocr-status").textContent = `Фото: ${source}, ${(file.size / 1024).toFixed(0)} КБ. Выберите инструмент и нажмите «Распознать».`;
+    showError("");
+    showStep(2);
+    $("step-2").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  $("recognize-btn").addEventListener("click", () => { if (currentFile) recognize(currentFile); });
+  $("back-1").addEventListener("click", () => showStep(1));
+
+  // ---------- буфер обмена: картинка или текст ------------------------------------------
+  $("paste-btn").addEventListener("click", async () => {
+    showError("");
+    try {
+      if (navigator.clipboard && navigator.clipboard.read) {
+        for (const item of await navigator.clipboard.read()) {
+          const img = item.types.find((t) => t.startsWith("image/"));
+          if (img) {
+            const blob = await item.getType(img);
+            dbg(`Из буфера: изображение ${img}, ${(blob.size / 1024).toFixed(0)} КБ`);
+            return toTool(new File([blob], "буфер." + img.split("/")[1], { type: img }), "буфер обмена");
+          }
+          if (item.types.includes("text/plain")) {
+            const text = await (await item.getType("text/plain")).text();
+            dbg(`Из буфера: текст, ${text.length} символов`);
+            return toReview(text, "Текст из буфера обмена.");
+          }
+        }
+        throw new Error("в буфере нет картинки или текста");
+      }
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) throw new Error("буфер пуст");
+      toReview(text, "Текст из буфера обмена.");
+    } catch (e) {
+      dbg(`Буфер обмена недоступен: ${e.message || e}`, "warn");
+      showError("Браузер не дал прочитать буфер обмена. Нажмите и удерживайте поле ниже и выберите «Вставить».");
+      $("paste-zone").focus();
+    }
+  });
+  // вставка долгим нажатием / Ctrl+V: картинка — на распознавание, текст — в поле
+  $("paste-zone").addEventListener("paste", (e) => {
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+    if (file) { e.preventDefault(); dbg(`Вставлено изображение ${file.type}`); toTool(file, "буфер обмена"); }
+  });
+  document.addEventListener("paste", (e) => {
+    if ($("step-1").hidden || e.target === $("paste-zone") || !$("view-ref").hidden) return;
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+    if (file) { e.preventDefault(); toTool(file, "буфер обмена"); }
+  });
+  $("text-next").addEventListener("click", () => {
+    const t = $("paste-zone").value;
+    if (!t.trim()) { showError("Вставьте или введите текст состава"); return; }
+    toReview(t, "Текст, введённый вручную.");
+  });
+  $("example").addEventListener("click", () => {
+    toReview(["Supplement Facts", "Serving Size: 1 Capsule",
+      "Vitamin D3 (as cholecalciferol) 5,000 IU", "Vitamin B6 (as pyridoxine HCl) 25 mg",
+      "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
+      "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.");
+  });
+
+  // ---------- шаг 3: распознанное в виде таблицы и разделов -------------------------------
+  const UNITS = ["мг", "мкг", "г", "МЕ", "КОЕ"];
+  const HEADER_RE = /^\s*([A-Za-zА-ЯЁа-яё][^:]{1,60}?)\s*:\s*(.*)$/u;
+
+  /** Текст этикетки → разделы по заголовкам «Рекомендации: …», «Противопоказания: …» (без блока состава). */
+  function splitSections(text, compositionBlock) {
+    const skip = new Set(String(compositionBlock).split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+    const out = [];
+    let cur = { title: "", body: [] };
+    for (const line of String(text).split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || skip.has(t)) continue;
+      const m = HEADER_RE.exec(t);
+      if (m && !/\d\s*$/.test(m[1])) {
+        if (cur.title || cur.body.length) out.push(cur);
+        cur = { title: m[1], body: m[2] ? [m[2]] : [] };
+      } else cur.body.push(t);
+    }
+    if (cur.title || cur.body.length) out.push(cur);
+    return out.map((x) => ({ title: x.title, body: x.body.join("\n") }));
+  }
+
+  /** Приёмов в сутки по тексту: «по 2 капсулы 2 раза в день» → 4. */
+  function guessPerDay(text) {
+    for (const sent of String(text).split(/[.;\n]/)) {
+      const s = sent.toLowerCase();
+      if (!/(в день|в сутки|ежедневно|daily|per day|günde)/.test(s)) continue;
+      const m = s.match(/(?:по|take)\s*(\d+)\s*(таблет|капсул|саше|пакет|драже|порци|пастил|мерн|tablet|capsule|softgel|serving)/);
+      const k = s.match(/(\d+)\s*(раз|раза|times|kez)/);
+      if (m) return { n: (+m[1]) * (k ? +k[1] : 1), from: sent.trim() };
+    }
+    return null;
+  }
+
+  function compRow(c = {}) {
+    const unit = el("select", { "aria-label": "Единица" }, el("option", { value: "" }, "ед."),
+      ...UNITS.map((u) => { const o = el("option", { value: u }, u); if (u === c.unit) o.selected = true; return o; }));
+    const row = el("div", { class: "comp-row" },
+      el("input", { type: "text", class: "c-name", value: c.name || "", "aria-label": "Компонент", placeholder: "Название" }),
+      el("input", { type: "text", class: "c-amount", value: c.amount != null ? String(c.amount).replace(".", ",") : "",
+        inputmode: "decimal", "aria-label": "Количество", placeholder: "кол-во" }),
+      unit,
+      el("input", { type: "text", class: "c-pct", value: c.label_pct != null ? String(c.label_pct).replace(".", ",") : "",
+        inputmode: "decimal", "aria-label": "% АУП на этикетке", placeholder: "% АУП" }),
+      el("button", { type: "button", class: "c-del", "aria-label": "Удалить компонент", title: "Удалить",
+        onclick: () => { row.remove(); countComps(); } }, "×"));
+    row.querySelector(".c-name").addEventListener("input", countComps);
+    return row;
+  }
+  const countComps = () => {
+    $("comp-count").textContent = `(${$("comp-list").children.length})`;
+    $("comp-more-count").textContent = `(${$("comp-list-2").children.length})`;
+    $("comp-more").hidden = !$("comp-list-2").children.length;
+  };
+  $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
+
+  function secRow(sec) {
+    const ta = el("textarea", { rows: String(Math.min(6, Math.max(1, Math.ceil(sec.body.length / 45)))), "aria-label": sec.title || "Текст" });
+    ta.value = sec.body;
+    return el("div", { class: "sec-row" }, el("input", { type: "text", class: "s-title", value: sec.title, placeholder: "Без заголовка", "aria-label": "Заголовок раздела" }), ta);
+  }
+
+  /** Шаг 3: разобрать текст на компоненты и разделы, показать для проверки и правки. */
+  async function toReview(text, note) {
+    await dataReady;
+    if (!engine) return;
+    $("raw-text").value = text;
+    const block = engine.extractComposition(text);
+    const product = engine.productFromText(text);
+    dbg(`Разбор для проверки: ${product.ingredients.length} компонентов`);
+    // сначала — с количеством (это проверяется по нормам), остальные — свёрнутым списком
+    $("comp-list").replaceChildren(...product.ingredients.filter((i) => i.amount != null).map(compRow));
+    $("comp-list-2").replaceChildren(...product.ingredients.filter((i) => i.amount == null).map(compRow));
+    $("comp-more").open = !$("comp-list").children.length;
+    countComps();
+    const secs = splitSections(text, block === text ? "" : block);
+    $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
+    const g = guessPerDay(text);
+    if (g) { $("perday").value = g.n; $("perday-hint").textContent = `Определено по тексту: «${g.from.slice(0, 90)}». Проверьте.`; }
+    else { $("perday").value = 1; $("perday-hint").textContent = "Укажите, сколько таблеток/капсул/порций принимается в сутки."; }
+    $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Подтвердить и проверить».`;
+    showError("");
+    showStep(3);
+    $("step-3").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  $("reparse").addEventListener("click", () => toReview($("raw-text").value, "Текст разобран заново."));
+  $("restart").addEventListener("click", () => {
+    currentFile = null; $("paste-zone").value = ""; report = null;
+    $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.")));
+    showStep(1); scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  const num = (v) => { const x = parseFloat(String(v).replace(/\s/g, "").replace(",", ".")); return isFinite(x) ? x : null; };
+
+  /** Собрать продукт из отредактированных полей (а не из сырого текста). */
+  function productFromReview() {
+    const ingredients = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => {
+      const name = r.querySelector(".c-name").value.trim(), amount = num(r.querySelector(".c-amount").value);
+      const unit = amount != null ? r.querySelector("select").value || null : null;
+      return { name, amount: unit ? amount : null, unit, label_pct: num(r.querySelector(".c-pct").value),
+        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}` };
+    }).filter((i) => i.name);
+    const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
+      `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
+    const secs = [...$("sec-list").children].map((r) => {
+      const t = r.querySelector(".s-title").value.trim(), b = r.querySelector("textarea").value.trim();
+      return t ? `${t}: ${b}` : b;
+    }).filter(Boolean);
+    const perDay = num($("perday").value);
+    return { name: "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
+      label_text: [...secs, comp].join("\n") };
+  }
+
+  // ---------- шаг 4: проверка -----------------------------------------------------------
   async function run() {
     showError("");
     await dataReady;
     if (!engine) return;
-    const text = $("text").value;
-    if (!text.trim()) { showError("Сфотографируйте этикетку или введите состав"); return; }
-    const perDay = parseFloat(String($("perday").value).replace(",", "."));
-    const product = engine.productFromText(text, {
-      units_per_day: isFinite(perDay) ? perDay : 0, amounts_per_unit: $("perunit").checked,
-    });
-    dbg(`=== Проверка: ${text.length} символов, ${product.units_per_day} приёмов/сут ===`);
+    const product = productFromReview();
+    if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
+    dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
     report = engine.analyze(product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
-    store.set("draft", { text, perDay: $("perday").value, perUnit: $("perunit").checked });
     render();
+    showStep(4);
+    $("step-3").hidden = false;     // поля остаются доступны для правки и повторной проверки
     if (matchMedia("(max-width: 899px)").matches) $("result").scrollIntoView({ behavior: "smooth", block: "start" });
   }
   $("go").addEventListener("click", run);
@@ -562,24 +751,6 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
-  // ---------- пример и очистка --------------------------------------------------
-  $("example").addEventListener("click", () => {
-    $("text").value = [
-      "Supplement Facts", "Serving Size: 1 Capsule",
-      "Vitamin D3 (as cholecalciferol) 5,000 IU", "Vitamin B6 (as pyridoxine HCl) 25 mg",
-      "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
-      "Suggested use: Take 1 capsule daily with food.", "This product cures fatigue.",
-    ].join("\n");
-    $("perday").value = 1; $("perunit").checked = true;
-    run();
-  });
-  $("clear").addEventListener("click", () => {
-    $("text").value = ""; $("perday").value = 1; $("perunit").checked = true;
-    $("photo").hidden = true; $("ocr-status").textContent = ""; showError("");
-    report = null; store.set("draft", null);
-    $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку или вставьте состав текстом.")));
-  });
-
   // ---------- панель журнала ------------------------------------------------------
   $("debug-copy").addEventListener("click", async () => {
     const text = LOG.join("\n");
@@ -595,11 +766,7 @@
   $("debug").addEventListener("toggle", () => { store.set("debugOpen", $("debug").open); scheduleLogRender(); });
   if (store.get("debugOpen", false) || /debug/.test(location.hash)) $("debug").open = true;
 
-  const draft = store.get("draft", null);
-  if (draft && draft.text) {
-    $("text").value = draft.text; $("perday").value = draft.perDay || 1; $("perunit").checked = draft.perUnit !== false;
-    run();
-  }
+  showStep(1);
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});

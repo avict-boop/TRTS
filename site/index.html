@@ -27,66 +27,110 @@
 </nav>
 
 <main class="wrap layout" id="view-check">
-  <section class="panel" aria-labelledby="in-h">
-    <h2 id="in-h" class="sr-only">Данные продукта</h2>
+  <section class="panel wizard" aria-labelledby="in-h">
+    <h2 id="in-h" class="sr-only">Проверка этикетки по шагам</h2>
+    <ol class="steps" id="steps">
+      <li data-step="1"><button type="button">Фото</button></li>
+      <li data-step="2"><button type="button">Распознать</button></li>
+      <li data-step="3"><button type="button">Текст</button></li>
+      <li data-step="4"><button type="button">Результат</button></li>
+    </ol>
 
-    <div class="photo-actions">
-      <label class="btn primary big" for="camera">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5L9 4zm3 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>
-        Сфотографировать этикетку
-      </label>
-      <input type="file" id="camera" accept="image/*" capture="environment" hidden>
-      <label class="btn ghost" for="gallery">Выбрать фото</label>
-      <input type="file" id="gallery" accept="image/*" hidden>
-    </div>
-
-    <fieldset class="langs">
-      <legend>Как распознавать фото</legend>
-      <div class="chips" role="radiogroup" aria-label="Способ распознавания">
-        <label class="chip" for="recog-ai"><input type="radio" name="recog" value="ai" id="recog-ai"><span>ИИ через OpenRouter — точнее</span></label>
-        <label class="chip" for="recog-local"><input type="radio" name="recog" value="local" id="recog-local"><span>На устройстве</span></label>
-        <label class="chip" for="recog-server" id="recog-server-wrap" hidden><input type="radio" name="recog" value="server" id="recog-server"><span>ИИ на сервере</span></label>
+    <!-- Шаг 1: откуда взять этикетку -->
+    <div class="step" id="step-1">
+      <h3 class="step-title">Откуда взять этикетку</h3>
+      <div class="photo-actions">
+        <label class="btn primary big" for="camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5L9 4zm3 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>
+          Сфотографировать
+        </label>
+        <input type="file" id="camera" accept="image/*" capture="environment" hidden>
+        <div class="row2">
+          <label class="btn ghost" for="gallery">Выбрать файл</label>
+          <input type="file" id="gallery" accept="image/*,.txt,text/plain" hidden>
+          <button class="btn ghost" type="button" id="paste-btn">Вставить из буфера</button>
+        </div>
       </div>
-      <div id="ai-settings" class="ai-settings" hidden>
-        <label for="ai-key">Ключ OpenRouter <span class="hint">— хранится только в этом браузере</span></label>
-        <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
-        <label for="ai-model">Модель</label>
-        <select id="ai-model"><option>Загружаю список моделей…</option></select>
-        <p class="hint">Фото отправляется в OpenRouter и провайдеру выбранной модели. Цена — примерно 1–3 цента за этикетку. Создайте для этого сайта отдельный ключ с лимитом расходов на openrouter.ai → Settings → Keys.</p>
+      <label for="paste-zone">…или вставьте сюда картинку или текст состава <span class="hint">(долгое нажатие → «Вставить»), либо наберите вручную</span></label>
+      <textarea id="paste-zone" rows="4" spellcheck="false" placeholder="Состав: Витамин C – 80 мг; Цинк – 10 мг…"></textarea>
+      <div class="actions">
+        <button class="btn primary" type="button" id="text-next">Разобрать текст</button>
+        <button class="btn ghost" type="button" id="example">Пример</button>
       </div>
-    </fieldset>
-
-    <fieldset class="langs" id="langs-box">
-      <legend>Язык этикетки <span class="hint">— можно несколько</span></legend>
-      <div id="langs" class="chips"></div>
-    </fieldset>
-
-    <div id="photo" class="photo" hidden>
-      <img id="photo-img" alt="Фото этикетки">
-      <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
-      <div class="progress" id="ocr-progress" hidden><i></i></div>
     </div>
 
-    <label for="text">Состав и текст этикетки
-      <span class="hint">— распознанный текст можно исправить; каждый компонент с новой строки</span></label>
-    <textarea id="text" rows="9" spellcheck="false" placeholder="Состав:&#10;Витамин C (аскорбиновая кислота) – 80 мг&#10;Витамин D3 – 400 МЕ&#10;Цинк – 10 мг"></textarea>
-
-    <div class="row">
-      <div class="field">
-        <label for="perday">Приёмов в сутки</label>
-        <input type="number" id="perday" value="1" min="0.1" step="any" inputmode="decimal">
+    <!-- Шаг 2: чем распознавать -->
+    <div class="step" id="step-2" hidden>
+      <h3 class="step-title">Чем распознать фото</h3>
+      <div id="photo" class="photo">
+        <img id="photo-img" alt="Выбранное фото этикетки">
+        <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
+        <div class="progress" id="ocr-progress" hidden><i></i></div>
       </div>
-      <label class="check" for="perunit">
-        <input type="checkbox" id="perunit" checked>
-        Количества указаны на 1 приём (таблетку, капсулу, порцию)
-      </label>
+      <fieldset class="langs">
+        <legend class="sr-only">Инструмент распознавания</legend>
+        <div class="tools" role="radiogroup" aria-label="Инструмент распознавания">
+          <label class="tool" for="recog-ai"><input type="radio" name="recog" value="ai" id="recog-ai">
+            <span><b>ИИ через OpenRouter</b><small>Точнее всего, любые языки и таблицы. 5–20 с, ≈ $0,01–0,03. Фото отправляется в OpenRouter.</small></span></label>
+          <label class="tool" for="recog-local"><input type="radio" name="recog" value="local" id="recog-local">
+            <span><b>На устройстве</b><small>Бесплатно, фото остаётся на телефоне. 10–40 с, мелкий шрифт и таблицы — хуже.</small></span></label>
+          <label class="tool" for="recog-server" id="recog-server-wrap" hidden><input type="radio" name="recog" value="server" id="recog-server">
+            <span><b>ИИ на сервере</b><small>Ключ хранится на сервере.</small></span></label>
+        </div>
+        <div id="ai-settings" class="ai-settings" hidden>
+          <label for="ai-key">Ключ OpenRouter <span class="hint">— хранится только в этом браузере</span></label>
+          <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
+          <label for="ai-model">Модель</label>
+          <select id="ai-model"><option>Загружаю список моделей…</option></select>
+          <p class="hint">Создайте для этого сайта отдельный ключ с лимитом расходов: openrouter.ai → Settings → Keys.</p>
+        </div>
+      </fieldset>
+      <fieldset class="langs" id="langs-box">
+        <legend>Язык этикетки <span class="hint">— можно несколько</span></legend>
+        <div id="langs" class="chips"></div>
+      </fieldset>
+      <div class="actions">
+        <button class="btn primary" type="button" id="recognize-btn">Распознать</button>
+        <button class="btn ghost" type="button" id="back-1">Другое фото</button>
+      </div>
     </div>
 
-    <div class="actions">
-      <button class="btn primary" type="button" id="go">Проверить</button>
-      <button class="btn ghost" type="button" id="example">Пример</button>
-      <button class="btn ghost" type="button" id="clear">Очистить</button>
+    <!-- Шаг 3: распознанное — проверить и исправить -->
+    <div class="step" id="step-3" hidden>
+      <h3 class="step-title">Проверьте и исправьте распознанное</h3>
+      <p class="hint" id="review-note"></p>
+      <h4>Состав <span class="hint" id="comp-count"></span></h4>
+      <div class="comp-head" aria-hidden="true"><span>Компонент</span><span>Кол-во</span><span>Ед.</span><span>% АУП</span><span></span></div>
+      <div id="comp-list" class="comp-list"></div>
+      <button class="btn ghost small" type="button" id="comp-add">+ Добавить компонент</button>
+      <details class="comp-more" id="comp-more">
+        <summary>Компоненты без количества <span id="comp-more-count"></span> <span class="hint">— вспомогательные вещества и перечень состава</span></summary>
+        <div id="comp-list-2" class="comp-list"></div>
+      </details>
+      <div class="row">
+        <div class="field">
+          <label for="perday">Приёмов в сутки</label>
+          <input type="number" id="perday" value="1" min="0.1" step="any" inputmode="decimal">
+        </div>
+        <label class="check" for="perunit">
+          <input type="checkbox" id="perunit" checked>
+          Количества указаны на 1 приём (таблетку, капсулу, порцию)
+        </label>
+      </div>
+      <p class="hint" id="perday-hint"></p>
+      <h4>Текст этикетки <span class="hint">— для проверки маркировки</span></h4>
+      <div id="sec-list" class="sec-list"></div>
+      <details class="raw-box">
+        <summary>Исходный распознанный текст</summary>
+        <textarea id="raw-text" rows="10" spellcheck="false"></textarea>
+        <button class="btn ghost small" type="button" id="reparse">Разобрать этот текст заново</button>
+      </details>
+      <div class="actions">
+        <button class="btn primary" type="button" id="go">Подтвердить и проверить</button>
+        <button class="btn ghost" type="button" id="restart">Начать заново</button>
+      </div>
     </div>
+
     <div id="err" role="alert"></div>
 
     <details class="debug" id="debug">
@@ -103,8 +147,8 @@
 
   <section class="panel results" id="result" aria-live="polite">
     <div class="empty">
-      <p><strong>Сфотографируйте этикетку</strong> или вставьте состав текстом.</p>
-      <p>Программа найдёт запрещённые для БАД компоненты, сравнит суточные дозы с допустимыми уровнями и покажет, во сколько раз превышена норма, а также проверит маркировку и номер СГР.</p>
+      <p><strong>Шаг 1.</strong> Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.</p>
+      <p>Затем выберите, чем распознать текст, проверьте распознанное и подтвердите проверку. Программа найдёт запрещённые для БАД компоненты, сравнит суточные дозы с допустимыми уровнями и покажет, во сколько раз превышена норма, а также проверит маркировку и номер СГР.</p>
     </div>
   </section>
 </main>
