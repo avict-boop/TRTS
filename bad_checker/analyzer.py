@@ -26,6 +26,8 @@ _RULES = load_db("rules")
 # Допустимое расхождение распознанного количества с «% от АУП» на этикетке
 # (на этикетках встречаются немного другие значения АУП, поэтому допуск широкий)
 OCR_CHECK_TOLERANCE = 0.35
+# «(агент антислеживающий)», «(носитель)» … — пищевая добавка, а не источник нутриента
+_TECH_FUNCTION_RE = re.compile(_RULES["tech_function"]["pattern"], re.I)
 # E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
 E_CODE_RE = re.compile(r"(?<!витамин )(?<!vitamin )(?<![a-zа-я0-9])[eе]-?\s?(\d{3,4})([a-z])?(?![0-9])(?!\s*(?:мг|мкг|mg|mcg|ме|iu)\b)")
 MIN15_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5"
@@ -406,6 +408,9 @@ class Analyzer:
             if not nutrient.get("min_15", True):
                 log.debug("  вспомогательное/пищевое вещество без количества — замечаний нет")
                 return
+            if _TECH_FUNCTION_RE.search(ing.name):
+                log.debug("  указана технологическая функция (пищевая добавка) — не источник нутриента, замечаний нет")
+                return
             report.findings.append(Finding(
                 Level.INFO, "no_amount",
                 f"Для «{ing.name}» ({nutrient['name']}) не указано количество — сверка с ВДУ не выполнялась",
@@ -432,6 +437,18 @@ class Analyzer:
                     f"«{ing.name}»: распознано {_fmt(ing.amount)} {ing.unit}, но указанные рядом {ing.label_pct:g}% АУП "
                     f"соответствуют ≈{_fmt(expected)} {nutrient['unit']}. Проверьте число на фото и исправьте текст",
                     ingredient=ing.name))
+            else:
+                # количество верное, а % на этикетке посчитан от другого (устаревшего) АУП
+                level = expected * 100 / ing.label_pct   # АУП, ближайший к указанному на этикетке
+                real = 100 * value / level
+                mm = _RULES["label_pct_mismatch"]
+                if abs(real - ing.label_pct) >= mm["min_points"] and abs(real - ing.label_pct) / real > mm["min_relative"]:
+                    report.findings.append(Finding(
+                        Level.WARNING, f"label_pct_mismatch:{nutrient['id']}",
+                        f"{nutrient['name']}: на этикетке {_fmt(ing.label_pct)}% АУП, а по действующим нормам "
+                        f"{_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}% АУП (АУП {_fmt(level)} {nutrient['unit']}). "
+                        "Вероятно, на этикетке использован устаревший АУП — % нужно пересчитать",
+                        ingredient=ing.name, basis=mm["basis"]))
         daily = value * product.units_per_day if product.amounts_per_unit else value
         log.debug("  %g %s → %g %s на приём → %g %s/сут; АУП %s, ВДУ %s", ing.amount, ing.unit, value, nutrient["unit"],
                   daily, nutrient["unit"], nutrient["adequate"], nutrient["upper"])

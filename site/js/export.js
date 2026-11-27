@@ -30,7 +30,7 @@
       if (items.length) groups.push({ title, items: items.sort((a, b) => (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1)) });
     }
     const info = r.findings.filter((f) => f.level === "info");  // «в норме» уже видно в таблице доз
-    const withAmount = r.ingredients.filter((i) => i.amount != null);
+    const withAmount = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
     const date = meta.date || new Date();
     return {
       product: meta.product || "Без названия",
@@ -41,8 +41,9 @@
       facts: [
         ["Приёмов в сутки", meta.perDay != null ? num(meta.perDay) : "—"],
         ["Количества на этикетке указаны", meta.perUnit ? "на 1 приём (таблетку, капсулу, порцию)" : "на суточную дозу"],
-        ["Источник текста", meta.source || "—"],
-        ["Компонентов в составе", `${r.ingredients.length}, из них с количеством — ${withAmount.length}`],
+        ["Источник текста", (meta.source || "—").replace(/,?\s*\$[\d.,?]+/g, "").replace(/\s+\)/g, ")")],
+        ["Состав на этикетке", [listed.length ? `${listed.length} в перечне компонентов` : "",
+          withAmount.length ? `${withAmount.length} с указанным количеством` : ""].filter(Boolean).join(", ") || "—"],
       ],
       doses, groups, info,
       comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
@@ -111,11 +112,12 @@
     if (m.info.length) content.push(h2(`Справочно (${m.info.length})`), ...m.info.map(finding));
     if (m.comps.length || m.compsNoAmount.length) {
       content.push(h2("Состав, по которому выполнена проверка"));
+      if (m.comps.length) content.push({ text: "Количества на приём — по таблице на этикетке.", fontSize: 8.5, color: hex("muted"), margin: [0, 0, 0, 5] });
       if (m.comps.length) content.push({ table: { headerRows: 1, widths: [22, "*", 70, 80],
         body: [head(["№", "Компонент", "На приём", "% АУП на этикетке"], (i) => i > 1),
           ...m.comps.map((c, i) => [cell(String(i + 1), { color: hex("muted") }), cell(c.name), cell(c.amount, { alignment: "right" }), cell(c.pct || "—", { alignment: "right", color: c.pct ? null : hex("muted") })])] },
         layout, margin: [0, 0, 0, 6] });
-      if (m.compsNoAmount.length) content.push({ text: [{ text: "Без количества: ", bold: true }, m.compsNoAmount.join(", ") + "."], fontSize: 9, margin: [0, 2, 0, 6] });
+      if (m.compsNoAmount.length) content.push({ text: [{ text: "Перечень компонентов на этикетке: ", bold: true }, m.compsNoAmount.join(", ") + "."], fontSize: 9, margin: [0, 2, 0, 6] });
     }
     content.push({ text: m.disclaimer, fontSize: 8, color: hex("muted"), margin: [0, 14, 0, 0] });
 
@@ -210,12 +212,13 @@
     if (m.info.length) children.push(h2(`Справочно (${m.info.length})`), ...m.info.flatMap(finding));
     if (m.comps.length || m.compsNoAmount.length) {
       children.push(h2("Состав, по которому выполнена проверка"));
+      if (m.comps.length) children.push(p(run("Количества на приём — по таблице на этикетке.", { size: 17, color: COLORS.muted }), { spacing: { after: 100 } }));
       const W = [7, 55, 17, 21], R = AlignmentType.RIGHT;
       if (m.comps.length) children.push(table([
         [th("№", W[0]), th("Компонент", W[1]), th("На приём", W[2], true), th("% АУП на этикетке", W[3], true)],
         ...m.comps.map((c, i) => [tc(run(String(i + 1), { color: COLORS.muted }), { w: W[0] }), tc(c.name, { w: W[1] }),
           tc(c.amount, { w: W[2], align: R }), tc(run(c.pct || "—", { color: c.pct ? undefined : COLORS.muted }), { w: W[3], align: R })])], W, true));
-      if (m.compsNoAmount.length) children.push(p([run("Без количества: ", { bold: true }), run(m.compsNoAmount.join(", ") + ".")], { spacing: { before: 120 } }));
+      if (m.compsNoAmount.length) children.push(p([run("Перечень компонентов на этикетке: ", { bold: true }), run(m.compsNoAmount.join(", ") + ".")], { spacing: { before: 120 } }));
     }
     children.push(p(run(m.disclaimer, { size: 16, color: COLORS.muted }), { spacing: { before: 300 } }));
 

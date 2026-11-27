@@ -1,445 +1,455 @@
 {
- "_meta": {
-  "note": "Общие правила для Python- и JavaScript-движков. Регулярные выражения в синтаксисе Python; \\b и \\w — с поддержкой Unicode.",
-  "compound_markers": "Признаки того, что указана масса соли/соединения минерала, а не элемента",
-  "elemental_markers": "Признаки того, что количество уже указано в пересчёте на элемент (в т.ч. «Zinc (as zinc citrate) 10 mg» на этикетках США)",
-  "ocr_fixes": "Исправления типичных ошибок распознавания фото. Применяются только к тексту, полученному с фото. pattern — Python-регэксп, replace — замена (\\\\1 — группа), flags: i — без учёта регистра",
-  "ai_ocr": "Распознавание фото через ИИ (OpenRouter). Модель только переписывает текст этикетки; проверку делает движок по справочникам",
-  "plant_parts": "Части растений: ключевые слова для разбора графы «Части растений» Приложения 7 и названий ингредиентов (ru/en/лат./tr). Ищутся с начала слова в нормализованном тексте"
- },
- "label_requirements": [
-  {
-   "code": "label_bad_status",
-   "patterns": [
-    "биологически активн\\w* добавк\\w* к пище",
-    "\\bбад\\b"
-   ],
-   "message": "Не указано, что продукт является биологически активной добавкой к пище",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 1 (наименование)"
+  "_meta": {
+    "note": "Общие правила для Python- и JavaScript-движков. Регулярные выражения в синтаксисе Python; \\b и \\w — с поддержкой Unicode.",
+    "compound_markers": "Признаки того, что указана масса соли/соединения минерала, а не элемента",
+    "elemental_markers": "Признаки того, что количество уже указано в пересчёте на элемент (в т.ч. «Zinc (as zinc citrate) 10 mg» на этикетках США)",
+    "ocr_fixes": "Исправления типичных ошибок распознавания фото. Применяются только к тексту, полученному с фото. pattern — Python-регэксп, replace — замена (\\\\1 — группа), flags: i — без учёта регистра",
+    "ai_ocr": "Распознавание фото через ИИ (OpenRouter). Модель только переписывает текст этикетки; проверку делает движок по справочникам",
+    "plant_parts": "Части растений: ключевые слова для разбора графы «Части растений» Приложения 7 и названий ингредиентов (ru/en/лат./tr). Ищутся с начала слова в нормализованном тексте"
   },
-  {
-   "code": "label_not_drug",
-   "patterns": [
-    "не является лекарств(ом|енн\\w* (средством|препаратом))"
-   ],
-   "message": "Нет обязательной надписи «Не является лекарством»",
-   "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
-  },
-  {
-   "code": "label_scope",
-   "patterns": [
-    "област\\w* применения",
-    "в качестве (биологически активной добавки|бад|дополнительного источника|источника)",
-    "рекомендуется (в качестве|как)"
-   ],
-   "message": "Не указана область применения БАД",
-   "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
-  },
-  {
-   "code": "label_usage",
-   "patterns": [
-    "рекомендаци\\w* по (применению|употреблению)",
-    "способ (применения|употребления)",
-    "принимать по",
-    "по \\d+\\s*(таблетк|капсул|саше|пакет)\\w* в (день|сутки)"
-   ],
-   "message": "Нет рекомендаций по применению (дозировка, способ применения)",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 8; Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
-  },
-  {
-   "code": "label_contra",
-   "patterns": [
-    "противопоказани"
-   ],
-   "message": "Не указаны противопоказания",
-   "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
-  },
-  {
-   "code": "label_quantity",
-   "patterns": [
-    "масс\\w* нетто",
-    "\\bнетто\\b",
-    "\\bнет(то)?\\.? масса",
-    "\\b\\d+\\s*(таблет|капсул|саше|пакет|шт|драже|пастил)",
-    "\\bпо \\d+([.,]\\d+)?\\s*(г|мг|мл)\\b"
-   ],
-   "message": "Не указано количество продукции (масса нетто или число таблеток/капсул)",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 3"
-  },
-  {
-   "code": "label_date",
-   "patterns": [
-    "дат\\w* (изготовления|производства|выработки)",
-    "изготовлен\\w*:? ?\\d",
-    "дата изг"
-   ],
-   "message": "Не указана дата изготовления",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 4"
-  },
-  {
-   "code": "label_shelf",
-   "patterns": [
-    "срок годности",
-    "годен до",
-    "употребить до"
-   ],
-   "message": "Не указан срок годности",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 5"
-  },
-  {
-   "code": "label_storage",
-   "patterns": [
-    "услови\\w* хранения",
-    "хранить"
-   ],
-   "message": "Не указаны условия хранения",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 6"
-  },
-  {
-   "code": "label_manufacturer",
-   "patterns": [
-    "изготовител",
-    "производител"
-   ],
-   "message": "Не указаны наименование и место нахождения изготовителя",
-   "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 7"
-  },
-  {
-   "code": "label_sgr",
-   "patterns": [
-    "свидетельств\\w* о (государственной )?регистрации",
-    "\\bсгр\\b",
-    "(ru|by|kz|am|kg)\\.\\d{2}\\.\\d{2}"
-   ],
-   "message": "Не указаны сведения о государственной регистрации (СГР)",
-   "basis": "ТР ТС 021/2011, ст. 24"
-  }
- ],
- "medical_claims": [
-  "\\bлеч(ит|ат|ени\\w*|ебн\\w*|ащ\\w*|им\\w*)",
-  "\\bизлеч\\w*",
-  "\\bвылеч\\w*",
-  "\\bисцел\\w*",
-  "\\bот (всех )?болезн\\w*",
-  "\\bтерапи\\w*",
-  "\\bзаменяет (лекарств\\w*|препарат\\w*)",
-  "\\bгарантирует\\w*",
-  "\\b100\\s*% (результат|эффект)\\w*",
-  "\\bcur(e|es|ed|ing)\\b",
-  "\\btreat(s|ment|ing)?\\b",
-  "\\bheal(s|ing)?\\b",
-  "\\bprevents? (disease|illness|cancer)",
-  "\\bheilt\\b",
-  "\\bheilung\\b",
-  "\\bguerit\\b",
-  "\\bcura\\b",
-  "\\bcurativ\\w*",
-  "\\btedavi eder\\w*",
-  "\\bhastaliklari tedavi\\w*",
-  "\\biyilestirir\\w*",
-  "\\bsifa verir\\w*",
-  "\\bsifa kaynagi\\w*"
- ],
- "medical_claims_basis": "ТР ТС 022/2011, ст. 4.4; ФЗ № 38-ФЗ «О рекламе», ст. 25",
- "minerals": [
-  "calcium",
-  "chromium",
-  "copper",
-  "iodine",
-  "iron",
-  "magnesium",
-  "manganese",
-  "molybdenum",
-  "phosphorus",
-  "selenium",
-  "zinc"
- ],
- "compound_markers": [
-  "цитрат",
-  "оксид",
-  "карбонат",
-  "сульфат",
-  "глюконат",
-  "фумарат",
-  "бисглицинат",
-  "пиколинат",
-  "лактат",
-  "хлорид",
-  "йодид",
-  "йодат",
-  "селенит",
-  "молибдат",
-  "хелат",
-  "аспарагинат",
-  "малат",
-  "citrate",
-  "citrat",
-  "oxide",
-  "oxid",
-  "carbonate",
-  "carbonat",
-  "sulfate",
-  "sulfat",
-  "sulphate",
-  "gluconate",
-  "gluconat",
-  "fumarate",
-  "fumarat",
-  "glycinate",
-  "glycinat",
-  "picolinate",
-  "picolinat",
-  "lactate",
-  "lactat",
-  "chloride",
-  "chlorid",
-  "iodide",
-  "jodid",
-  "iodate",
-  "jodat",
-  "selenite",
-  "selenit",
-  "molybdate",
-  "chelate",
-  "aspartate",
-  "malate",
-  "orotate",
-  "sitrat",
-  "oksit",
-  "sulfat",
-  "glukonat",
-  "glisinat",
-  "pikolinat",
-  "laktat",
-  "klorur",
-  "iyodur",
-  "iyodat",
-  "selenit",
-  "molibdat",
-  "selat"
- ],
- "elemental_markers": [
-  "в пересчете на",
-  "элементарн",
-  "в т.ч.",
-  "в том числе",
-  "(as ",
-  " as ",
-  "elemental",
-  "elementar",
-  "(als ",
-  "sous forme",
-  "en forma de",
-  "(come ",
-  "elementel",
-  "olarak)"
- ],
- "composition_head": "^\\s*(состав|[сc][оo][сc][тгtr][аa][взbs](?=\\s*:)|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
- "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)",
- "ocr_fixes": [
-  {
-   "pattern": "(?<=\\d)\\s?(?:м[!іi1'’l|]|[мm][rг]|M[rR]|мт)(?!\\w)",
-   "replace": " мг",
-   "flags": "",
-   "note": "100 м! / 180 Mr → мг"
-  },
-  {
-   "pattern": "(?<=\\d)\\s?(?:[мm][кk][rгі1!]|MK[rг]|mcq|meg)(?!\\w)",
-   "replace": " мкг",
-   "flags": "",
-   "note": "50 мкr / mkr → мкг"
-  },
-  {
-   "pattern": "(?<=\\d)\\s?(?:ME|МЕ|ME\\.|IU|1U|lU)(?!\\w)",
-   "replace": " МЕ",
-   "flags": "",
-   "note": "единицы МЕ латиницей"
-  },
-  {
-   "pattern": "\\b(ко[эе]нзим|koenzim|co-?enzyme?|coenzym|кофермент)\\s*[QqOoОо0]\\s?[1lI|]\\s?[0OoОо]\\b",
-   "replace": "\\1 Q10",
-   "flags": "i",
-   "note": "Коэнзим 010 → Q10"
-  },
-  {
-   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb][ЕеEe6б]\\b",
-   "replace": "\\1 B6",
-   "flags": "i",
-   "note": "Витамин BE / Вб → B6"
-  },
-  {
-   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb]\\s?[1lI|]\\s?2\\b",
-   "replace": "\\1 B12",
-   "flags": "i",
-   "note": "Витамин B 12 / Bl2 → B12"
-  },
-  {
-   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[0OoОоДд]\\s?3\\b",
-   "replace": "\\1 D3",
-   "flags": "i",
-   "note": "Витамин 03 / Д3 → D3"
-  },
-  {
-   "pattern": "(?<![\\w])[СсCc][ОоOo][СсCc][ТтГгTtRr][АаAa][ВвЗзBbSs](?=\\s*:)",
-   "replace": "Состав",
-   "flags": "",
-   "note": "Сосгав: / Cocras: → Состав:"
-  },
-  {
-   "pattern": "(?<=\\d)[OoОо](?=\\d|\\s?(?:мг|мкг|г|mg)\\b)",
-   "replace": "0",
-   "flags": "",
-   "note": "2O00 → 2000"
-  },
-  {
-   "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[©@]",
-   "replace": "\\1 C",
-   "flags": "i",
-   "note": "Витамин © → C"
-  },
-  {
-   "pattern": "[\\[{(|]?\\s*\\b[нвh]е\\s+установлен[оаo]?\\b\\s*[\\]})|]?",
-   "replace": " | ",
-   "flags": "i",
-   "note": "ячейка «не установлен» → граница ячейки"
-  }
- ],
- "ai_ocr": {
-  "default_model": "anthropic/claude-sonnet-5.5",
-  "preferred_models": [
-   "anthropic/claude-sonnet-5.5",
-   "anthropic/claude-sonnet",
-   "google/gemini",
-   "openai/gpt"
+  "label_requirements": [
+    {
+      "code": "label_bad_status",
+      "patterns": [
+        "биологически активн\\w* добавк\\w* к пище",
+        "\\bбад\\b"
+      ],
+      "message": "Не указано, что продукт является биологически активной добавкой к пище",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 1 (наименование)"
+    },
+    {
+      "code": "label_not_drug",
+      "patterns": [
+        "не является лекарств(ом|енн\\w* (средством|препаратом))"
+      ],
+      "message": "Нет обязательной надписи «Не является лекарством»",
+      "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
+    },
+    {
+      "code": "label_scope",
+      "patterns": [
+        "област\\w* применения",
+        "в качестве (биологически активной добавки|бад|дополнительного источника|источника)",
+        "рекомендуется (в качестве|как)"
+      ],
+      "message": "Не указана область применения БАД",
+      "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
+    },
+    {
+      "code": "label_usage",
+      "patterns": [
+        "рекомендаци\\w* по (применению|употреблению)",
+        "способ (применения|употребления)",
+        "принимать по",
+        "по \\d+\\s*(таблетк|капсул|саше|пакет)\\w* в (день|сутки)"
+      ],
+      "message": "Нет рекомендаций по применению (дозировка, способ применения)",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 8; Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
+    },
+    {
+      "code": "label_contra",
+      "patterns": [
+        "противопоказани"
+      ],
+      "message": "Не указаны противопоказания",
+      "basis": "Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
+    },
+    {
+      "code": "label_quantity",
+      "patterns": [
+        "масс\\w* нетто",
+        "\\bнетто\\b",
+        "\\bнет(то)?\\.? масса",
+        "\\b\\d+\\s*(таблет|капсул|саше|пакет|шт|драже|пастил)",
+        "\\bпо \\d+([.,]\\d+)?\\s*(г|мг|мл)\\b"
+      ],
+      "message": "Не указано количество продукции (масса нетто или число таблеток/капсул)",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 3"
+    },
+    {
+      "code": "label_date",
+      "patterns": [
+        "дат\\w* (изготовления|производства|выработки)",
+        "изготовлен\\w*:? ?\\d",
+        "дата изг"
+      ],
+      "message": "Не указана дата изготовления",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 4"
+    },
+    {
+      "code": "label_shelf",
+      "patterns": [
+        "срок годности",
+        "годен до",
+        "употребить до"
+      ],
+      "message": "Не указан срок годности",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 5"
+    },
+    {
+      "code": "label_storage",
+      "patterns": [
+        "услови\\w* хранения",
+        "хранить"
+      ],
+      "message": "Не указаны условия хранения",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 6"
+    },
+    {
+      "code": "label_manufacturer",
+      "patterns": [
+        "изготовител",
+        "производител"
+      ],
+      "message": "Не указаны наименование и место нахождения изготовителя",
+      "basis": "ТР ТС 022/2011, ст. 4.1, п. 1, пп. 7"
+    },
+    {
+      "code": "label_sgr",
+      "patterns": [
+        "свидетельств\\w* о (государственной )?регистрации",
+        "\\bсгр\\b",
+        "(ru|by|kz|am|kg)\\.\\d{2}\\.\\d{2}"
+      ],
+      "message": "Не указаны сведения о государственной регистрации (СГР)",
+      "basis": "ТР ТС 021/2011, ст. 24"
+    }
   ],
-  "max_image_side": 2000,
-  "jpeg_quality": 0.9,
-  "max_tokens": 4000,
-  "prompt": "Ты — система распознавания текста этикеток биологически активных добавок (БАД). На фото — этикетка или упаковка, текст может быть на любом языке.\n\nПерепиши ВЕСЬ текст этикетки дословно, на языке оригинала, сохраняя порядок разделов и строк.\n\nПравила:\n1. Ничего не придумывай, не дополняй и не исправляй по смыслу. Если символ или число не читается — поставь «?». Никаких пояснений от себя.\n2. Таблицы переписывай так: одна пара «вещество — количество» на строку, ячейки через « | »: «Магний | 100 мг | 25%». Если в строке таблицы две колонки веществ, разбей её на две строки.\n3. Числа, десятичные разделители и единицы (мг, мкг, г, МЕ, mg, mcg, µg, IU и т. п.) переписывай точно как напечатано. Если количество дано и в мкг, и в МЕ — оставь оба, как на этикетке.\n4. Заголовки разделов («Состав:», «Ingredients:», «Supplement Facts», «İçindekiler:» и т. п.) сохраняй как есть, каждый с новой строки.\n5. Если этикетка не на русском языке, после названия каждого вещества в составе и в таблице добавь русское название в квадратных скобках: «Çinko [цинк] | 15 mg».\n6. Текст на других сторонах упаковки, обрезанный краем фото, переписывай только если он читается целиком.\n\nВерни только текст этикетки — без markdown, без ``` и без вступления."
- },
- "plant_parts": {
-  "root": {
-   "label": "корни, корневища",
-   "patterns": [
-    "корн",
-    "корен",
-    "корневищ",
-    "root",
-    "rhizom",
-    "radix",
-    "radic",
-    "kok "
-   ]
+  "medical_claims": [
+    "\\bлеч(ит|ат|ени\\w*|ебн\\w*|ащ\\w*|им\\w*)",
+    "\\bизлеч\\w*",
+    "\\bвылеч\\w*",
+    "\\bисцел\\w*",
+    "\\bот (всех )?болезн\\w*",
+    "\\bтерапи\\w*",
+    "\\bзаменяет (лекарств\\w*|препарат\\w*)",
+    "\\bгарантирует\\w*",
+    "\\b100\\s*% (результат|эффект)\\w*",
+    "\\bcur(e|es|ed|ing)\\b",
+    "\\btreat(s|ment|ing)?\\b",
+    "\\bheal(s|ing)?\\b",
+    "\\bprevents? (disease|illness|cancer)",
+    "\\bheilt\\b",
+    "\\bheilung\\b",
+    "\\bguerit\\b",
+    "\\bcura\\b",
+    "\\bcurativ\\w*",
+    "\\btedavi eder\\w*",
+    "\\bhastaliklari tedavi\\w*",
+    "\\biyilestirir\\w*",
+    "\\bsifa verir\\w*",
+    "\\bsifa kaynagi\\w*"
+  ],
+  "medical_claims_basis": "ТР ТС 022/2011, ст. 4.4; ФЗ № 38-ФЗ «О рекламе», ст. 25",
+  "minerals": [
+    "calcium",
+    "chromium",
+    "copper",
+    "iodine",
+    "iron",
+    "magnesium",
+    "manganese",
+    "molybdenum",
+    "phosphorus",
+    "selenium",
+    "zinc"
+  ],
+  "compound_markers": [
+    "цитрат",
+    "оксид",
+    "карбонат",
+    "сульфат",
+    "глюконат",
+    "фумарат",
+    "бисглицинат",
+    "пиколинат",
+    "лактат",
+    "хлорид",
+    "йодид",
+    "йодат",
+    "селенит",
+    "молибдат",
+    "хелат",
+    "аспарагинат",
+    "малат",
+    "citrate",
+    "citrat",
+    "oxide",
+    "oxid",
+    "carbonate",
+    "carbonat",
+    "sulfate",
+    "sulfat",
+    "sulphate",
+    "gluconate",
+    "gluconat",
+    "fumarate",
+    "fumarat",
+    "glycinate",
+    "glycinat",
+    "picolinate",
+    "picolinat",
+    "lactate",
+    "lactat",
+    "chloride",
+    "chlorid",
+    "iodide",
+    "jodid",
+    "iodate",
+    "jodat",
+    "selenite",
+    "selenit",
+    "molybdate",
+    "chelate",
+    "aspartate",
+    "malate",
+    "orotate",
+    "sitrat",
+    "oksit",
+    "sulfat",
+    "glukonat",
+    "glisinat",
+    "pikolinat",
+    "laktat",
+    "klorur",
+    "iyodur",
+    "iyodat",
+    "selenit",
+    "molibdat",
+    "selat"
+  ],
+  "elemental_markers": [
+    "в пересчете на",
+    "элементарн",
+    "в т.ч.",
+    "в том числе",
+    "(as ",
+    " as ",
+    "elemental",
+    "elementar",
+    "(als ",
+    "sous forme",
+    "en forma de",
+    "(come ",
+    "elementel",
+    "olarak)"
+  ],
+  "composition_head": "^\\s*(состав|[сc][оo][сc][тгtr][аa][взbs](?=\\s*:)|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
+  "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)",
+  "ocr_fixes": [
+    {
+      "pattern": "(?<=\\d)\\s?(?:м[!іi1'’l|]|[мm][rг]|M[rR]|мт)(?!\\w)",
+      "replace": " мг",
+      "flags": "",
+      "note": "100 м! / 180 Mr → мг"
+    },
+    {
+      "pattern": "(?<=\\d)\\s?(?:[мm][кk][rгі1!]|MK[rг]|mcq|meg)(?!\\w)",
+      "replace": " мкг",
+      "flags": "",
+      "note": "50 мкr / mkr → мкг"
+    },
+    {
+      "pattern": "(?<=\\d)\\s?(?:ME|МЕ|ME\\.|IU|1U|lU)(?!\\w)",
+      "replace": " МЕ",
+      "flags": "",
+      "note": "единицы МЕ латиницей"
+    },
+    {
+      "pattern": "\\b(ко[эе]нзим|koenzim|co-?enzyme?|coenzym|кофермент)\\s*[QqOoОо0]\\s?[1lI|]\\s?[0OoОо]\\b",
+      "replace": "\\1 Q10",
+      "flags": "i",
+      "note": "Коэнзим 010 → Q10"
+    },
+    {
+      "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb][ЕеEe6б]\\b",
+      "replace": "\\1 B6",
+      "flags": "i",
+      "note": "Витамин BE / Вб → B6"
+    },
+    {
+      "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[ВвBb]\\s?[1lI|]\\s?2\\b",
+      "replace": "\\1 B12",
+      "flags": "i",
+      "note": "Витамин B 12 / Bl2 → B12"
+    },
+    {
+      "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[0OoОоДд]\\s?3\\b",
+      "replace": "\\1 D3",
+      "flags": "i",
+      "note": "Витамин 03 / Д3 → D3"
+    },
+    {
+      "pattern": "(?<![\\w])[СсCc][ОоOo][СсCc][ТтГгTtRr][АаAa][ВвЗзBbSs](?=\\s*:)",
+      "replace": "Состав",
+      "flags": "",
+      "note": "Сосгав: / Cocras: → Состав:"
+    },
+    {
+      "pattern": "(?<=\\d)[OoОо](?=\\d|\\s?(?:мг|мкг|г|mg)\\b)",
+      "replace": "0",
+      "flags": "",
+      "note": "2O00 → 2000"
+    },
+    {
+      "pattern": "\\b(витамин|vitamin|vitamine|vitamina)\\s+[©@]",
+      "replace": "\\1 C",
+      "flags": "i",
+      "note": "Витамин © → C"
+    },
+    {
+      "pattern": "[\\[{(|]?\\s*\\b[нвh]е\\s+установлен[оаo]?\\b\\s*[\\]})|]?",
+      "replace": " | ",
+      "flags": "i",
+      "note": "ячейка «не установлен» → граница ячейки"
+    }
+  ],
+  "ai_ocr": {
+    "default_model": "anthropic/claude-sonnet-5.5",
+    "preferred_models": [
+      "anthropic/claude-sonnet-5.5",
+      "anthropic/claude-sonnet",
+      "google/gemini",
+      "openai/gpt"
+    ],
+    "max_image_side": 2000,
+    "jpeg_quality": 0.9,
+    "max_tokens": 4000,
+    "prompt": "Ты — система распознавания текста этикеток биологически активных добавок (БАД). На фото — этикетка или упаковка, текст может быть на любом языке.\n\nПерепиши ВЕСЬ текст этикетки дословно, на языке оригинала, сохраняя порядок разделов и строк.\n\nПравила:\n1. Ничего не придумывай, не дополняй и не исправляй по смыслу. Если символ или число не читается — поставь «?». Никаких пояснений от себя.\n2. Таблицы переписывай так: одна пара «вещество — количество» на строку, ячейки через « | »: «Магний | 100 мг | 25%». Если в строке таблицы две колонки веществ, разбей её на две строки.\n3. Числа, десятичные разделители и единицы (мг, мкг, г, МЕ, mg, mcg, µg, IU и т. п.) переписывай точно как напечатано. Если количество дано и в мкг, и в МЕ — оставь оба, как на этикетке.\n4. Заголовки разделов («Состав:», «Ingredients:», «Supplement Facts», «İçindekiler:» и т. п.) сохраняй как есть, каждый с новой строки.\n5. Если этикетка не на русском языке, после названия каждого вещества в составе и в таблице добавь русское название в квадратных скобках: «Çinko [цинк] | 15 mg».\n6. Текст на других сторонах упаковки, обрезанный краем фото, переписывай только если он читается целиком.\n\nВерни только текст этикетки — без markdown, без ``` и без вступления."
   },
-  "bark": {
-   "label": "кора",
-   "patterns": [
-    "кора",
-    "коры",
-    "корой",
-    "bark",
-    "cortex",
-    "kabuk"
-   ]
+  "plant_parts": {
+    "root": {
+      "label": "корни, корневища",
+      "patterns": [
+        "корн",
+        "корен",
+        "корневищ",
+        "root",
+        "rhizom",
+        "radix",
+        "radic",
+        "kok "
+      ]
+    },
+    "bark": {
+      "label": "кора",
+      "patterns": [
+        "кора",
+        "коры",
+        "корой",
+        "bark",
+        "cortex",
+        "kabuk"
+      ]
+    },
+    "leaf": {
+      "label": "листья",
+      "patterns": [
+        "лист",
+        "leaf",
+        "leaves",
+        "folium",
+        "folia",
+        "yaprak"
+      ]
+    },
+    "seed": {
+      "label": "семена",
+      "patterns": [
+        "семен",
+        "семя",
+        "семечк",
+        "seed",
+        "semen",
+        "semin",
+        "tohum"
+      ]
+    },
+    "fruit": {
+      "label": "плоды",
+      "patterns": [
+        "плод",
+        "ягод",
+        "fruit",
+        "berr",
+        "fructus",
+        "bacca",
+        "meyve"
+      ]
+    },
+    "flower": {
+      "label": "цветки",
+      "patterns": [
+        "цвет",
+        "лепест",
+        "flower",
+        "petal",
+        "blossom",
+        "flos",
+        "flores",
+        "cicek"
+      ]
+    },
+    "herb": {
+      "label": "надземная часть, трава, побеги, стебли",
+      "patterns": [
+        "надземн",
+        "трав",
+        "побег",
+        "стебл",
+        "стебел",
+        "herb",
+        "aerial",
+        "shoot",
+        "stem",
+        "herba"
+      ]
+    },
+    "oil": {
+      "label": "эфирное масло",
+      "patterns": [
+        "эфирн",
+        "essential oil",
+        "oleum"
+      ]
+    },
+    "resin": {
+      "label": "смола, сок, латекс",
+      "patterns": [
+        "смол",
+        "латекс",
+        "млечн",
+        "resin",
+        "latex",
+        "sap "
+      ]
+    }
   },
-  "leaf": {
-   "label": "листья",
-   "patterns": [
-    "лист",
+  "plant_parts_whole": [
+    "все части",
+    "все тело",
+    "все виды, все части",
+    "все части растения"
+  ],
+  "plant_parts_aerial": [
     "leaf",
-    "leaves",
-    "folium",
-    "folia",
-    "yaprak"
-   ]
-  },
-  "seed": {
-   "label": "семена",
-   "patterns": [
-    "семен",
-    "семя",
-    "семечк",
-    "seed",
-    "semen",
-    "semin",
-    "tohum"
-   ]
-  },
-  "fruit": {
-   "label": "плоды",
-   "patterns": [
-    "плод",
-    "ягод",
-    "fruit",
-    "berr",
-    "fructus",
-    "bacca",
-    "meyve"
-   ]
-  },
-  "flower": {
-   "label": "цветки",
-   "patterns": [
-    "цвет",
-    "лепест",
     "flower",
-    "petal",
-    "blossom",
-    "flos",
-    "flores",
-    "cicek"
-   ]
+    "herb"
+  ],
+  "label_pct": {
+    "pattern": "(\\d\\s*%[^\\n]{0,60}(ауп|суточн|потребност|адекватн|рекомендуем))|((ауп|суточн\\w* потребност|адекватн\\w* уров)[^\\n]{0,80}\\d\\s*%)|(%\\s*(от\\s*)?(ауп|сп|суточн|рсп))|(\\|\\s*\\d+\\s*%)",
+    "message": "Для биологически активных компонентов не указан % от суточной потребности (адекватного уровня потребления)",
+    "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
   },
-  "herb": {
-   "label": "надземная часть, трава, побеги, стебли",
-   "patterns": [
-    "надземн",
-    "трав",
-    "побег",
-    "стебл",
-    "стебел",
-    "herb",
-    "aerial",
-    "shoot",
-    "stem",
-    "herba"
-   ]
+  "label_not_russian_basis": "ТР ТС 022/2011, ст. 4.1, п. 2",
+  "tech_function": {
+    "_comment": "Компонент с технологической функцией в скобках («кальция фосфат (агент антислеживающий)») — пищевая добавка, а не источник нутриента: замечание «не указано количество» для него не выводится.",
+    "pattern": "\\((?:[^()]*\\b)?(?:агент\\w*|регулятор\\w*|носител\\w*|эмульгатор\\w*|подсластител\\w*|антиокислител\\w*|загустител\\w*|стабилизатор\\w*|краситель\\w*|консервант\\w*|разрыхлител\\w*|глазировател\\w*|наполнител\\w*|влагоудерживающ\\w*|пеногасител\\w*|антислеживающ\\w*|уплотнител\\w*|желирующ\\w*)"
   },
-  "oil": {
-   "label": "эфирное масло",
-   "patterns": [
-    "эфирн",
-    "essential oil",
-    "oleum"
-   ]
-  },
-  "resin": {
-   "label": "смола, сок, латекс",
-   "patterns": [
-    "смол",
-    "латекс",
-    "млечн",
-    "resin",
-    "latex",
-    "sap "
-   ]
+  "label_pct_mismatch": {
+    "_comment": "% АУП на этикетке расходится с расчётом по прил. 5 (при совпадающем количестве) — вероятно, на этикетке устаревший АУП.",
+    "min_points": 3,
+    "min_relative": 0.05,
+    "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, прил. 5"
   }
- },
- "plant_parts_whole": [
-  "все части",
-  "все тело",
-  "все виды, все части",
-  "все части растения"
- ],
- "plant_parts_aerial": [
-  "leaf",
-  "flower",
-  "herb"
- ],
- "label_pct": {
-  "pattern": "(\\d\\s*%[^\\n]{0,60}(ауп|суточн|потребност|адекватн|рекомендуем))|((ауп|суточн\\w* потребност|адекватн\\w* уров)[^\\n]{0,80}\\d\\s*%)|(%\\s*(от\\s*)?(ауп|сп|суточн|рсп))|(\\|\\s*\\d+\\s*%)",
-  "message": "Для биологически активных компонентов не указан % от суточной потребности (адекватного уровня потребления)",
-  "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
- },
- "label_not_russian_basis": "ТР ТС 022/2011, ст. 4.1, п. 2"
 }

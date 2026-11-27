@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.7";
+  const APP_VERSION = "2026-11-28.8";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -840,15 +840,15 @@
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
         el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
     }
-    if (by.info.length) {
-      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочные замечания (${by.info.length})`),
-        el("ul", { class: "findings" }, ...by.info.map(findingCard))));
+    if (by.info.some((f) => f.level === "info")) {
+      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочно (${by.info.filter((f) => f.level === "info").length})`),
+        el("ul", { class: "findings" }, ...by.info.filter((f) => f.level === "info").map(findingCard))));
     }
-    if (r.ingredients.length) {
-      const ul = el("ul");
-      for (const i of r.ingredients) ul.append(el("li", {}, i.name + (i.amount != null ? ` — ${fmtNum(i.amount)} ${i.unit}` : "")));
-      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверенные компоненты (${r.ingredients.length})`), ul));
-    }
+    const withAmt = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
+    if (withAmt.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Количества на приём (${withAmt.length})`),
+      el("ul", {}, ...withAmt.map((i) => el("li", {}, `${i.name} — ${fmtNum(i.amount)} ${i.unit}` + (i.label_pct != null ? ` (${fmtNum(i.label_pct)}% АУП)` : ""))))));
+    if (listed.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Перечень компонентов на этикетке (${listed.length})`),
+      el("p", { class: "comp-plain" }, listed.map((i) => i.name).join(", ") + ".")));
     nodes.push(el("div", { class: "export" },
       el("h3", {}, "Отчёт"),
       el("div", { class: "export-btns" },

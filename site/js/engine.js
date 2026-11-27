@@ -103,7 +103,7 @@
   const NAME_LONE_DIGIT = /^\d\s+(?=[A-ZА-ЯЁ])/u; // «1 Магний» — рамка таблицы, распознанная как цифра
   const AMOUNT_RE_G = new RegExp(AMOUNT_RE.source, "giu");
 
-  const PCT_AFTER_RE = /^[\s|*]*(?:\([^)]{0,20}\)\s*)?(\d{1,4}(?:[.,]\d+)?)\s*%/u;
+  const PCT_AFTER_RE = /^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?(\d{1,4}(?:[.,]\d+)?)\s*%/u;
   function pctAfter(segment, pos) {
     const m = PCT_AFTER_RE.exec(segment.slice(pos, pos + 40));
     return m ? parseFloat(m[1].replace(",", ".")) : null;
@@ -276,6 +276,7 @@
     const log = (msg) => L(msg);
     const text = makeTextTools(rules, log);
     const minerals = new Set(rules.minerals);
+    const techFunction = pyRe(rules.tech_function.pattern, "i");
 
     // одно окончание (эфедра → эфедр), основа не короче 4 букв: «гумай» → «гума», а не «гум»
     const stem = (w) => { const st = w.length > 4 ? w.replace(/[аяыиоейьу]$/u, "") : w; return st.length >= 4 ? st : w; };
@@ -597,6 +598,7 @@
       if (ing.amount == null || !ing.unit) {
         if (withAmount.has(n.id)) { log("  количество указано в другом месте состава — пропускаю"); return; }
         if (n.min_15 === false) { log("  вспомогательное/пищевое вещество без количества — замечаний нет"); return; }
+        if (techFunction.test(ing.name)) { log("  указана технологическая функция (пищевая добавка) — не источник нутриента, замечаний нет"); return; }
         add("info", "no_amount", `Для «${ing.name}» (${n.name}) не указано количество — сверка с ВДУ не выполнялась`,
           { ingredient: ing.name });
         return;
@@ -618,6 +620,16 @@
           add("warning", `amount_check:${n.id}`,
             `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
             `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
+        else {
+          // количество верное, а % на этикетке посчитан от другого (устаревшего) АУП
+          const level = (expected * 100) / ing.label_pct, real = (100 * value) / level, mm = rules.label_pct_mismatch;
+          if (Math.abs(real - ing.label_pct) >= mm.min_points && Math.abs(real - ing.label_pct) / real > mm.min_relative)
+            add("warning", `label_pct_mismatch:${n.id}`,
+              `${n.name}: на этикетке ${fmt(ing.label_pct)}% АУП, а по действующим нормам ` +
+              `${fmt(ing.amount)} ${ing.unit} — это ${Math.round(real)}% АУП (АУП ${fmt(level)} ${n.unit}). ` +
+              "Вероятно, на этикетке использован устаревший АУП — % нужно пересчитать",
+              { ingredient: ing.name, basis: mm.basis });
+        }
       }
       const daily = p.amounts_per_unit ? value * p.units_per_day : value;
       log(`  ${ing.amount} ${ing.unit} → ${value} ${n.unit} на приём → ${daily} ${n.unit}/сут; АУП ${n.adequate}, ВДУ ${n.upper}`);

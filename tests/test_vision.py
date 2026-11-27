@@ -80,7 +80,11 @@ def test_ai_transcript_of_real_label():
     r = analyze(product_from_text(AI_TEXT))
     crit = {f.code for f in r.findings if f.level == Level.CRITICAL}
     assert crit == {"over_upper:inositol", "over_upper:vit_b12"}, [f.code for f in r.findings]
-    assert r.count(Level.WARNING) == 0, [f.message for f in r.findings if f.level == Level.WARNING]
+    warn = [f.code for f in r.findings if f.level == Level.WARNING]
+    assert warn == ["label_pct_mismatch:vit_c"], warn          # 225% АУП на этикетке, по действующему АУП 90 мг — 200%
+    assert "no_amount" not in {f.code for f in r.findings}     # кальция фосфат — агент антислеживающий, не источник Ca
+    pct = {i.name: i.label_pct for i in product_from_text(AI_TEXT).ingredients if i.amount is not None}
+    assert pct["Витамин E"] == 80 and pct["Витамин D3"] == 150
     doses = {n.nutrient_id: n.daily_amount for n in r.nutrients}
     assert doses == {"inositol": 2000, "magnesium": 100, "vit_c": 180, "coq10": 100, "vit_e": 12, "zinc": 15,
                      "astaxanthin": 1, "vit_b6": 5, "vit_d": 15, "folate": 400, "selenium": 50, "vit_b12": 25}

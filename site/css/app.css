@@ -359,3 +359,4 @@ textarea { font-family: var(--font); line-height: 1.45; }
 .field-wide { flex: 1 1 100%; margin: 4px 0 6px; }
 .field-wide label { display: block; font-weight: 600; margin-bottom: 4px; }
 .restart-row { margin: 12px 0 0; text-align: center; }
+.comp-plain { margin: 0 0 4px; font-size: 14px; line-height: 1.5; color: var(--muted); }

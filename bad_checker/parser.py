@@ -139,11 +139,11 @@ def split_segment(segment: str) -> list[Ingredient]:
     return out
 
 
-_PCT_AFTER_RE = re.compile(r"^[\s|*]*(?:\([^)]{0,20}\)\s*)?(\d{1,4}(?:[.,]\d+)?)\s*%")
+_PCT_AFTER_RE = re.compile(r"^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?(\d{1,4}(?:[.,]\d+)?)\s*%")
 
 
 def _pct_after(segment: str, pos: int) -> float | None:
-    """«% от АУП» сразу после количества: «100 мг 25% *» → 25 (скобки «(600 МЕ)» пропускаются)."""
+    """«% от АУП» сразу после количества: «100 мг 25% *» → 25; «12 мг ТЭ | 80%», «15 мкг (600 МЕ) | 150%» тоже."""
     m = _PCT_AFTER_RE.match(segment[pos:pos + 40])
     return float(m.group(1).replace(",", ".")) if m else None
 

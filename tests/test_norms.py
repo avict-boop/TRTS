@@ -116,7 +116,31 @@ def test_real_label_passes_labeling():
     from pathlib import Path
     text = (Path(__file__).parent / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")
     r = analyze(product_from_text(text))
-    assert not [f.code for f in r.findings if f.code.startswith("label")]
+    # маркировка полная; единственное замечание — % АУП витамина C посчитан от устаревшего АУП (80 мг вместо 90)
+    assert [f.code for f in r.findings if f.code.startswith("label")] == ["label_pct_mismatch:vit_c"]
+
+
+def test_label_pct_parsed_after_te_and_parentheses():
+    """«12 мг ТЭ | 80%» и «15 мкг (600 МЕ) | 150%» — % АУП с этикетки не теряется."""
+    ings = {i.name: i.label_pct for i in product_from_text(
+        "Состав:\nВитамин E | 12 мг ТЭ | 80% *\nВитамин D3 | 15 мкг (600 МЕ) | 150% * **\nМагний | 100 мг | 25%").ingredients}
+    assert ings == {"Витамин E": 80, "Витамин D3": 150, "Магний": 25}
+
+
+def test_tech_additive_is_not_nutrient_source():
+    """«кальция фосфат (агент антислеживающий)» — пищевая добавка: «не указано количество» не выводится."""
+    r = analyze(product_from_text("Состав: инулин; кальция фосфат (агент антислеживающий)."))
+    assert "no_amount" not in {f.code for f in r.findings}
+    r2 = analyze(product_from_text("Состав: инулин; кальция фосфат."))
+    assert "no_amount" in {f.code for f in r2.findings}
+
+
+def test_label_pct_outdated_adequate():
+    """Количество верное, а % АУП на этикетке посчитан от другого АУП → замечание; совпадает → нет."""
+    bad = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 225%"))
+    assert any(f.code == "label_pct_mismatch:vit_c" and "200% АУП" in f.message for f in bad.findings)
+    ok = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 200%\nСелен | 50 мкг | 67%"))
+    assert not [f for f in ok.findings if f.code.startswith("label_pct_mismatch")]   # селен: АУП для мужчин 75 мкг
 
 
 def test_label_pct_required():
