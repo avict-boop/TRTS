@@ -205,9 +205,14 @@
     String.raw`(?<num>\d{6})\s*\.\s*(?<month>\d{2})\s*\.\s*(?<year>\d{2})(?![\p{L}\p{N}_])`, "giu");
   const LOOSE_RE = /(?<![\p{L}\p{N}_])(RU|BY|KZ|AM|KG)\s*\.\s*\d{2}\s*\.\s*\d{2}[\d.\sA-ZА-Яa-zа-я]{6,30}/iu;
 
+  // Кириллические буквы, похожие на латинские (OCR и ИИ иногда пишут «АМ.01…» кириллицей)
+  const LOOKALIKES = { А: "A", В: "B", Е: "E", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Т: "T", У: "Y", Х: "X",
+    а: "a", е: "e", о: "o", р: "p", с: "c", у: "y", х: "x" };
+  const latinize = (t) => String(t).replace(/[АВЕКМНОРСТУХаеорсух]/g, (c) => LOOKALIKES[c]);
+
   function findSgr(text) {
     const out = [];
-    for (const m of String(text).matchAll(SGR_RE)) {
+    for (const m of latinize(text).matchAll(SGR_RE)) {
       const g = m.groups;
       out.push({ raw: m[0].replace(/\s+/g, ""), country: g.country.toUpperCase(), kind: g.kind,
         letter: g.letter.toUpperCase(), number: g.num, month: +g.month, year: 2000 + +g.year });
@@ -224,6 +229,7 @@
     return out;
   }
   function malformedSgr(text) {
+    text = latinize(text);
     SGR_RE.lastIndex = 0;
     if (SGR_RE.test(text)) { SGR_RE.lastIndex = 0; return null; }
     SGR_RE.lastIndex = 0;

@@ -17,6 +17,7 @@ from pathlib import Path
 from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
+from .. import vision
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
@@ -58,8 +59,13 @@ def _handle_analyze(payload: dict) -> dict:
     if image:
         m = re.match(r"data:image/[\w.+-]+;base64,(.*)", image, re.S)
         raw = base64.b64decode(m.group(1) if m else image)
-        log.debug("Фото: %d байт", len(raw))
-        ocr_text = image_to_text(raw, langs=payload.get("langs"))
+        log.debug("Фото: %d байт, распознавание: %s", len(raw), payload.get("recognizer") or "tesseract")
+        if payload.get("recognizer") == "ai":
+            if not vision.is_configured():
+                raise vision.VisionError("На сервере не настроен ключ OpenRouter (OPENROUTER_API_KEY)")
+            ocr_text = vision.image_to_text_ai(raw, model=payload.get("model"))
+        else:
+            ocr_text = image_to_text(raw, langs=payload.get("langs"))
 
     composition = (payload.get("composition_text") or "").strip()
     label = (payload.get("label_text") or "").strip()
@@ -99,7 +105,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
-            return self._json(200, {"ok": True, "ocr": ocr_status()})
+            return self._json(200, {"ok": True, "ocr": ocr_status(),
+                                     "vision": {"available": vision.is_configured(), "model": vision.default_model()}})
         if path == "/":
             path = "/index.html"
         base, rel = (DATA, path[len("/data/"):]) if path.startswith("/data/") else (SITE, path.lstrip("/"))
@@ -119,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(length))
             self._json(200, handle_analyze(payload))
-        except OCRUnavailable as e:
+        except (OCRUnavailable, vision.VisionError) as e:
             self._json(503, {"error": str(e)})
         except (ValueError, KeyError) as e:
             self._json(400, {"error": f"Некорректные данные: {e}"})

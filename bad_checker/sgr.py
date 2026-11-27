@@ -64,8 +64,13 @@ class SGRNumber:
         return out
 
 
+# Кириллические буквы, похожие на латинские (OCR и ИИ иногда пишут «АМ.01…» кириллицей)
+_LOOKALIKES = str.maketrans("АВЕКМНОРСТУХаеорсух", "ABEKMHOPCTYXaeopcyx")
+
+
 def find_sgr(text: str) -> list[SGRNumber]:
     found = []
+    text = text.translate(_LOOKALIKES)
     for m in SGR_RE.finditer(text):
         found.append(SGRNumber(
             raw=re.sub(r"\s+", "", m.group(0)),
@@ -82,6 +87,7 @@ def find_sgr(text: str) -> list[SGRNumber]:
 
 def has_malformed_sgr(text: str) -> str | None:
     """Вернуть фрагмент, похожий на номер СГР, если он не распознан как корректный."""
+    text = text.translate(_LOOKALIKES)
     if SGR_RE.search(text):
         return None
     m = LOOSE_RE.search(text)

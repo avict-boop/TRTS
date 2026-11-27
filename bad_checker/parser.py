@@ -260,11 +260,19 @@ def product_from_dict(data: dict) -> Product:
     )
 
 
-def load_product(path: str | Path, units_per_day: float | None = None, langs: str | None = None) -> Product:
+def load_product(path: str | Path, units_per_day: float | None = None, langs: str | None = None,
+                 ai: bool = False, model: str | None = None) -> Product:
+    """Загрузить продукт из JSON, текста или фото. Фото распознаётся Tesseract или, при ai=True, моделью ИИ."""
     path = Path(path)
     from .ocr import image_to_text, is_image
     log.debug("Файл: %s", path)
-    text = image_to_text(path, langs=langs) if is_image(path) else path.read_text(encoding="utf-8")
+    if is_image(path) and ai:
+        from .vision import image_to_text_ai
+        text = image_to_text_ai(path, model=model)
+    elif is_image(path):
+        text = image_to_text(path, langs=langs)
+    else:
+        text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
         product = product_from_dict(json.loads(text))
     else:

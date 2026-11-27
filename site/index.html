@@ -34,6 +34,22 @@
     </div>
 
     <fieldset class="langs">
+      <legend>Как распознавать фото</legend>
+      <div class="chips" role="radiogroup" aria-label="Способ распознавания">
+        <label class="chip" for="recog-ai"><input type="radio" name="recog" value="ai" id="recog-ai"><span>ИИ через OpenRouter — точнее</span></label>
+        <label class="chip" for="recog-local"><input type="radio" name="recog" value="local" id="recog-local"><span>На устройстве</span></label>
+        <label class="chip" for="recog-server" id="recog-server-wrap" hidden><input type="radio" name="recog" value="server" id="recog-server"><span>ИИ на сервере</span></label>
+      </div>
+      <div id="ai-settings" class="ai-settings" hidden>
+        <label for="ai-key">Ключ OpenRouter <span class="hint">— хранится только в этом браузере</span></label>
+        <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
+        <label for="ai-model">Модель</label>
+        <select id="ai-model"><option>Загружаю список моделей…</option></select>
+        <p class="hint">Фото отправляется в OpenRouter и провайдеру выбранной модели. Цена — примерно 1–3 цента за этикетку. Создайте для этого сайта отдельный ключ с лимитом расходов на openrouter.ai → Settings → Keys.</p>
+      </div>
+    </fieldset>
+
+    <fieldset class="langs" id="langs-box">
       <legend>Язык этикетки <span class="hint">— можно несколько</span></legend>
       <div id="langs" class="chips"></div>
     </fieldset>
@@ -87,7 +103,7 @@
 </main>
 
 <footer class="wrap foot">
-  Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. Фото обрабатываются на вашем устройстве и никуда не отправляются.
+  Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото обрабатываются на вашем устройстве и никуда не отправляются.</span>
 </footer>
 
 <script src="js/engine.js"></script>

@@ -34,6 +34,7 @@ CASES = [
     {"text": (ROOT / "tests" / "fixtures" / "proceive_ocr.txt").read_text(encoding="utf-8"), "ocr": True},
     {"text": "Магний 196 м! 25% *|| Витамин BE 5мг | 250% * **\nКоэнзим 010 100 Mr 333%\nВитамин 03 15 мкr (600 МЕ) 150%",
      "ocr": True},
+    {"text": (ROOT / "tests" / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")},
     {"text": ""},
 ]
 

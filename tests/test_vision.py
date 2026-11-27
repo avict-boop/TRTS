@@ -1,0 +1,89 @@
+"""Распознавание через OpenRouter — без сети: urlopen подменяется."""
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from bad_checker import analyze, vision
+from bad_checker.models import Level
+from bad_checker.parser import product_from_text
+
+ROOT = Path(__file__).parent.parent
+AI_TEXT = (ROOT / "tests" / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.fixture
+def fake_openrouter(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data)
+        calls.append({"url": req.full_url, "headers": dict(req.header_items()), "body": body})
+        return FakeResponse(json.dumps({"model": body["model"], "usage": {"prompt_tokens": 1, "completion_tokens": 2, "cost": 0.02},
+                                        "choices": [{"message": {"content": "```\n" + AI_TEXT + "\n```"}}]}).encode())
+    monkeypatch.setattr(vision.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    return calls
+
+
+def test_request_and_cleanup(fake_openrouter):
+    text = vision.image_to_text_ai(ROOT / "examples" / "label_photo.png")
+    assert text == AI_TEXT.strip()               # обёртка ``` убрана
+    call = fake_openrouter[0]
+    assert call["url"].endswith("/chat/completions")
+    assert call["headers"]["Authorization"] == "Bearer sk-test"
+    content = call["body"]["messages"][0]["content"]
+    assert content[0]["type"] == "text" and "дословно" in content[0]["text"]
+    assert content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert call["body"]["model"] == vision.default_model() and call["body"]["temperature"] == 0
+
+
+def test_cli_ai(fake_openrouter, capsys):
+    from bad_checker.cli import main
+    code = main([str(ROOT / "examples" / "label_photo.png"), "--ai", "--model", "google/gemini-4-carbon", "-f", "json"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["verdict"].startswith("СООТВЕТСТВУЕТ")
+    assert fake_openrouter[0]["body"]["model"] == "google/gemini-4-carbon"
+
+
+def test_no_key(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(vision.VisionError, match="OPENROUTER_API_KEY"):
+        vision.image_to_text_ai(b"x")
+
+
+def test_http_errors(monkeypatch):
+    import urllib.error
+    def boom(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, io.BytesIO(b'{"error":"credits"}'))
+    monkeypatch.setattr(vision.urllib.request, "urlopen", boom)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    with pytest.raises(vision.VisionError, match="недостаточно средств"):
+        vision.image_to_text_ai(ROOT / "examples" / "label_photo.png")
+
+
+def test_ai_transcript_of_real_label():
+    """Текст, который вернула модель по фото «Просеив Ф»: все дозы таблицы, без ложных замечаний."""
+    r = analyze(product_from_text(AI_TEXT))
+    assert r.count(Level.CRITICAL) == 0 and r.count(Level.WARNING) == 0, [f.code for f in r.findings]
+    doses = {n.nutrient_id: n.daily_amount for n in r.nutrients}
+    assert doses == {"magnesium": 100, "vit_c": 180, "coq10": 100, "vit_e": 12, "zinc": 15, "vit_b6": 5,
+                     "vit_d": 15, "folate": 400, "selenium": 50, "vit_b12": 25}
+    assert any(f.code == "sgr_found" for f in r.findings)  # «АМ.01…» кириллицей распознан
+
+
+def test_server_health_reports_vision(monkeypatch):
+    from bad_checker.web import server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    assert vision.is_configured()
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert not vision.is_configured()

@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-o", "--output", help="сохранить отчёт в файл")
     ap.add_argument("--lang", default=None,
                     help="языки распознавания фото через «+», например rus+eng+tur (по умолчанию rus+eng)")
+    ap.add_argument("--ai", action="store_true",
+                    help="распознавать фото моделью ИИ через OpenRouter (ключ — переменная OPENROUTER_API_KEY)")
+    ap.add_argument("--model", default=None, help="модель OpenRouter, например anthropic/claude-sonnet-5.5")
     ap.add_argument("-v", "--verbose", action="store_true", help="журнал основных шагов (в stderr)")
     ap.add_argument("--debug", action="store_true",
                     help="подробный журнал отладки: обработка фото, сырой текст OCR, разбор состава, "
@@ -35,7 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    report = analyze(load_product(args.file, units_per_day=args.per_day, langs=args.lang))
+    from .vision import VisionError
+    try:
+        product = load_product(args.file, units_per_day=args.per_day, langs=args.lang, ai=args.ai, model=args.model)
+    except VisionError as e:
+        print(f"Ошибка распознавания ИИ: {e}", file=sys.stderr)
+        return 3
+    report = analyze(product)
     text = FORMATTERS[args.format](report)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:

@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27";
+  const APP_VERSION = "2026-11-27.2";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -173,8 +173,19 @@
     status.textContent = "Готовлю фото…";
     const langs = [...chosen].join("+");
     const t0 = performance.now();
-    dbg(`=== Распознавание фото: языки ${langs}, режим разметки PSM ${PSM} ===`);
     try {
+      const mode = recogMode();
+      if (mode !== "local") {
+        bar.hidden = true;
+        const r = mode === "ai" ? await recognizeAI(file, status) : await recognizeServer(file, status);
+        dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
+        dbg(`Текст от ИИ:\n${r.text}`);
+        $("text").value = r.text;
+        status.textContent = `${r.note} Проверьте текст и исправьте ошибки, если они есть.`;
+        run();
+        return;
+      }
+      dbg(`=== Распознавание фото на устройстве: языки ${langs}, режим разметки PSM ${PSM} ===`);
       await loadScript(TESSERACT_URL);
       if (!worker || workerLangs !== langs) {
         if (worker) await worker.terminate();
@@ -219,6 +230,145 @@
     t = t.replace(/­/g, "").replace(/-\n(?=[a-zа-яё])/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
     return engine ? engine.fixOcrText(t) : t;
   }
+  // ---------- распознавание через ИИ (OpenRouter) ------------------------------------
+  // Модель только переписывает текст этикетки (инструкция — rules.json → ai_ocr.prompt);
+  // проверку делает engine.js по справочникам. Ключ хранится только в localStorage этого браузера.
+  const OPENROUTER = "https://openrouter.ai/api/v1";
+  let RULES = null, serverVision = null;
+  dataReady.then(() => fetch("data/rules.json").then((r) => r.json()).then((r) => { RULES = r; initModels(); })).catch(() => {});
+
+  function recogMode() { return document.querySelector('input[name="recog"]:checked')?.value || "local"; }
+  function applyRecogMode() {
+    const mode = recogMode();
+    store.set("recog", mode);
+    $("ai-settings").hidden = mode !== "ai";
+    $("langs-box").hidden = mode !== "local";
+    $("privacy").textContent = mode === "local"
+      ? "Фото обрабатываются на вашем устройстве и никуда не отправляются."
+      : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
+    dbg(`Способ распознавания: ${mode === "ai" ? "ИИ через OpenRouter" : mode === "server" ? "ИИ на сервере" : "на устройстве (Tesseract)"}`);
+  }
+  for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", applyRecogMode);
+  $("ai-key").value = store.get("aiKey", "");
+  $("ai-key").addEventListener("change", () => { store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`); });
+  $("ai-model").addEventListener("change", () => { store.set("aiModel", $("ai-model").value); dbg(`Модель: ${$("ai-model").value}`); });
+  {
+    const saved = store.get("recog", store.get("aiKey", "") ? "ai" : "local");
+    const radio = $("recog-" + saved) || $("recog-local");
+    radio.checked = true;
+    applyRecogMode();
+  }
+  // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
+  fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+    if (h && h.vision && h.vision.available) {
+      serverVision = h.vision;
+      $("recog-server-wrap").hidden = false;
+      dbg(`Сервер умеет распознавать через ИИ (модель ${h.vision.model})`);
+      if (store.get("recog", null) == null || store.get("recog") === "server") { $("recog-server").checked = true; applyRecogMode(); }
+    }
+  }).catch(() => {});
+
+  async function initModels() {
+    const cfg = RULES.ai_ocr, sel = $("ai-model");
+    const wanted = store.get("aiModel", cfg.default_model);
+    let models = [];
+    try {
+      const t = performance.now();
+      const res = await fetch(`${OPENROUTER}/models`);
+      const all = (await res.json()).data || [];
+      models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"));
+      dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс)`);
+    } catch (e) {
+      dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
+    }
+    const rank = (id) => { const i = cfg.preferred_models.findIndex((p) => id === p || id.startsWith(p)); return i < 0 ? 99 : i; };
+    models.sort((a, b) => rank(a.id) - rank(b.id) || (b.created || 0) - (a.created || 0));
+    if (!models.some((m) => m.id === wanted)) models.unshift({ id: wanted, name: wanted });
+    const price = (m) => m.pricing ? ` — $${(m.pricing.prompt * 1e6).toFixed(2)} / $${(m.pricing.completion * 1e6).toFixed(2)} за 1 млн токенов` : "";
+    sel.replaceChildren(...models.map((m) => {
+      const o = el("option", { value: m.id }, `${m.name || m.id}${price(m)}`);
+      if (m.id === wanted) o.selected = true;
+      return o;
+    }));
+  }
+
+  /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
+  async function prepareImageForAI(file) {
+    const img = await loadBitmap(file);
+    dbg(`Фото: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ, ${img.width}×${img.height}`);
+    const box = findLabelBox(img) || [0, 0, img.width, img.height];
+    const cw = box[2] - box[0], ch = box[3] - box[1];
+    const side = RULES.ai_ocr.max_image_side, k = Math.min(1, side / Math.max(cw, ch));
+    const c = el("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, box[0], box[1], cw, ch, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality);
+    dbg(`Для ИИ: ${c.width}×${c.height}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
+    return url;
+  }
+
+  const AI_ERRORS = {
+    401: "Неверный или отозванный ключ OpenRouter.",
+    402: "На счёте OpenRouter недостаточно средств.",
+    403: "OpenRouter отказал в доступе: ключ ограничен или модель недоступна.",
+    404: "Модель не найдена — выберите другую.",
+    408: "OpenRouter: превышено время ожидания.",
+    429: "Слишком много запросов к OpenRouter — повторите через минуту.",
+  };
+
+  async function recognizeAI(file, status) {
+    await dataReady;
+    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    const key = $("ai-key").value.trim();
+    if (!key) throw new Error("Введите ключ OpenRouter (раздел «Как распознавать фото») или выберите «На устройстве».");
+    const model = $("ai-model").value || RULES.ai_ocr.default_model;
+    const image = await prepareImageForAI(file);
+    status.textContent = "Распознаю с помощью ИИ… (обычно 5–20 секунд)";
+    dbg(`=== Распознавание ИИ: модель ${model} ===`);
+    const t = performance.now();
+    let res;
+    try {
+      res = await fetch(`${OPENROUTER}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" },
+        body: JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
+          { type: "text", text: RULES.ai_ocr.prompt }, { type: "image_url", image_url: { url: image } }] }] }),
+      });
+    } catch (e) {
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет или выберите «На устройстве».`);
+    }
+    const bodyText = await res.text();
+    dbg(`OpenRouter: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
+    let data = null;
+    try { data = JSON.parse(bodyText); } catch { /* не JSON */ }
+    if (!res.ok || !data || data.error) {
+      dbg(`Ответ OpenRouter с ошибкой: ${bodyText.slice(0, 600)}`, "error");
+      throw new Error(AI_ERRORS[res.status] || `OpenRouter: ${data?.error?.message || `ошибка ${res.status}`}`);
+    }
+    const u = data.usage || {};
+    dbg(`Модель ${data.model || model}: токены ${u.prompt_tokens} → ${u.completion_tokens}, стоимость $${u.cost ?? "?"}`);
+    let text = (data.choices?.[0]?.message?.content || "").trim();
+    const fence = text.match(/^```[\w-]*\n([\s\S]*?)\n?```$/);
+    if (fence) text = fence[1].trim();
+    if (!text) throw new Error("Модель вернула пустой ответ — попробуйте другую модель или фото.");
+    return { text, note: `Распознано ИИ (${(data.model || model).split("/").pop()}, $${u.cost != null ? (+u.cost).toFixed(3) : "?"}).` };
+  }
+
+  async function recognizeServer(file, status) {
+    status.textContent = "Распознаю с помощью ИИ на сервере…";
+    const image = await prepareImageForAI(file);
+    const t = performance.now();
+    const res = await fetch("api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image, recognizer: "ai", debug: true }) });
+    const data = await res.json().catch(() => ({}));
+    dbg(`Сервер: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
+    for (const line of data.debug_log || []) dbg(`[сервер] ${line}`);
+    if (!res.ok) throw new Error(data.error || `Ошибка сервера ${res.status}`);
+    return { text: data.ocr_text || "", note: `Распознано ИИ на сервере (${serverVision?.model || "модель сервера"}).` };
+  }
+
   for (const id of ["camera", "gallery"]) {
     $(id).addEventListener("change", (e) => {
       const f = e.target.files && e.target.files[0];
