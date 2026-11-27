@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27.6";
+  const APP_VERSION = "2026-11-28.1";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -49,12 +49,15 @@
   const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules", "special"].map((n) =>
     fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.json(); })))
     .then(([prohibited, nutrients, additives, rules, special]) => {
+      window.BAD.data = { prohibited, nutrients, additives, rules, special };   // для справочника (ref.js)
       engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => dbg(m) });
       dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
         `разрешённых добавок ${Object.keys(additives.permitted || {}).length}, форм веществ ${Object.keys(special.forms_adult || {}).length}, ` +
         `OCR-исправлений ${(rules.ocr_fixes || []).length}`);
     })
     .catch((e) => { dbg(`Справочники не загрузились: ${e.message}`, "error"); showError("Не удалось загрузить справочники. Обновите страницу."); });
+
+  window.BAD = { dataReady, data: null };
 
   // ---------- элементы --------------------------------------------------------
   function el(tag, attrs, ...kids) {
@@ -494,7 +497,7 @@
       for (const n of [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper)) {
         const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
         list.append(el("div", { class: "dose" + (isOver ? " is-over" : "") },
-          el("div", { class: "nm" }, n.name),
+          el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
           el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
           el("div", { class: "src" }, n.ingredient),
           el("div", { class: "badge " + (isOver ? "over" : noUpper ? "none" : "fine") },
@@ -521,7 +524,8 @@
     for (const f of r.findings.filter((f) => filter === "all" || f.level === filter)) {
       nodes.push(el("div", { class: "finding f-" + f.level },
         el("span", { class: "tag" }, BadEngine.LEVEL_LABEL[f.level]), f.message,
-        f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null));
+        f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null,
+        refLink(f.code)));
     }
     if (r.ingredients.length) {
       const ul = el("ul");
@@ -533,6 +537,14 @@
       el("button", { type: "button", class: "btn ghost", onclick: downloadReport }, "Скачать (.md)")));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
+  }
+
+  /** Ссылка из замечания в справочник: запрещённый компонент, добавка или вещество. */
+  function refLink(code) {
+    const m = /^(prohibited|additive|additive_level|additive_not_for_bad|over_upper|over_upper_sex|within|low_content|low|no_upper|child_over|form_not_allowed|sport_only|amount_check):(.+)$/.exec(code || "");
+    if (!m) return null;
+    const type = m[1] === "prohibited" ? "p" : m[1].startsWith("additive") ? "a" : "n";
+    return el("a", { class: "ref-link", href: `#ref/${type}/${encodeURIComponent(m[2])}` }, "Требования в справочнике →");
   }
 
   async function shareReport() {

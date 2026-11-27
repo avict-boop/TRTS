@@ -19,7 +19,14 @@
   </div>
 </header>
 
-<main class="wrap layout">
+<nav class="tabs" aria-label="Разделы">
+  <div class="wrap">
+    <a href="#check" id="tab-check" class="on">Проверка</a>
+    <a href="#ref" id="tab-ref">Справочник</a>
+  </div>
+</nav>
+
+<main class="wrap layout" id="view-check">
   <section class="panel" aria-labelledby="in-h">
     <h2 id="in-h" class="sr-only">Данные продукта</h2>
 
@@ -102,11 +109,22 @@
   </section>
 </main>
 
+<main class="wrap ref-layout" id="view-ref" hidden>
+  <section class="panel ref-side" aria-label="Поиск по справочнику">
+    <label for="ref-q" class="sr-only">Поиск</label>
+    <input type="search" id="ref-q" class="ref-q" placeholder="Вещество, растение, E-код: «цинк», «Ephedra», «E330»…" autocomplete="off">
+    <div class="filters" id="ref-cats"></div>
+    <div id="ref-list"><p class="empty">Загружаю справочники…</p></div>
+  </section>
+  <section class="panel ref-main" id="ref-detail" aria-live="polite"></section>
+</main>
+
 <footer class="wrap foot">
   Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото обрабатываются на вашем устройстве и никуда не отправляются.</span>
 </footer>
 
 <script src="js/engine.js"></script>
 <script src="js/app.js"></script>
+<script src="js/ref.js"></script>
 </body>
 </html>
