@@ -107,4 +107,6 @@ def test_app_js_uses_existing_data_fields():
     data = {n: json.loads((ROOT / "bad_checker" / "data" / f"{n}.json").read_text(encoding="utf-8"))
             for n in ("prohibited", "nutrients", "additives", "rules", "special")}
     for name, field in set(re.findall(r"(?<![/\w.])(prohibited|nutrients|additives|rules|special)\.(\w+)", app)):
+        if field == "json":            # имя файла в комментарии или пути, а не поле
+            continue
         assert field in data[name], f"app.js: {name}.{field} — такого поля нет в {name}.json"
