@@ -81,18 +81,20 @@
     for (const e of all) { counts[e.type]++; counts.all++; }
     $("ref-cats").replaceChildren(...CATS.map(([k, t]) => el("button", { type: "button", class: cat === k ? "on" : "",
       "aria-pressed": String(cat === k), onclick: () => { cat = k; shown = PAGE; renderList(); } }, `${t} (${counts[k]})`)));
-    const list = el("div", { class: "ref-list", role: "list" });
+    const list = el("ul", { class: "ref-list" });
     let group = null;
     for (const e of res.slice(0, shown)) {
       // без поиска — группы (витамины, макроэлементы, п. 1.1…) как оглавление
-      if (!q.trim() && e.group !== group) { group = e.group; list.append(el("div", { class: "ref-group" }, group)); }
-      list.append(el("a", { class: "ref-item", role: "listitem", href: `#ref/${e.type}/${encodeURIComponent(e.id)}` },
-        el("span", { class: "ref-title" }, e.title), el("span", { class: "ref-sub" }, e.sub)));
+      if (!q.trim() && e.group !== group) { group = e.group; list.append(el("li", { class: "ref-group", role: "presentation" }, group)); }
+      list.append(el("li", {}, el("a", { class: "ref-item", href: `#ref/${e.type}/${encodeURIComponent(e.id)}` },
+        el("span", { class: "ref-title" }, e.title), el("span", { class: "ref-sub" }, e.sub))));
     }
-    if (!res.length) list.append(el("p", { class: "empty" }, "Ничего не найдено. Попробуйте другое написание, латинское название или E-код."));
-    if (res.length > shown) list.append(el("button", { type: "button", class: "btn ghost ref-more",
+    const extra = [];
+    if (!res.length) extra.push(el("p", { class: "empty" }, "Ничего не найдено. Попробуйте другое написание, латинское название или E-код."));
+    if (res.length > shown) extra.push(el("button", { type: "button", class: "btn ghost ref-more",
       onclick: () => { shown += PAGE * 3; renderList(); } }, `Показать ещё (${res.length - shown})`));
-    $("ref-list").replaceChildren(list);
+    $("ref-list").replaceChildren(list, ...extra);
+    $("ref-status").textContent = q.trim() ? `Найдено: ${res.length}` : "";
   }
 
   // ---------- карточки --------------------------------------------------------------
@@ -195,7 +197,7 @@
   function card(title, kind, kids) {
     return el("article", { class: "ref-card" },
       el("a", { class: "ref-back", href: "#ref" }, "← К списку"),
-      el("p", { class: "ref-kind" }, kind), el("h2", {}, title), ...kids);
+      el("p", { class: "ref-kind" }, kind), el("h2", { tabindex: "-1" }, title), ...kids);
   }
 
   function renderDetail(type, id) {
@@ -207,7 +209,10 @@
     else if (type === "c" && d.special.plants_children[+id - 1]) node = plantCard(+id);
     $("ref-detail").replaceChildren(node || el("p", { class: "empty" }, "Запись не найдена."));
     $("view-ref").classList.toggle("has-detail", !!node);
-    if (node && matchMedia("(max-width: 899px)").matches) scrollTo({ top: 0 });
+    if (node) {
+      if (matchMedia("(max-width: 899px)").matches) scrollTo({ top: 0 });
+      node.querySelector("h2").focus({ preventScroll: true });
+    }
     document.title = node ? `${node.querySelector("h2").textContent} — справочник БАД` : "Справочник — Анализатор БАД";
   }
 

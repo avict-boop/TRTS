@@ -5,17 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Анализатор БАД</title>
 <meta name="description" content="Проверка состава и маркировки БАД по законодательству РФ и ЕАЭС: фото этикетки на любом языке, запрещённые компоненты, превышение суточных норм.">
-<meta name="theme-color" content="#2f6b4f">
+<meta name="theme-color" content="#2f6b4f" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a211d" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+<a class="skip" href="#main">К содержимому</a>
 <header class="top">
   <div class="wrap">
     <h1>Анализатор БАД</h1>
-    <p>Состав и маркировка по ТР ТС 021/2011, 022/2011, 029/2012 и Единым санитарным требованиям</p>
+    <p>Проверка состава и маркировки по требованиям ЕАЭС</p>
   </div>
 </header>
 
@@ -26,7 +29,8 @@
   </div>
 </nav>
 
-<main class="wrap layout" id="view-check">
+<main id="main" tabindex="-1">
+<div class="wrap layout" id="view-check" role="region" aria-label="Проверка этикетки">
   <section class="panel wizard" aria-labelledby="in-h">
     <h2 id="in-h" class="sr-only">Проверка этикетки по шагам</h2>
     <ol class="steps" id="steps">
@@ -38,7 +42,7 @@
 
     <!-- Шаг 1: откуда взять этикетку -->
     <div class="step" id="step-1">
-      <h3 class="step-title">Откуда взять этикетку</h3>
+      <h3 class="step-title" tabindex="-1">Откуда взять этикетку</h3>
       <div class="photo-actions">
         <label class="btn primary big" for="camera">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5L9 4zm3 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>
@@ -61,7 +65,7 @@
 
     <!-- Шаг 2: чем распознавать -->
     <div class="step" id="step-2" hidden>
-      <h3 class="step-title">Чем распознать фото</h3>
+      <h3 class="step-title" tabindex="-1">Чем распознать фото</h3>
       <div id="photo" class="photo">
         <img id="photo-img" alt="Выбранное фото этикетки">
         <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
@@ -97,7 +101,7 @@
 
     <!-- Шаг 3: распознанное — проверить и исправить -->
     <div class="step" id="step-3" hidden>
-      <h3 class="step-title">Проверьте и исправьте распознанное</h3>
+      <h3 class="step-title" tabindex="-1">Проверьте и исправьте распознанное</h3>
       <p class="hint" id="review-note"></p>
       <h4>Состав <span class="hint" id="comp-count"></span></h4>
       <div class="comp-head" aria-hidden="true"><span>Компонент</span><span>Кол-во</span><span>Ед.</span><span>% АУП</span><span></span></div>
@@ -110,7 +114,7 @@
       <div class="row">
         <div class="field">
           <label for="perday">Приёмов в сутки</label>
-          <input type="number" id="perday" value="1" min="0.1" step="any" inputmode="decimal">
+          <input type="number" id="perday" value="1" min="0.1" step="any" inputmode="decimal" enterkeyhint="done">
         </div>
         <label class="check" for="perunit">
           <input type="checkbox" id="perunit" checked>
@@ -133,16 +137,7 @@
 
     <div id="err" role="alert"></div>
 
-    <details class="debug" id="debug">
-      <summary>Журнал отладки (<span id="debug-count">0</span>)</summary>
-      <p class="hint">Все шаги: обработка фото, сырой текст распознавания, исправления, разбор состава и каждая проверка. Если результат неверный — скопируйте журнал и пришлите разработчику.</p>
-      <div class="actions">
-        <button class="btn ghost" type="button" id="debug-copy">Скопировать журнал</button>
-        <button class="btn ghost" type="button" id="debug-save">Сохранить (.txt)</button>
-        <button class="btn ghost" type="button" id="debug-clear">Очистить</button>
-      </div>
-      <pre id="debug-log" class="debug-log" tabindex="0"></pre>
-    </details>
+
   </section>
 
   <section class="panel results" id="result" aria-live="polite">
@@ -151,16 +146,31 @@
       <p>Затем выберите, чем распознать текст, проверьте распознанное и подтвердите проверку. Программа найдёт запрещённые для БАД компоненты, сравнит суточные дозы с допустимыми уровнями и покажет, во сколько раз превышена норма, а также проверит маркировку и номер СГР.</p>
     </div>
   </section>
-</main>
+</div>
 
-<main class="wrap ref-layout" id="view-ref" hidden>
+<div class="wrap ref-layout" id="view-ref" role="region" aria-label="Справочник" hidden>
   <section class="panel ref-side" aria-label="Поиск по справочнику">
     <label for="ref-q" class="sr-only">Поиск</label>
     <input type="search" id="ref-q" class="ref-q" placeholder="Вещество, растение, E-код: «цинк», «Ephedra», «E330»…" autocomplete="off">
-    <div class="filters" id="ref-cats"></div>
+    <div class="filters" id="ref-cats" role="group" aria-label="Категории"></div>
+    <p class="sr-only" id="ref-status" role="status" aria-live="polite"></p>
     <div id="ref-list"><p class="empty">Загружаю справочники…</p></div>
   </section>
   <section class="panel ref-main" id="ref-detail" aria-live="polite"></section>
+</div>
+
+<div class="wrap">
+  <details class="debug" id="debug">
+    <summary>Журнал отладки (<span id="debug-count">0</span>)</summary>
+    <p class="hint">Все шаги: обработка фото, сырой текст распознавания, исправления, разбор состава и каждая проверка. Если результат неверный — скопируйте журнал и пришлите разработчику.</p>
+    <div class="actions">
+      <button class="btn ghost" type="button" id="debug-copy">Скопировать журнал</button>
+      <button class="btn ghost" type="button" id="debug-save">Сохранить (.txt)</button>
+      <button class="btn ghost" type="button" id="debug-clear">Очистить</button>
+    </div>
+    <pre id="debug-log" class="debug-log" tabindex="0"></pre>
+  </details>
+</div>
 </main>
 
 <footer class="wrap foot">

@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v9";
+const CACHE = "bad-checker-v10";
 const SHELL = ["./", "index.html", "css/app.css", "js/engine.js", "js/app.js", "js/ref.js", "manifest.webmanifest",
   "icons/icon-192.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 

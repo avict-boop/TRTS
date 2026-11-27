@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.2";
+  const APP_VERSION = "2026-11-28.4";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -71,7 +71,13 @@
     for (const c of kids) if (c != null && c !== false) e.append(c);
     return e;
   }
-  function showError(msg) { $("err").replaceChildren(msg ? el("div", { class: "error" }, msg) : ""); }
+  const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** Прокрутить к элементу (без анимации, если пользователь просил уменьшить движение). */
+  const scrollToEl = (node) => node && node.scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "start" });
+  function showError(msg) {
+    $("err").replaceChildren(msg ? el("div", { class: "error" }, msg) : "");
+    if (msg) $("err").scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" });
+  }
 
   // ---------- языки -----------------------------------------------------------
   const chosen = new Set(store.get("langs", ["rus", "eng"]));
@@ -469,7 +475,18 @@
     }
     dbg(`Шаг ${n}`);
   }
-  for (const li of $("steps").children) li.firstElementChild.addEventListener("click", () => showStep(+li.dataset.step));
+  for (const li of $("steps").children) li.firstElementChild.addEventListener("click", () => {
+    const k = +li.dataset.step;
+    if (k === 4 && report) { scrollToEl($("result")); return; }
+    showStep(k); focusStep(k);
+  });
+  /** Перенести фокус на заголовок шага: экранный диктор озвучит, где пользователь оказался. */
+  function focusStep(n) {
+    const h = document.querySelector(`#step-${n} .step-title`);
+    if (!h) return;
+    scrollToEl($("steps"));
+    h.focus({ preventScroll: true });
+  }
 
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   function toTool(file, source) {
@@ -478,7 +495,7 @@
     $("ocr-status").textContent = `Фото: ${source}, ${(file.size / 1024).toFixed(0)} КБ. Выберите инструмент и нажмите «Распознать».`;
     showError("");
     showStep(2);
-    $("step-2").scrollIntoView({ behavior: "smooth", block: "start" });
+    focusStep(2);
   }
   $("recognize-btn").addEventListener("click", () => { if (currentFile) recognize(currentFile); });
   $("back-1").addEventListener("click", () => showStep(1));
@@ -617,13 +634,14 @@
     $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Подтвердить и проверить».`;
     showError("");
     showStep(3);
-    $("step-3").scrollIntoView({ behavior: "smooth", block: "start" });
+    focusStep(3);
   }
   $("reparse").addEventListener("click", () => toReview($("raw-text").value, "Текст разобран заново."));
   $("restart").addEventListener("click", () => {
     currentFile = null; $("paste-zone").value = ""; report = null;
     $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.")));
-    showStep(1); scrollTo({ top: 0, behavior: "smooth" });
+    document.body.classList.remove("has-report");
+    showStep(1); focusStep(1);
   });
 
   const num = (v) => { const x = parseFloat(String(v).replace(/\s/g, "").replace(",", ".")); return isFinite(x) ? x : null; };
@@ -662,7 +680,8 @@
     render();
     showStep(4);
     $("step-3").hidden = false;     // поля остаются доступны для правки и повторной проверки
-    if (matchMedia("(max-width: 899px)").matches) $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (matchMedia("(max-width: 899px)").matches) scrollToEl($("result"));
+    $("verdict-title").focus({ preventScroll: true });
   }
   $("go").addEventListener("click", run);
 
@@ -672,27 +691,59 @@
     return (x >= 100 ? Math.round(x) : +x.toPrecision(3)).toLocaleString("ru-RU");
   };
 
+  // ---------- результат: вердикт → дозы → замечания по группам ------------------------------
+  const ICONS = {
+    critical: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 12.1-1.4 1.4L12 13.4l-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1z",
+    warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+    ok: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.4-1.4 3.6 3.6 7.6-7.6L19 8l-9 9z",
+  };
+  const icon = (kind) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.setAttribute("class", "ico");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[kind]); svg.append(p);
+    return svg;
+  };
+  // группы замечаний — по смыслу, а не по уровню
+  const GROUPS = [
+    ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|amount_check|no_ingredients|bad_dose)/],
+    ["claims", "Заявления на этикетке", /^medical_claim/],
+    ["label", "Маркировка", /^label_/],
+    ["sgr", "Государственная регистрация (СГР)", /^sgr_/],
+  ];
+  const groupOf = (f) => (f.level === "info" || f.level === "ok") ? "info" : (GROUPS.find(([, , re]) => re.test(f.code)) || ["composition"])[0];
+  const plural = (n, one, few, many) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? few : many}`;
+
+  function findingCard(f) {
+    return el("li", { class: "finding f-" + f.level },
+      el("span", { class: "tag" }, BadEngine.LEVEL_LABEL[f.level]), " ", f.message,
+      f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null, refLink(f.code));
+  }
+
   function render() {
     const r = report, c = r.counts;
-    const cls = c.critical ? "v-critical" : c.warning ? "v-warning" : "v-ok";
+    const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
     const over = r.nutrients.filter((n) => n.ratio_upper > 1);
-    const nodes = [el("div", { class: "verdict " + cls }, el("b", {}, r.verdict),
-      el("small", {}, `Нарушений: ${c.critical} · предупреждений: ${c.warning} · компонентов: ${r.ingredients.length}` +
-        (over.length ? ` · превышений нормы: ${over.length}` : "")))];
+    const summary = c.critical
+      ? `${plural(c.critical, "нарушение", "нарушения", "нарушений")}${c.warning ? `, ${plural(c.warning, "замечание", "замечания", "замечаний")}` : ""}` +
+        (over.length ? `. Норма превышена у ${plural(over.length, "вещества", "веществ", "веществ")}` : "")
+      : c.warning ? `Нарушений нет, но есть ${plural(c.warning, "замечание", "замечания", "замечаний")} — проверьте их`
+      : "Нарушений и замечаний по проверенным требованиям нет";
+    const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
+      el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
 
     if (r.nutrients.length) {
       nodes.push(el("h3", {}, "Суточные дозы"));
-      const list = el("div", { class: "doses" });
+      const list = el("ul", { class: "doses" });
       for (const n of [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper)) {
         const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
-        list.append(el("div", { class: "dose" + (isOver ? " is-over" : "") },
+        list.append(el("li", { class: "dose" + (isOver ? " is-over" : "") },
           el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
           el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
           el("div", { class: "src" }, n.ingredient),
           el("div", { class: "badge " + (isOver ? "over" : noUpper ? "none" : "fine") },
             isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper)}`
               : noUpper ? "Верхний предел не установлен" : `${Math.round(n.pct_upper)}% от допустимого предела`),
-          noUpper ? null : el("div", { class: "meter", title: "Доля от верхнего допустимого уровня" },
+          noUpper ? null : el("div", { class: "meter", role: "img", "aria-label": `${Math.round(n.pct_upper)}% от верхнего допустимого уровня` },
             el("i", { class: isOver ? "over" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
           el("div", { class: "sub" },
             `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
@@ -702,30 +753,38 @@
       nodes.push(list);
     }
 
-    const filters = el("div", { class: "filters" });
-    for (const [key, title] of [["all", "Все"], ["critical", "Нарушения"], ["warning", "Внимание"], ["info", "Инфо"], ["ok", "OK"]]) {
-      const n = key === "all" ? r.findings.length : c[key];
-      if (key !== "all" && !n) continue;
-      filters.append(el("button", { type: "button", class: filter === key ? "on" : "",
-        onclick: () => { filter = key; render(); } }, `${title} (${n})`));
+    // замечания по группам; маркировка — компактным списком
+    const by = Object.fromEntries([...GROUPS.map(([k]) => [k, []]), ["info", []]]);
+    for (const f of r.findings) by[groupOf(f)].push(f);
+    for (const [key, title] of GROUPS) {
+      const items = by[key];
+      if (!items.length) continue;
+      const nCrit = items.filter((f) => f.level === "critical").length;
+      const head = el("h3", { class: "grp-title" }, title, " ",
+        el("span", { class: "count " + (nCrit ? "c-critical" : "c-warning") }, String(items.length)));
+      if (key === "label") {
+        nodes.push(head, el("ul", { class: "label-list" }, ...items.map((f) => el("li", { class: "f-" + f.level },
+          el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message, el("small", {}, f.basis || ""))))));
+      } else {
+        nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
+      }
     }
-    nodes.push(el("h3", {}, "Результаты проверки"), filters);
-    for (const f of r.findings.filter((f) => filter === "all" || f.level === filter)) {
-      nodes.push(el("div", { class: "finding f-" + f.level },
-        el("span", { class: "tag" }, BadEngine.LEVEL_LABEL[f.level]), f.message,
-        f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null,
-        refLink(f.code)));
+    if (by.info.length) {
+      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `В норме и справочно (${by.info.length})`),
+        el("ul", { class: "findings" }, ...by.info.map(findingCard))));
     }
     if (r.ingredients.length) {
       const ul = el("ul");
       for (const i of r.ingredients) ul.append(el("li", {}, i.name + (i.amount != null ? ` — ${fmtNum(i.amount)} ${i.unit}` : "")));
-      nodes.push(el("details", { class: "ingredients" }, el("summary", {}, `Распознанные компоненты (${r.ingredients.length})`), ul));
+      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверенные компоненты (${r.ingredients.length})`), ul));
     }
     nodes.push(el("div", { class: "actions" },
       el("button", { type: "button", class: "btn ghost", onclick: shareReport }, "Поделиться отчётом"),
-      el("button", { type: "button", class: "btn ghost", onclick: downloadReport }, "Скачать (.md)")));
+      el("button", { type: "button", class: "btn ghost", onclick: downloadReport }, "Скачать отчёт (.md)"),
+      el("button", { type: "button", class: "btn ghost", onclick: () => $("restart").click() }, "Новая проверка")));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
+    document.body.classList.add("has-report");
   }
 
   /** Ссылка из замечания в справочник: запрещённый компонент, добавка или вещество. */

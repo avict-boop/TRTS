@@ -215,3 +215,81 @@ h3 { font-size: 16px; margin: 18px 0 8px; }
 .dose a.nm { color: var(--text); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .foot { color: var(--muted); font-size: 12.5px; padding-block: 0 24px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ===================== UI: доступность и иерархия (переопределяет правила выше) ===================== */
+[hidden] { display: none !important; }                 /* «hidden» должен скрывать и элементы с display: grid/flex */
+.sr-only { white-space: nowrap; }
+.skip { position: absolute; left: 8px; top: -60px; z-index: 20; background: var(--accent); color: var(--accent-ink);
+  padding: 10px 14px; border-radius: 8px; font-weight: 700; text-decoration: none; }
+.skip:focus { top: calc(8px + env(safe-area-inset-top, 0px)); }
+#main:focus { outline: none; }
+a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+.tool:has(input:focus-visible), .chip:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.step-title:focus, .ref-card h2:focus, .verdict-title:focus { outline: none; }
+
+/* шапка компактнее: на телефоне экран — для работы */
+.top .wrap { padding-block: 12px 12px; }
+.top h1 { font-size: 20px; }
+.top p { font-size: 13px; }
+@media (max-width: 520px) { .top p { display: none; } }
+
+/* iOS увеличивает страницу при фокусе на поле со шрифтом < 16 px */
+input, select, textarea, .comp-row input, .comp-row select, .sec-row input, .sec-row textarea, .ref-q, textarea { font-size: 16px; }
+textarea { font-family: var(--font); line-height: 1.45; }
+#raw-text, .debug-log { font-family: var(--mono); }
+
+/* сенсорные зоны ≥ 44 px */
+.filters button { min-height: 40px; padding: 8px 14px; }
+.steps button { min-height: 44px; }
+.c-del { min-width: 40px; min-height: 44px; border-radius: 8px; }
+.c-del:focus-visible { outline-offset: -2px; }
+
+/* шаги: номер в кружке, подпись в одну строку */
+.steps button { display: flex; align-items: center; gap: 6px; border-top-width: 4px; padding-top: 8px; font-size: 13px; }
+.steps button::before { content: counter(st); display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--line); color: var(--muted); font-size: 12px; }
+.steps li.done button::before { background: var(--accent-soft); color: var(--accent); }
+.steps li.on button::before { background: var(--accent); color: var(--accent-ink); }
+@media (max-width: 520px) { .steps button { flex-direction: column; align-items: flex-start; gap: 3px; font-size: 12px; padding-inline: 2px; }
+  .steps button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .steps li { min-width: 0; } }
+
+/* компоновка проверки: на компьютере — колонки поровну (таблица состава не зажата) */
+@media (min-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+@media (min-width: 900px) { .results { position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow: auto; } }
+@media (max-width: 899px) { body:not(.has-report) #result { display: none; } }
+.actions { align-items: center; }
+@media (max-width: 520px) { .step .actions .btn.primary { flex-basis: 100%; } }
+
+/* вердикт: значок + вывод одной фразой */
+.verdict { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; }
+.verdict .ico { width: 28px; height: 28px; flex: none; fill: currentColor; margin-top: 2px; }
+.verdict-title { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: .01em; }
+.verdict p { margin: 2px 0 0; font-size: 15px; }
+
+/* списки без маркеров */
+.doses, .findings, .label-list { list-style: none; margin: 0; padding: 0; }
+.findings { display: grid; gap: 8px; }
+.finding { margin: 0; }
+.grp-title { display: flex; align-items: center; gap: 8px; margin: 22px 0 8px; }
+.count { display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 7px; border-radius: 12px;
+  font-size: 13px; font-weight: 700; }
+.count.c-critical { background: var(--crit); color: var(--surface); }
+.count.c-warning { background: var(--warn-bg); color: var(--warn); }
+
+/* маркировка — компактный перечень вместо 12 одинаковых плашек */
+.label-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.label-list li { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-top: 1px solid var(--line); font-size: 15px; }
+.label-list li:first-child { border-top: 0; }
+.label-list small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+.label-list .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 7px; background: var(--warn); }
+.label-list .f-critical .dot { background: var(--crit); }
+
+.info-box { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+.info-box summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
+.info-box[open] { padding-bottom: 12px; }
+.info-box ul:not(.findings) { margin: 0; padding-left: 20px; }
+
+/* журнал отладки — внизу страницы, не в рабочей области */
+.debug { margin: 0 0 16px; padding-top: 10px; border-top: 0; }
+.foot { padding-top: 4px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
