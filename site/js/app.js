@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27.2";
+  const APP_VERSION = "2026-11-27.3";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -93,18 +93,54 @@
   }
   const TARGET_WIDTH = 1700, MAX_SCALE = 2.5, MAX_PIXELS = 12e6, PSM = "4"; // как в Python-версии (ocr.py)
 
-  async function loadBitmap(file) {
-    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => null);
-    if (bmp) return bmp;
-    return new Promise((res, rej) => {
-      const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Не удалось открыть фото")); i.src = URL.createObjectURL(file);
-    });
+  /** Метка ориентации EXIF из JPEG (1 — без поворота, 6 — повернуть на 90°, 3 — 180°, 8 — 270°). Только для журнала. */
+  async function exifOrientation(file) {
+    try {
+      const v = new DataView(await file.slice(0, 128 * 1024).arrayBuffer());
+      if (v.getUint16(0) !== 0xffd8) return null;
+      for (let off = 2; off + 4 < v.byteLength;) {
+        const marker = v.getUint16(off), len = v.getUint16(off + 2);
+        if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) {
+          const t = off + 10, le = v.getUint16(t) === 0x4949;
+          const ifd = t + v.getUint32(t + 4, le), n = v.getUint16(ifd, le);
+          for (let i = 0; i < n; i++) {
+            const e = ifd + 2 + i * 12;
+            if (v.getUint16(e, le) === 0x0112) return v.getUint16(e + 8, le);
+          }
+          return null;
+        }
+        off += 2 + len;
+      }
+    } catch { /* не JPEG или повреждён */ }
+    return null;
   }
+
+  /** Открыть фото. <img> учитывает EXIF-поворот во всех современных браузерах (в отличие от createImageBitmap в Safari). */
+  async function loadBitmap(file) {
+    const orient = await exifOrientation(file);
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = url;
+      await img.decode();
+      dbg(`Фото открыто: ${img.naturalWidth}×${img.naturalHeight}, EXIF-ориентация ${orient ?? "нет"}`);
+      return img;
+    } catch (e) {
+      dbg(`Не удалось открыть фото через <img> (${e.message}) — пробую createImageBitmap`, "warn");
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => null);
+      if (bmp) return bmp;
+      const heic = /hei[cf]/i.test(file.type || file.name || "");
+      throw new Error(heic ? "Этот браузер не умеет открывать фото HEIC. Сохраните фото как JPEG или сделайте снимок кнопкой «Сфотографировать»."
+        : "Не удалось открыть фото. Попробуйте другое фото или формат JPEG/PNG.");
+    }
+  }
+  const imgW = (img) => img.naturalWidth || img.width, imgH = (img) => img.naturalHeight || img.height;
 
   /** Найти светлую область с текстом (наклейку) — тот же алгоритм, что find_label_box в ocr.py. */
   function findLabelBox(img) {
-    const k0 = Math.min(1, 400 / Math.max(img.width, img.height));
-    const w = Math.max(1, Math.round(img.width * k0)), h = Math.max(1, Math.round(img.height * k0));
+    const k0 = Math.min(1, 400 / Math.max(imgW(img), imgH(img)));
+    const w = Math.max(1, Math.round(imgW(img) * k0)), h = Math.max(1, Math.round(imgH(img) * k0));
     const c = el("canvas"); c.width = w; c.height = h;
     const ctx = c.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, w, h);
@@ -118,10 +154,10 @@
     for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) n += g[y * w + x] > thr; if (n / w > 0.45) rows.push(y); }
     for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < h; y++) n += g[y * w + x] > thr; if (n / h > 0.45) cols.push(x); }
     if (!rows.length || !cols.length) { dbg("Светлая область не найдена — обрезка не нужна"); return null; }
-    const k = img.width / w;
+    const k = imgW(img) / w;
     const box = [Math.floor(cols[0] * k), Math.floor(rows[0] * k),
       Math.ceil((cols[cols.length - 1] + 1) * k), Math.ceil((rows[rows.length - 1] + 1) * k)];
-    const share = ((box[2] - box[0]) * (box[3] - box[1])) / (img.width * img.height);
+    const share = ((box[2] - box[0]) * (box[3] - box[1])) / (imgW(img) * imgH(img));
     if (!(share > 0.12 && share < 0.92)) {
       dbg(`Светлая область ${box.join(",")} занимает ${Math.round(share * 100)}% фото — обрезка не делается`);
       return null;
@@ -130,19 +166,23 @@
     return box;
   }
 
-  /** Обрезать по этикетке, увеличить до рабочей ширины, перевести в серый и растянуть контраст. */
-  async function prepareImage(file) {
+  /** Обрезать (box) и повернуть (rotate: 0/90/270), увеличить до рабочей ширины, серый цвет, растянуть контраст. */
+  function prepareCanvas(img, box, rotate = 0) {
     const t = performance.now();
-    const img = await loadBitmap(file);
-    dbg(`Фото: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ, ${img.width}×${img.height}`);
-    const box = findLabelBox(img) || [0, 0, img.width, img.height];
+    box = box || [0, 0, imgW(img), imgH(img)];
     const cw = box[2] - box[0], ch = box[3] - box[1];
-    let k = Math.min(MAX_SCALE, Math.max(1, TARGET_WIDTH / cw));
+    const side = rotate % 180 ? ch : cw; // ширина текста после поворота
+    let k = Math.min(MAX_SCALE, Math.max(1, TARGET_WIDTH / side));
     if (cw * ch * k * k > MAX_PIXELS) k = Math.sqrt(MAX_PIXELS / (cw * ch));
-    const c = el("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
+    const sw = Math.round(cw * k), sh = Math.round(ch * k);
+    const c = el("canvas");
+    [c.width, c.height] = rotate % 180 ? [sh, sw] : [sw, sh];
     const ctx = c.getContext("2d", { willReadFrequently: true });
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, box[0], box[1], cw, ch, 0, 0, c.width, c.height);
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((rotate * Math.PI) / 180);
+    ctx.drawImage(img, box[0], box[1], cw, ch, -sw / 2, -sh / 2, sw, sh);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     const id = ctx.getImageData(0, 0, c.width, c.height), d = id.data;
     let lo = 255, hi = 0;
     for (let i = 0; i < d.length; i += 4) {
@@ -152,10 +192,12 @@
     const span = Math.max(1, hi - lo);
     for (let i = 0; i < d.length; i += 4) { const v = ((d[i] - lo) * 255) / span; d[i] = d[i + 1] = d[i + 2] = v; }
     ctx.putImageData(id, 0, 0);
-    dbg(`Подготовка: обрезка ${cw}×${ch}, масштаб ×${k.toFixed(2)} → ${c.width}×${c.height}, ` +
+    dbg(`Подготовка: область ${cw}×${ch}, поворот ${rotate}°, масштаб ×${k.toFixed(2)} → ${c.width}×${c.height}, ` +
       `контраст ${Math.round(lo)}–${Math.round(hi)} → 0–255, ${Math.round(performance.now() - t)} мс`);
     return c;
   }
+  const letters = (t) => (t.match(/\p{L}/gu) || []).length;
+  const MIN_LETTERS = 80; // меньше — считаем, что текст не распознан, и пробуем по-другому
 
   const STAGES = {
     "loading tesseract core": "Загружаю модуль распознавания…",
@@ -202,18 +244,33 @@
         dbg(`Tesseract готов за ${Math.round(performance.now() - t0)} мс`);
       }
       await worker.setParameters({ tessedit_pageseg_mode: PSM, preserve_interword_spaces: "1" });
-      const canvas = await prepareImage(file);
-      const t1 = performance.now();
-      const { data } = await worker.recognize(canvas);
+      const img = await loadBitmap(file);
+      dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
+      const box = findLabelBox(img);
+      // Попытки: обрезка → всё фото → повороты на 90° и 270° (фото боком); останавливаемся, как только текст найден
+      const attempts = [[box, 0], ...(box ? [[null, 0]] : []), [box, 90], [box, 270]];
+      let best = null;
+      for (const [i, [b, rot]] of attempts.entries()) {
+        status.textContent = i ? `Текста мало — пробую ${rot ? `повернуть на ${rot}°` : "без обрезки"}…` : "Распознаю текст…";
+        const t1 = performance.now();
+        const { data } = await worker.recognize(prepareCanvas(img, b, rot));
+        const n = letters(data.text || "");
+        dbg(`Попытка ${i + 1}/${attempts.length} (${b ? "обрезка" : "всё фото"}, ${rot}°): ${Math.round(performance.now() - t1)} мс, ` +
+          `${n} букв, уверенность ${Math.round(data.confidence || 0)}%`);
+        if (!best || n * (data.confidence || 1) > best.n * (best.data.confidence || 1)) best = { data, n, rot, b };
+        if (n >= MIN_LETTERS && (data.confidence || 0) >= 50) break;
+      }
+      const data = best.data;
       const raw = data.text || "";
-      dbg(`Распознано за ${Math.round(performance.now() - t1)} мс: ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
+      dbg(`Выбран вариант: ${best.b ? "обрезка" : "всё фото"}, поворот ${best.rot}°, ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
       const weak = (data.words || []).filter((w) => w.confidence < 60).map((w) => `${w.text}(${Math.round(w.confidence)})`);
       if (weak.length) dbg(`Слова с низкой уверенностью (${weak.length}): ${weak.slice(0, 120).join(" ")}`);
       dbg(`Сырой текст OCR:\n${raw}`);
       await dataReady;
       const text = cleanOcr(raw);
       dbg(`Текст после исправлений:\n${text}`);
-      if (!text.trim()) throw new Error("Текст на фото не найден. Снимите этикетку ближе и при хорошем свете.");
+      if (letters(text) < 15) throw new Error(`Текст на фото не найден (распознано ${letters(text)} букв). Снимите этикетку ближе, ровно и при хорошем свете ` +
+        "или выберите «ИИ через OpenRouter». Подробности — в «Журнале отладки» внизу.");
       $("text").value = text;
       status.textContent = `Распознано (${Math.round(data.confidence || 0)}% уверенности). Проверьте текст и исправьте ошибки, если они есть.`;
       fill.style.width = "100%";
@@ -295,10 +352,11 @@
   }
 
   /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
-  async function prepareImageForAI(file) {
+  async function prepareImageForAI(file, useCrop = true) {
     const img = await loadBitmap(file);
-    dbg(`Фото: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ, ${img.width}×${img.height}`);
-    const box = findLabelBox(img) || [0, 0, img.width, img.height];
+    dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
+    const found = useCrop ? findLabelBox(img) : null;
+    const box = found || [0, 0, imgW(img), imgH(img)];
     const cw = box[2] - box[0], ch = box[3] - box[1];
     const side = RULES.ai_ocr.max_image_side, k = Math.min(1, side / Math.max(cw, ch));
     const c = el("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
@@ -306,8 +364,8 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, box[0], box[1], cw, ch, 0, 0, c.width, c.height);
     const url = c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality);
-    dbg(`Для ИИ: ${c.width}×${c.height}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
-    return url;
+    dbg(`Для ИИ: ${found ? "обрезка" : "всё фото"}, ${c.width}×${c.height}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
+    return { url, cropped: !!found };
   }
 
   const AI_ERRORS = {
@@ -325,7 +383,20 @@
     const key = $("ai-key").value.trim();
     if (!key) throw new Error("Введите ключ OpenRouter (раздел «Как распознавать фото») или выберите «На устройстве».");
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
-    const image = await prepareImageForAI(file);
+    let img = await prepareImageForAI(file);
+    let r = await callAI(key, model, img.url, status);
+    if (letters(r.text) < MIN_LETTERS && img.cropped) {
+      dbg(`ИИ вернул мало текста (${letters(r.text)} букв) — повторяю со всем фото`, "warn");
+      status.textContent = "Мало текста — повторяю со всем фото…";
+      img = await prepareImageForAI(file, false);
+      const r2 = await callAI(key, model, img.url, status);
+      if (letters(r2.text) > letters(r.text)) r = r2;
+    }
+    if (letters(r.text) < 15) throw new Error("ИИ не нашёл текста на фото. Проверьте, что этикетка в кадре и читается, или выберите другую модель.");
+    return r;
+  }
+
+  async function callAI(key, model, image, status) {
     status.textContent = "Распознаю с помощью ИИ… (обычно 5–20 секунд)";
     dbg(`=== Распознавание ИИ: модель ${model} ===`);
     const t = performance.now();
@@ -354,13 +425,13 @@
     let text = (data.choices?.[0]?.message?.content || "").trim();
     const fence = text.match(/^```[\w-]*\n([\s\S]*?)\n?```$/);
     if (fence) text = fence[1].trim();
-    if (!text) throw new Error("Модель вернула пустой ответ — попробуйте другую модель или фото.");
+    dbg(`Ответ модели (${text.length} символов):\n${text}`);
     return { text, note: `Распознано ИИ (${(data.model || model).split("/").pop()}, $${u.cost != null ? (+u.cost).toFixed(3) : "?"}).` };
   }
 
   async function recognizeServer(file, status) {
     status.textContent = "Распознаю с помощью ИИ на сервере…";
-    const image = await prepareImageForAI(file);
+    const { url: image } = await prepareImageForAI(file);
     const t = performance.now();
     const res = await fetch("api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ image, recognizer: "ai", debug: true }) });
@@ -374,6 +445,7 @@
   for (const id of ["camera", "gallery"]) {
     $(id).addEventListener("change", (e) => {
       const f = e.target.files && e.target.files[0];
+      dbg(`Выбран файл (${id === "camera" ? "камера" : "медиатека"}): ${f ? `${f.name || "без имени"}, ${f.type || "тип неизвестен"}, ${(f.size / 1024).toFixed(0)} КБ` : "НЕТ ФАЙЛА"}`);
       e.target.value = "";
       if (f) { showError(""); recognize(f); }
     });
