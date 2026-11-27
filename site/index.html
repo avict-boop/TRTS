@@ -103,6 +103,10 @@
     <div class="step" id="step-3" hidden>
       <h3 class="step-title" tabindex="-1">Проверьте и исправьте распознанное</h3>
       <p class="hint" id="review-note"></p>
+      <div class="field field-wide">
+        <label for="pname">Название продукта <span class="hint">— для отчёта</span></label>
+        <input type="text" id="pname" autocomplete="off" placeholder="Например: «Просеив Ф»" enterkeyhint="next">
+      </div>
       <h4>Состав <span class="hint" id="comp-count"></span></h4>
       <div class="comp-head" aria-hidden="true"><span>Компонент</span><span>Кол-во</span><span>Ед.</span><span title="Процент от адекватного уровня потребления, указанный на этикетке">% АУП</span><span></span></div>
       <div id="comp-list" class="comp-list"></div>
@@ -134,8 +138,9 @@
       </details>
       <div class="actions bar">
         <button class="btn primary" type="button" id="go">Проверить состав</button>
-        <button class="btn ghost" type="button" id="restart">Заново</button>
+        <button class="btn ghost view-photo" type="button" id="photo-open-3" hidden>Фото</button>
       </div>
+      <p class="restart-row"><button class="btn ghost small" type="button" id="restart">Начать заново с новой этикетки</button></p>
     </div>
 
     <div id="err" role="alert"></div>
@@ -180,7 +185,18 @@
   Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото обрабатываются на вашем устройстве и никуда не отправляются.</span>
 </footer>
 
+<dialog id="photo-dlg" class="photo-dlg" aria-labelledby="photo-dlg-title">
+  <div class="pd-bar">
+    <h2 id="photo-dlg-title">Фото этикетки</h2>
+    <button type="button" class="pd-btn" id="pd-out" aria-label="Уменьшить">−</button>
+    <button type="button" class="pd-btn" id="pd-in" aria-label="Увеличить">+</button>
+    <button type="button" class="pd-btn" id="pd-close" aria-label="Закрыть">✕</button>
+  </div>
+  <div class="pd-view" id="pd-view"><img id="pd-img" alt="Фото этикетки"></div>
+  <p class="pd-hint">Дважды коснитесь, чтобы увеличить место. Сверьте названия и цифры с таблицей.</p>
+</dialog>
 <script src="js/engine.js"></script>
+<script src="js/export.js"></script>
 <script src="js/app.js"></script>
 <script src="js/ref.js"></script>
 </body>

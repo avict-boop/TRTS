@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.5";
+  const APP_VERSION = "2026-11-28.7";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -461,28 +461,71 @@
       e.target.value = "";
       if (!f) return;
       showError("");
-      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) toReview(await f.text(), `Текст из файла «${f.name}».`);
+      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) fromText(await f.text(), `Текст из файла «${f.name}».`);
       else toTool(f, id === "camera" ? "камера" : "файл");
     });
   }
 
   // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
-  let currentFile = null;
+  let currentFile = null, photoUrl = null, hasReview = false, stale = false;
+  /** Шаг доступен, если до него уже дошли: можно вернуться назад и снова вперёд без потери данных. */
+  const stepReady = (k) => k === 1 || (k === 2 && !!currentFile) || (k === 3 && hasReview) || (k === 4 && !!report);
   function showStep(n) {
     for (let i = 1; i <= 3; i++) $("step-" + i).hidden = i !== Math.min(n, 3);
     for (const li of $("steps").children) {
       const k = +li.dataset.step;
-      li.className = k === n ? "on" : k < n ? "done" : "";
-      li.firstElementChild.disabled = k > n || (k === 2 && !currentFile);
+      li.className = k === n ? "on" : stepReady(k) ? "done" : "";
+      li.firstElementChild.disabled = k !== n && !stepReady(k);
       li.firstElementChild.setAttribute("aria-current", k === n ? "step" : "false");
     }
+    $("photo-open-3").hidden = !photoUrl;
     dbg(`Шаг ${n}`);
   }
   for (const li of $("steps").children) li.firstElementChild.addEventListener("click", () => {
     const k = +li.dataset.step;
-    if (k === 4 && report) { scrollToEl($("result")); return; }
+    if (k === 4) { showStep(4); $("step-3").hidden = false; scrollToEl($("result")); $("verdict-title")?.focus({ preventScroll: true }); return; }
     showStep(k); focusStep(k);
   });
+  /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
+  function dropReport() {
+    report = null; stale = false;
+    $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.")));
+    document.body.classList.remove("has-report");
+  }
+  // правка полей после проверки — результат помечается как устаревший
+  $("step-3").addEventListener("input", () => {
+    if (!report || stale) return;
+    stale = true;
+    $("result").prepend(el("div", { class: "stale-note", role: "status" }, "Данные изменены — результат ниже устарел. ",
+      el("button", { type: "button", class: "btn primary small", onclick: () => $("go").click() }, "Проверить заново")));
+  });
+
+  // ---------- просмотр фото: сверить цифры с распознанным ---------------------------------
+  let zoom = 1;
+  function setZoom(z, cx = 0.5, cy = 0.5) {
+    const v = $("pd-view"), img = $("pd-img");
+    const fx = (v.scrollLeft + v.clientWidth * cx) / (img.offsetWidth || 1), fy = (v.scrollTop + v.clientHeight * cy) / (img.offsetHeight || 1);
+    zoom = Math.max(1, Math.min(5, z));
+    img.style.width = zoom * 100 + "%";
+    v.scrollLeft = fx * img.offsetWidth - v.clientWidth * cx;
+    v.scrollTop = fy * img.offsetHeight - v.clientHeight * cy;
+  }
+  function openPhoto() {
+    if (!photoUrl) return;
+    $("pd-img").src = photoUrl;
+    $("photo-dlg").showModal();
+    setZoom(1);
+    dbg("Открыт просмотр фото");
+  }
+  $("photo-open-3").addEventListener("click", openPhoto);
+  $("pd-close").addEventListener("click", () => $("photo-dlg").close());
+  $("pd-in").addEventListener("click", () => setZoom(zoom * 1.6));
+  $("pd-out").addEventListener("click", () => setZoom(zoom / 1.6));
+  $("pd-view").addEventListener("dblclick", (e) => {
+    const r = $("pd-view").getBoundingClientRect();
+    setZoom(zoom > 1.5 ? 1 : 2.5, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  });
+  $("photo-dlg").addEventListener("click", (e) => { if (e.target === $("photo-dlg")) $("photo-dlg").close(); });
   /** Перенести фокус на заголовок шага: экранный диктор озвучит, где пользователь оказался. */
   function focusStep(n) {
     const h = document.querySelector(`#step-${n} .step-title`);
@@ -494,7 +537,10 @@
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   function toTool(file, source) {
     currentFile = file;
-    $("photo-img").src = URL.createObjectURL(file);
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = URL.createObjectURL(file);
+    $("photo-img").src = photoUrl;
+    hasReview = false; dropReport();
     $("ocr-status").textContent = `Фото: ${source}, ${(file.size / 1024).toFixed(0)} КБ. Выберите инструмент и нажмите «Распознать».`;
     showError("");
     showStep(2);
@@ -518,14 +564,14 @@
           if (item.types.includes("text/plain")) {
             const text = await (await item.getType("text/plain")).text();
             dbg(`Из буфера: текст, ${text.length} символов`);
-            return toReview(text, "Текст из буфера обмена.");
+            return fromText(text, "Текст из буфера обмена.");
           }
         }
         throw new Error("в буфере нет картинки или текста");
       }
       const text = await navigator.clipboard.readText();
       if (!text.trim()) throw new Error("буфер пуст");
-      toReview(text, "Текст из буфера обмена.");
+      fromText(text, "Текст из буфера обмена.");
     } catch (e) {
       dbg(`Буфер обмена недоступен: ${e.message || e}`, "warn");
       showError("Браузер не дал прочитать буфер обмена. Нажмите и удерживайте поле ниже и выберите «Вставить».");
@@ -545,10 +591,10 @@
   $("text-next").addEventListener("click", () => {
     const t = $("paste-zone").value;
     if (!t.trim()) { showError("Вставьте или введите текст состава"); return; }
-    toReview(t, "Текст, введённый вручную.");
+    fromText(t, "Текст, введённый вручную.");
   });
   $("example").addEventListener("click", () => {
-    toReview(["Supplement Facts", "Serving Size: 1 Capsule",
+    fromText(["Supplement Facts", "Serving Size: 1 Capsule",
       "Vitamin D3 (as cholecalciferol) 5,000 IU", "Vitamin B6 (as pyridoxine HCl) 25 mg",
       "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
       "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.");
@@ -616,11 +662,22 @@
     return el("div", { class: "sec-row" }, el("input", { type: "text", class: "s-title", value: sec.title, placeholder: "Без заголовка", "aria-label": "Заголовок раздела" }), ta);
   }
 
+  /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
+  function fromText(text, note) {
+    currentFile = null;
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = null;
+    return toReview(text, note);
+  }
+
   /** Шаг 3: разобрать текст на компоненты и разделы, показать для проверки и правки. */
   async function toReview(text, note) {
     await dataReady;
     if (!engine) return;
     $("raw-text").value = text;
+    lastSource = note || "";
+    const nm = /«([^»\n]{2,60})»/.exec(text);
+    if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = nm ? `«${nm[1]}»` : "";
     const block = engine.extractComposition(text);
     const product = engine.productFromText(text);
     dbg(`Разбор для проверки: ${product.ingredients.length} компонентов`);
@@ -637,14 +694,15 @@
     else { $("perday").value = 1; $("perday-hint").textContent = "Укажите, сколько таблеток/капсул/порций принимается в сутки."; }
     $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
+    hasReview = true; dropReport();
     showStep(3);
     focusStep(3);
   }
   $("reparse").addEventListener("click", () => toReview($("raw-text").value, "Текст разобран заново."));
   $("restart").addEventListener("click", () => {
-    currentFile = null; $("paste-zone").value = ""; report = null;
-    $("result").replaceChildren(el("div", { class: "empty" }, el("p", {}, "Сфотографируйте этикетку, выберите файл или вставьте её из буфера обмена.")));
-    document.body.classList.remove("has-report");
+    currentFile = null; hasReview = false; $("paste-zone").value = ""; $("pname").value = "";
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = null; dropReport();
     showStep(1); focusStep(1);
   });
 
@@ -665,7 +723,7 @@
       return t ? `${t}: ${b}` : b;
     }).filter(Boolean);
     const perDay = num($("perday").value);
-    return { name: "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
+    return { name: $("pname").value.trim() || "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
       label_text: [...secs, comp].join("\n") };
   }
 
@@ -678,7 +736,7 @@
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = engine.analyze(product);
+    report = engine.analyze(product); stale = false;
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();
@@ -700,6 +758,9 @@
     critical: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 12.1-1.4 1.4L12 13.4l-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1z",
     warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
     ok: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.4-1.4 3.6 3.6 7.6-7.6L19 8l-9 9z",
+    pdf: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 7V3.5L18.5 9H13zM8 13h8v2H8v-2zm0 4h8v2H8v-2z",
+    doc: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 7V3.5L18.5 9H13zM7.5 12h1.6l.9 4 1.1-4h1.8l1.1 4 .9-4h1.6l-1.7 6h-1.6L12 14l-1.2 4H9.2l-1.7-6z",
+    share: "M18 16a3 3 0 0 0-2.4 1.2l-6.7-3.4a3 3 0 0 0 0-1.6l6.7-3.4A3 3 0 1 0 15 7l-6.7 3.4a3 3 0 1 0 0 3.2L15 17a3 3 0 1 0 3-1z",
   };
   const icon = (kind) => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -732,8 +793,11 @@
         (over.length ? `. Норма превышена у ${plural(over.length, "вещества", "веществ", "веществ")}` : "")
       : c.warning ? `Нарушений нет, но есть ${plural(c.warning, "замечание", "замечания", "замечаний")} — проверьте их`
       : "Нарушений и замечаний по проверенным требованиям нет";
+    lastSummary = summary + ".";
+    const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
+    if (photoBtn) nodes.push(el("div", { class: "photo-check" }, photoBtn, el("span", { class: "hint" }, "Цифры не совпадают с этикеткой? Исправьте их на шаге «Текст».")));
 
     const doseItem = (n) => {
         const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
@@ -785,10 +849,16 @@
       for (const i of r.ingredients) ul.append(el("li", {}, i.name + (i.amount != null ? ` — ${fmtNum(i.amount)} ${i.unit}` : "")));
       nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверенные компоненты (${r.ingredients.length})`), ul));
     }
-    nodes.push(el("div", { class: "actions" },
-      el("button", { type: "button", class: "btn ghost", onclick: shareReport }, "Поделиться отчётом"),
-      el("button", { type: "button", class: "btn ghost", onclick: downloadReport }, "Скачать отчёт (.md)"),
-      el("button", { type: "button", class: "btn ghost", onclick: () => $("restart").click() }, "Новая проверка")));
+    nodes.push(el("div", { class: "export" },
+      el("h3", {}, "Отчёт"),
+      el("div", { class: "export-btns" },
+        el("button", { type: "button", class: "btn primary", onclick: () => exportReport("pdf") }, icon("pdf"), "Скачать PDF"),
+        el("button", { type: "button", class: "btn ghost", "aria-label": "Скачать отчёт в Word", onclick: () => exportReport("docx") }, icon("doc"), "Word"),
+        el("button", { type: "button", class: "btn ghost", onclick: shareReport }, icon("share"), "Поделиться")),
+      el("p", { class: "export-status hint", id: "export-status", role: "status", "aria-live": "polite" }),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "btn ghost small", onclick: downloadReport }, "Текстом (.md)"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => $("restart").click() }, "Новая проверка"))));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
     document.body.classList.add("has-report");
@@ -802,9 +872,45 @@
     return el("a", { class: "ref-link", href: `#ref/${type}/${encodeURIComponent(m[2])}` }, "Требования в справочнике →");
   }
 
+  let lastSource = "", lastSummary = "";
+  const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION,
+    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf });
+  const saveBlob = (blob, name) => {
+    const a = el("a", { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
+  /** PDF или Word: модуль грузится при первом нажатии (≈ 2 МБ для PDF, 0,4 МБ для Word). */
+  async function makeFile(kind) {
+    const t = performance.now();
+    const out = await (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta());
+    dbg(`Отчёт ${kind.toUpperCase()}: ${out.name}, ${(out.blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
+    return out;
+  }
+  async function exportReport(kind) {
+    const st = $("export-status"), btns = [...document.querySelectorAll(".export-btns button")];
+    btns.forEach((b) => (b.disabled = true));
+    st.textContent = kind === "pdf" ? "Готовлю PDF…" : "Готовлю документ Word…";
+    try {
+      const { blob, name } = await makeFile(kind);
+      saveBlob(blob, name);
+      st.textContent = `Готово: ${name}`;
+    } catch (e) {
+      dbg(`Отчёт не создан: ${e.stack || e.message}`, "error");
+      st.textContent = ""; showError(e.message || String(e));
+    } finally { btns.forEach((b) => (b.disabled = false)); }
+  }
+
   async function shareReport() {
     const md = BadEngine.toMarkdown(report);
     try {
+      if (navigator.share && navigator.canShare) {
+        $("export-status").textContent = "Готовлю PDF…";
+        const { blob, name } = await makeFile("pdf");
+        const file = new File([blob], name, { type: "application/pdf" });
+        $("export-status").textContent = "";
+        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+      }
       if (navigator.share) { await navigator.share({ title: "Анализ БАД", text: md }); return; }
       await navigator.clipboard.writeText(md);
       showError(""); $("err").replaceChildren(el("div", { class: "ocr-status" }, "Отчёт скопирован в буфер обмена"));

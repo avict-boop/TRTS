@@ -1,3 +1,4 @@
+import re
 import json
 import threading
 import urllib.error
@@ -10,6 +11,7 @@ import pytest
 from bad_checker.web.server import Handler
 
 ROOT = Path(__file__).parent.parent
+SITE = ROOT / "site"
 
 
 @pytest.fixture(scope="module")
@@ -110,3 +112,15 @@ def test_app_js_uses_existing_data_fields():
         if field == "json":            # имя файла в комментарии или пути, а не поле
             continue
         assert field in data[name], f"app.js: {name}.{field} — такого поля нет в {name}.json"
+
+
+def test_report_export_assets():
+    """Отчёт в PDF и Word: модуль экспорта подключён, библиотеки лежат локально и кэшируются."""
+    index = (SITE / "index.html").read_text(encoding="utf-8")
+    assert 'src="js/export.js"' in index and index.index("js/export.js") < index.index("js/app.js")
+    exp = (SITE / "js" / "export.js").read_text(encoding="utf-8")
+    for f in re.findall(r'load\("(js/vendor/[^"]+)"\)', exp):
+        assert (SITE / f).is_file(), f
+    assert "js/export.js" in (SITE / "sw.js").read_text(encoding="utf-8")
+    app = (SITE / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'exportReport("pdf")' in app and 'exportReport("docx")' in app

@@ -42,7 +42,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 var(
 
 label, legend { display: block; font-weight: 600; margin: 14px 0 6px; font-size: 15px; }
 .hint { color: var(--muted); font-weight: 400; font-size: 13px; }
-textarea, input[type=number] { width: 100%; font: inherit; color: var(--text); background: var(--bg);
+textarea, input[type=number], #pname { width: 100%; font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 textarea { font: 14px/1.45 var(--mono); resize: vertical; min-height: 180px; }
 textarea:focus, input:focus, .btn:focus-visible, .chip:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -324,3 +324,38 @@ textarea { font-family: var(--font); line-height: 1.45; }
 .actions.bar .btn { flex: 0 0 auto; }
 .actions.bar .btn.primary { flex: 1 1 0; min-width: 0; }
 @media (max-width: 520px) { .actions.bar .btn.primary { flex-basis: 0; } .actions.bar .btn.ghost { padding-inline: 12px; } }
+
+/* ===================== отчёт: скачать PDF / Word ===================== */
+.export { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); }
+.export h3 { margin: 0 0 10px; }
+.export-btns { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.export-btns .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; padding-inline: 10px; }
+.export-btns .ico { width: 20px; height: 20px; flex: none; fill: currentColor; }
+@media (max-width: 520px) { .export-btns { grid-template-columns: 1fr 1fr; } .export-btns .btn.primary { grid-column: 1 / -1; } }
+.export-status:empty { display: none; }
+.export .actions { margin-top: 10px; }
+
+/* ===================== просмотр фото и устаревший результат ===================== */
+.photo-dlg { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: #0d0f0e; color: #fff; display: none; flex-direction: column; }
+.photo-dlg[open] { display: flex; }
+.photo-dlg::backdrop { background: rgba(0, 0, 0, .8); }
+.pd-bar { display: flex; align-items: center; gap: 6px; padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px 16px; background: #1a1d1b; }
+.pd-bar h2 { flex: 1; margin: 0; font-size: 16px; }
+.pd-btn { min-width: 44px; min-height: 44px; border: 1px solid #3a403c; border-radius: 10px; background: #262a27; color: #fff; font-size: 20px; cursor: pointer; }
+.pd-btn:focus-visible { outline: 3px solid #72c297; outline-offset: 1px; }
+.pd-view { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; }
+.pd-view img { display: block; width: 100%; height: auto; max-width: none; margin: 0 auto; }
+.pd-hint { margin: 0; padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); font-size: 13px; color: #b9c2bc; background: #1a1d1b; }
+.photo-check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 4px; }
+.photo-check .hint { font-size: 13px; }
+.stale-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px;
+  border-radius: 10px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.view-photo::before { content: ""; width: 18px; height: 18px; flex: none; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.view-photo { display: inline-flex; align-items: center; gap: 6px; }
+.view-photo[hidden] { display: none !important; }
+.field-wide { flex: 1 1 100%; margin: 4px 0 6px; }
+.field-wide label { display: block; font-weight: 600; margin-bottom: 4px; }
+.restart-row { margin: 12px 0 0; text-align: center; }

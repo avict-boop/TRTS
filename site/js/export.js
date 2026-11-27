@@ -1,0 +1,251 @@
+/* Экспорт отчёта о проверке БАД в PDF (pdfmake) и Word .docx (docx).
+   Обе библиотеки лежат в js/vendor и загружаются только при первом скачивании. */
+(function (root) {
+  "use strict";
+
+  const COLORS = { accent: "2F6B4F", text: "1B231E", muted: "5A6760", line: "D5DCD6", head: "EEF3EF",
+    critical: "B3261E", criticalBg: "FBECEB", warning: "855700", warningBg: "FDF2DC", ok: "2F6B4F", okBg: "E7F2EB",
+    info: "2B5C8A", infoBg: "E9F1F9" };
+  const LEVEL = { critical: "Нарушение", warning: "Замечание", info: "Справочно", ok: "В норме" };
+
+  const num = (x, d = 4) => (x == null ? "—" : (+(+x).toPrecision(d)).toLocaleString("ru-RU", { maximumFractionDigits: 3 }));
+  const pct = (x) => (x == null ? "—" : Math.round(x).toLocaleString("ru-RU") + "%");
+  const times = (r) => root.BadEngine.times(r);
+
+  /** Единая модель отчёта для всех форматов. */
+  function model(r, meta) {
+    const c = r.counts;
+    const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
+    const doses = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper).map((n) => {
+      const over = n.ratio_upper > 1;
+      return { name: n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: `${num(n.daily_amount)} ${n.unit}`,
+        adequate: n.adequate == null ? "не уст." : `${num(n.adequate)} ${n.unit}`,
+        upper: n.upper == null ? "не уст." : `${num(n.upper)} ${n.unit}`,
+        pctUpper: n.upper == null ? "—" : pct(n.pct_upper), over,
+        status: over ? `Превышена ${times(n.ratio_upper)}` : n.upper == null ? "ВДУ не установлен" : "В пределах нормы" };
+    });
+    const groups = [];
+    for (const [key, title] of meta.groups) {
+      const items = r.findings.filter((f) => meta.groupOf(f) === key);
+      if (items.length) groups.push({ title, items: items.sort((a, b) => (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1)) });
+    }
+    const info = r.findings.filter((f) => f.level === "info");  // «в норме» уже видно в таблице доз
+    const withAmount = r.ingredients.filter((i) => i.amount != null);
+    const date = meta.date || new Date();
+    return {
+      product: meta.product || "Без названия",
+      date: date.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+      fileDate: [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((x) => String(x).padStart(2, "0")).join("-"),
+      verdict: r.verdict, kind, summary: meta.summary || "",
+      counts: [["Нарушений", c.critical || 0, "critical"], ["Замечаний", c.warning || 0, "warning"], ["Справочно", c.info || 0, "info"]],
+      facts: [
+        ["Приёмов в сутки", meta.perDay != null ? num(meta.perDay) : "—"],
+        ["Количества на этикетке указаны", meta.perUnit ? "на 1 приём (таблетку, капсулу, порцию)" : "на суточную дозу"],
+        ["Источник текста", meta.source || "—"],
+        ["Компонентов в составе", `${r.ingredients.length}, из них с количеством — ${withAmount.length}`],
+      ],
+      doses, groups, info,
+      comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
+      compsNoAmount: r.ingredients.filter((i) => i.amount == null).map((i) => i.name),
+      disclaimer: r.disclaimer, version: meta.version || "",
+    };
+  }
+
+  const fileName = (m, ext) => `Отчёт БАД - ${m.product.replace(/[\\/:*?"<>|«»„“”]+/g, " ").replace(/\s+/g, " ").slice(0, 60).trim()} - ${m.fileDate}.${ext}`;
+
+  const loaded = {};
+  function load(src) {
+    return (loaded[src] ||= new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = res;
+      s.onerror = () => { delete loaded[src]; rej(new Error("Не удалось загрузить модуль отчёта. Проверьте интернет и повторите.")); };
+      document.head.append(s);
+    }));
+  }
+
+  // ------------------------------------------------------------------ PDF
+  function pdfDefinition(m) {
+    const hex = (k) => "#" + COLORS[k];
+    const cell = (text, opt = {}) => ({ text, margin: [4, 4, 4, 4], ...opt });
+    const head = (cols, right = (i) => i > 0) => cols.map((t, i) => cell(t, { bold: true, fontSize: 8.5, color: hex("muted"), fillColor: hex("head"), alignment: right(i) ? "right" : "left" }));
+    const layout = { hLineWidth: (i, n) => (i === 0 || i === n.table.body.length ? 0.8 : 0.5), vLineWidth: () => 0,
+      hLineColor: () => hex("line"), paddingLeft: () => 2, paddingRight: () => 2, paddingTop: () => 1, paddingBottom: () => 1 };
+    const h2 = (t) => ({ text: t, style: "h2", headlineLevel: 1 });
+    const finding = (f) => ({ margin: [0, 0, 0, 7], stack: [
+      { text: [{ text: LEVEL[f.level].toUpperCase() + "  ", bold: true, fontSize: 8, color: hex(f.level === "ok" ? "ok" : f.level) }, f.message] },
+      f.basis ? { text: "Основание: " + f.basis, fontSize: 8.5, color: hex("muted"), margin: [0, 2, 0, 0] } : null,
+    ].filter(Boolean) });
+    const box = (stack, kind) => ({ table: { widths: ["*"], body: [[{ stack, fillColor: hex(kind + "Bg"), margin: [10, 8, 10, 8] }]] },
+      layout: { hLineWidth: () => 0, vLineWidth: (i) => (i === 0 ? 3 : 0), vLineColor: () => hex(kind), paddingLeft: () => 0, paddingRight: () => 0, paddingTop: () => 0, paddingBottom: () => 0 },
+      margin: [0, 0, 0, 10] });
+
+    const content = [
+      { text: "Отчёт о проверке биологически активной добавки", style: "kicker" },
+      { text: m.product, style: "h1" },
+      { text: `Дата проверки: ${m.date}`, color: hex("muted"), fontSize: 9, margin: [0, 0, 0, 12] },
+      box([{ text: m.verdict, bold: true, fontSize: 15, color: hex(m.kind === "ok" ? "ok" : m.kind) },
+        m.summary ? { text: m.summary, margin: [0, 3, 0, 0] } : null,
+        { margin: [0, 6, 0, 0], text: m.counts.flatMap(([t, n, k], i) => [i ? "     " : "", { text: `${t}: `, color: hex("muted") }, { text: String(n), bold: true, color: n && k !== "info" ? hex(k) : hex("text") }]) },
+      ].filter(Boolean), m.kind === "ok" ? "ok" : m.kind),
+      h2("Исходные данные"),
+      { table: { widths: [150, "*"], body: m.facts.map(([k, v]) => [cell(k, { color: hex("muted") }), cell(v)]) }, layout, margin: [0, 0, 0, 6] },
+    ];
+    if (m.doses.length) {
+      content.push(h2("Суточные дозы и нормы"), { text: "АУП — адекватный уровень потребления, ВДУ — верхний допустимый уровень (Единые сан.-эпид. требования, прил. 5).", fontSize: 8.5, color: hex("muted"), margin: [0, 0, 0, 5] });
+      content.push({ table: { headerRows: 1, dontBreakRows: true, widths: ["*", 54, 48, 52, 38, 104],
+        body: [head(["Вещество", "В сутки", "АУП", "ВДУ", "% ВДУ", "Оценка"]),
+          ...m.doses.map((d) => {
+            const fill = d.over ? hex("criticalBg") : null;
+            return [cell([{ text: d.name, bold: true }, d.ingredient ? { text: "\n" + d.ingredient, fontSize: 8, color: hex("muted") } : ""], { fillColor: fill }),
+              cell(d.daily, { alignment: "right", fillColor: fill, bold: d.over }), cell(d.adequate, { alignment: "right", fillColor: fill }),
+              cell(d.upper, { alignment: "right", fillColor: fill }), cell(d.pctUpper, { alignment: "right", fillColor: fill, bold: d.over, color: d.over ? hex("critical") : null }),
+              cell(d.status, { alignment: "right", fillColor: fill, bold: d.over, color: d.over ? hex("critical") : hex("muted"), fontSize: 8.5 })];
+          })] }, layout, margin: [0, 0, 0, 6] });
+    }
+    if (m.groups.length) {
+      content.push(h2("Нарушения и замечания"));
+      for (const g of m.groups) content.push({ text: `${g.title} (${g.items.length})`, style: "h3", headlineLevel: 1 }, ...g.items.map(finding));
+    } else {
+      content.push(h2("Нарушения и замечания"), { text: "По проверенным требованиям нарушений и замечаний нет.", margin: [0, 0, 0, 6] });
+    }
+    if (m.info.length) content.push(h2(`Справочно (${m.info.length})`), ...m.info.map(finding));
+    if (m.comps.length || m.compsNoAmount.length) {
+      content.push(h2("Состав, по которому выполнена проверка"));
+      if (m.comps.length) content.push({ table: { headerRows: 1, widths: [22, "*", 70, 80],
+        body: [head(["№", "Компонент", "На приём", "% АУП на этикетке"], (i) => i > 1),
+          ...m.comps.map((c, i) => [cell(String(i + 1), { color: hex("muted") }), cell(c.name), cell(c.amount, { alignment: "right" }), cell(c.pct || "—", { alignment: "right", color: c.pct ? null : hex("muted") })])] },
+        layout, margin: [0, 0, 0, 6] });
+      if (m.compsNoAmount.length) content.push({ text: [{ text: "Без количества: ", bold: true }, m.compsNoAmount.join(", ") + "."], fontSize: 9, margin: [0, 2, 0, 6] });
+    }
+    content.push({ text: m.disclaimer, fontSize: 8, color: hex("muted"), margin: [0, 14, 0, 0] });
+
+    return {
+      pageSize: "A4", pageMargins: [40, 46, 40, 50], content,
+      // заголовок не остаётся один внизу страницы
+      pageBreakBefore: (node, following) => node.headlineLevel === 1 &&
+        (node.startPosition.top > 842 - 50 - 120 || following.filter((n) => !n.headlineLevel).length < 2),
+      defaultStyle: { font: "Roboto", fontSize: 10, lineHeight: 1.2, color: hex("text") },
+      styles: { kicker: { fontSize: 9, color: hex("accent"), bold: true, characterSpacing: 0.3 },
+        h1: { fontSize: 20, bold: true, margin: [0, 2, 0, 2] },
+        h2: { fontSize: 13, bold: true, color: hex("accent"), margin: [0, 12, 0, 6] },
+        h3: { fontSize: 10.5, bold: true, margin: [0, 4, 0, 5] } },
+      footer: (page, pages) => ({ margin: [40, 16, 40, 0], columns: [
+        { text: `Анализатор БАД${m.version ? " · версия " + m.version : ""} · результат носит справочный характер`, fontSize: 7.5, color: hex("muted") },
+        { text: `Стр. ${page} из ${pages}`, alignment: "right", fontSize: 7.5, color: hex("muted"), width: 70 }] }),
+      info: { title: `Отчёт о проверке БАД — ${m.product}`, subject: m.verdict, creator: "Анализатор БАД" },
+    };
+  }
+
+  async function toPdf(report, meta) {
+    await load("js/vendor/pdfmake.min.js");
+    await load("js/vendor/vfs_fonts.js");
+    const m = model(report, meta);
+    const blob = await new Promise((res) => root.pdfMake.createPdf(pdfDefinition(m)).getBlob(res));
+    return { blob, name: fileName(m, "pdf") };
+  }
+
+  // ----------------------------------------------------------------- DOCX
+  function docxDocument(m) {
+    const D = root.docx;
+    const { Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, BorderStyle, ShadingType, Footer, PageNumber, HeadingLevel } = D;
+    const run = (text, o = {}) => new TextRun({ text, ...o });
+    const p = (children, o = {}) => new Paragraph({ children: [].concat(children).map((c) => (typeof c === "string" ? run(c) : c)), ...o });
+    const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+    const line = { style: BorderStyle.SINGLE, size: 4, color: COLORS.line };
+    const borders = { top: line, bottom: line, left: none, right: none, insideHorizontal: line, insideVertical: none };
+    const shade = (fill) => (fill ? { type: ShadingType.CLEAR, color: "auto", fill } : undefined);
+    const FULL = 9906;   // ширина текста: A4 минус поля, в twips
+    const dxa = (w) => Math.round((FULL * w) / 100);
+    const tc = (children, o = {}) => new TableCell({ children: [].concat(children).map((c) => (c instanceof Paragraph ? c : p(c, { alignment: o.align }))),
+      shading: shade(o.fill), width: o.w ? { size: dxa(o.w), type: WidthType.DXA } : undefined,
+      margins: { top: 60, bottom: 60, left: 90, right: 90 } });
+    const table = (rows, widths, header) => new Table({ width: { size: FULL, type: WidthType.DXA }, columnWidths: widths.map(dxa), layout: D.TableLayoutType.FIXED, borders,
+      rows: rows.map((cells, ri) => new TableRow({ tableHeader: header && ri === 0, cantSplit: true,
+        children: cells.map((c, i) => (c instanceof TableCell ? c : tc(c, { w: widths[i] }))) })) });
+    const th = (t, w, right) => tc(run(t, { bold: true, size: 17, color: COLORS.muted }), { fill: COLORS.head, w, align: right ? AlignmentType.RIGHT : undefined });
+    const h2 = (t) => p(run(t), { heading: HeadingLevel.HEADING_2 });
+    const levelColor = (l) => COLORS[l === "ok" ? "ok" : l];
+    const finding = (f) => [
+      p([run(LEVEL[f.level].toUpperCase() + "  ", { bold: true, size: 16, color: levelColor(f.level) }), run(f.message)], { spacing: { after: f.basis ? 20 : 120 } }),
+      f.basis ? p(run("Основание: " + f.basis, { size: 17, color: COLORS.muted }), { spacing: { after: 120 } }) : null,
+    ].filter(Boolean);
+
+    const kind = m.kind === "ok" ? "ok" : m.kind;
+    const verdictBox = new Table({ width: { size: FULL, type: WidthType.DXA }, columnWidths: [FULL],
+      borders: { top: none, bottom: none, right: none, insideHorizontal: none, insideVertical: none, left: { style: BorderStyle.SINGLE, size: 24, color: COLORS[kind] } },
+      rows: [new TableRow({ children: [new TableCell({ width: { size: FULL, type: WidthType.DXA }, shading: shade(COLORS[kind + "Bg"]), margins: { top: 140, bottom: 140, left: 200, right: 200 }, children: [
+        p(run(m.verdict, { bold: true, size: 30, color: COLORS[kind] })),
+        ...(m.summary ? [p(run(m.summary), { spacing: { before: 60 } })] : []),
+        p(m.counts.flatMap(([t, n, k], i) => [run((i ? "      " : "") + t + ": ", { color: COLORS.muted }),
+          run(String(n), { bold: true, color: n && k !== "info" ? COLORS[k] : COLORS.text })]), { spacing: { before: 100 } }),
+      ] })] })] });
+
+    const children = [
+      p(run("ОТЧЁТ О ПРОВЕРКЕ БИОЛОГИЧЕСКИ АКТИВНОЙ ДОБАВКИ", { bold: true, size: 17, color: COLORS.accent })),
+      p(run(m.product), { heading: HeadingLevel.TITLE }),
+      p(run(`Дата проверки: ${m.date}`, { color: COLORS.muted, size: 18 }), { spacing: { after: 200 } }),
+      verdictBox,
+      h2("Исходные данные"),
+      table(m.facts.map(([k, v]) => [run(k, { color: COLORS.muted }), v]), [35, 65]),
+    ];
+    if (m.doses.length) {
+      children.push(h2("Суточные дозы и нормы"),
+        p(run("АУП — адекватный уровень потребления, ВДУ — верхний допустимый уровень (Единые сан.-эпид. требования, прил. 5).", { size: 17, color: COLORS.muted }), { spacing: { after: 100 } }));
+      const W = [31, 12, 11, 12, 10, 24];
+      children.push(table([
+        ["Вещество", "В сутки", "АУП", "ВДУ", "% ВДУ", "Оценка"].map((t, i) => th(t, W[i], i > 0)),
+        ...m.doses.map((d) => {
+          const fill = d.over ? COLORS.criticalBg : undefined, R = AlignmentType.RIGHT;
+          return [
+            tc([p(run(d.name, { bold: true })), ...(d.ingredient ? [p(run(d.ingredient, { size: 16, color: COLORS.muted }))] : [])], { fill, w: W[0] }),
+            tc(run(d.daily, { bold: d.over }), { fill, w: W[1], align: R }), tc(d.adequate, { fill, w: W[2], align: R }), tc(d.upper, { fill, w: W[3], align: R }),
+            tc(run(d.pctUpper, { bold: d.over, color: d.over ? COLORS.critical : undefined }), { fill, w: W[4], align: R }),
+            tc(run(d.status, { bold: d.over, size: 18, color: d.over ? COLORS.critical : COLORS.muted }), { fill, w: W[5], align: R }),
+          ];
+        })], W, true));
+    }
+    children.push(h2("Нарушения и замечания"));
+    if (m.groups.length) for (const g of m.groups) children.push(p(run(`${g.title} (${g.items.length})`), { heading: HeadingLevel.HEADING_3 }), ...g.items.flatMap(finding));
+    else children.push(p("По проверенным требованиям нарушений и замечаний нет."));
+    if (m.info.length) children.push(h2(`Справочно (${m.info.length})`), ...m.info.flatMap(finding));
+    if (m.comps.length || m.compsNoAmount.length) {
+      children.push(h2("Состав, по которому выполнена проверка"));
+      const W = [7, 55, 17, 21], R = AlignmentType.RIGHT;
+      if (m.comps.length) children.push(table([
+        [th("№", W[0]), th("Компонент", W[1]), th("На приём", W[2], true), th("% АУП на этикетке", W[3], true)],
+        ...m.comps.map((c, i) => [tc(run(String(i + 1), { color: COLORS.muted }), { w: W[0] }), tc(c.name, { w: W[1] }),
+          tc(c.amount, { w: W[2], align: R }), tc(run(c.pct || "—", { color: c.pct ? undefined : COLORS.muted }), { w: W[3], align: R })])], W, true));
+      if (m.compsNoAmount.length) children.push(p([run("Без количества: ", { bold: true }), run(m.compsNoAmount.join(", ") + ".")], { spacing: { before: 120 } }));
+    }
+    children.push(p(run(m.disclaimer, { size: 16, color: COLORS.muted }), { spacing: { before: 300 } }));
+
+    return new D.Document({
+      creator: "Анализатор БАД", title: `Отчёт о проверке БАД — ${m.product}`, description: m.verdict,
+      styles: {
+        default: { document: { run: { font: "Calibri", size: 21, color: COLORS.text }, paragraph: { spacing: { after: 60, line: 264 } } } },
+        paragraphStyles: [
+          { id: "Title", name: "Title", basedOn: "Normal", next: "Normal", run: { size: 40, bold: true, color: COLORS.text }, paragraph: { spacing: { before: 40, after: 40 } } },
+          { id: "Heading2", name: "Heading 2", basedOn: "Normal", next: "Normal", quickFormat: true, run: { size: 26, bold: true, color: COLORS.accent }, paragraph: { spacing: { before: 320, after: 120 }, keepNext: true } },
+          { id: "Heading3", name: "Heading 3", basedOn: "Normal", next: "Normal", quickFormat: true, run: { size: 22, bold: true }, paragraph: { spacing: { before: 160, after: 80 }, keepNext: true } },
+        ],
+      },
+      sections: [{
+        properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1000, bottom: 1000, left: 1000, right: 1000 } } },
+        footers: { default: new Footer({ children: [p([
+          run(`Анализатор БАД${m.version ? " · версия " + m.version : ""} · результат носит справочный характер      Стр. `, { size: 15, color: COLORS.muted }),
+          new TextRun({ children: [PageNumber.CURRENT], size: 15, color: COLORS.muted }), run(" из ", { size: 15, color: COLORS.muted }),
+          new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 15, color: COLORS.muted })])] }) },
+        children,
+      }],
+    });
+  }
+
+  async function toDocx(report, meta) {
+    await load("js/vendor/docx.min.js");
+    const m = model(report, meta);
+    const blob = await root.docx.Packer.toBlob(docxDocument(m));
+    return { blob: new Blob([blob], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), name: fileName(m, "docx") };
+  }
+
+  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition };
+})(typeof window !== "undefined" ? window : globalThis);
