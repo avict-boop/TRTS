@@ -1,7 +1,7 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v5";
+const CACHE = "bad-checker-v6";
 const SHELL = ["./", "index.html", "css/app.css", "js/engine.js", "js/app.js", "manifest.webmanifest",
-  "icons/icon-192.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json"];
+  "icons/icon-192.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

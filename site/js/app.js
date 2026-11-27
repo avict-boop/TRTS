@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27.4";
+  const APP_VERSION = "2026-11-27.5";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -46,10 +46,10 @@
     `${navigator.onLine ? "онлайн" : "ОФЛАЙН"}, адрес ${location.href}`);
 
   // ---------- справочники и движок --------------------------------------------
-  const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules"].map((n) =>
+  const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules", "special"].map((n) =>
     fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.json(); })))
-    .then(([prohibited, nutrients, additives, rules]) => {
-      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules }, { log: (m) => dbg(m) });
+    .then(([prohibited, nutrients, additives, rules, special]) => {
+      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => dbg(m) });
       dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
         `добавок ${additives.items.length}, OCR-исправлений ${(rules.ocr_fixes || []).length}`);
     })

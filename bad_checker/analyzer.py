@@ -30,12 +30,15 @@ OCR_CHECK_TOLERANCE = 0.35
 E_CODE_RE = re.compile(r"(?<!витамин )(?<!vitamin )(?<![a-zа-я0-9])[eе]-?\s?(\d{3,4})([a-z])?(?![0-9])(?!\s*(?:мг|мкг|mg|mcg|ме|iu)\b)")
 MIN15_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5"
 MINERALS = set(_RULES["minerals"])
+SALT_RE = re.compile(r"(?<![а-я])[а-я]{3,}(ат|ит|ид)(?![а-я])")   # название соли: таурат, пидолат, оротат, селенит, хлорид
+MINERALS_ALL = MINERALS | {"potassium", "sodium", "silicon", "cobalt", "fluorine", "vanadium", "boron", "silver"}
 COMPOUND_MARKERS = tuple(_RULES["compound_markers"])
 ELEMENTAL_MARKERS = tuple(_RULES["elemental_markers"])
 # Обязательные элементы маркировки БАД (ТР ТС 022/2011 ст. 4.4, ТР ТС 021/2011 и др.)
 LABEL_REQUIREMENTS = [(r["code"], r["patterns"], r["message"], r["basis"]) for r in _RULES["label_requirements"]]
 # БАД не может позиционироваться как лекарство (ТР ТС 022/2011 ст. 4.4; 38-ФЗ «О рекламе» ст. 25)
 MEDICAL_CLAIMS = _RULES["medical_claims"]
+SPORT_SKIP = {"label_bad_status", "label_not_drug", "label_scope"}   # для СПП — требования ТР ТС 027/2012
 
 
 def _stem(word: str) -> str:
@@ -118,7 +121,8 @@ def match_nutrient(name: str) -> tuple[dict, str] | tuple[None, None]:
     """Найти нормируемое вещество по названию; вернуть (вещество, сработавший синоним)."""
     text = normalize(name)
     for alias, nutrient in _nutrient_aliases():
-        if re.search(r"(?<![а-яa-z])" + re.escape(alias) + r"(?![a-z0-9])", text):
+        # после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
+        if re.search(r"(?<![а-яa-z])" + re.escape(alias) + r"(?![a-z0-9])(?![а-я]{3})", text):
             return nutrient, alias
     return None, None
 
@@ -148,6 +152,59 @@ def _fmt(x: float) -> str:
     return s.rstrip("0").rstrip(".")
 
 
+_SPECIAL = load_db("special")
+_FORM_SYN = _SPECIAL["form_synonyms"]
+_FORM_STOP = set(_SPECIAL["form_stopwords"])
+_PLANT_WORDS = re.compile(r"(?<![а-яa-z])(экстракт|трав|корн|корен|лист|плод|цвет|семен|кора|коры|ягод|extract|herb|root|leaf|fruit|seed|flower|bark)")
+_CHILD_WORD = re.compile(r"(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост)")
+_CHILD_NEG = re.compile(r"противопоказ|не рекоменд|не предназначен|не применять|не давать|кроме|хран|недоступн|берег|от детей")
+_AGE_FROM = re.compile(r"(?<![а-я])(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(?:до\s*\d+\s*)?(лет|года|год|мес)")
+_AGE_TO = re.compile(r"до\s*(\d+)\s*(лет|года|год)")
+CHILD_GROUPS = {"1-2": (1, 3), "3-6": (3, 7), "7-10": (7, 11), "11-14m": (11, 15), "11-14f": (11, 15)}
+CHILD_BASIS = "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55; МР 2.3.1.0253-21, табл. 21"
+
+
+def _form_tokens(text: str) -> frozenset:
+    """«Магний лимоннокислый (магния цитраты)» → {'магни', 'цитрат'} — для сравнения форм веществ."""
+    out = set()
+    for w in re.findall(r"[а-яa-z0-9]+", normalize(text)):
+        if w in _FORM_STOP or len(w) < 3:
+            continue
+        w = re.sub(r"^(три|ди|моно|тетра)(?=(магни|кальци|кали|натри|желез|цинк))", "", w)   # тримагния → магния
+        w = next((v for k, v in _FORM_SYN.items() if w.startswith(k)), w)
+        out.add(w[:4])          # «таурат» ~ «тауриновой», «сукцинат» ~ «сукцинат»
+    return frozenset(out)
+
+
+def form_allowed(name: str, forms: list[str]) -> bool | None:
+    """Входит ли форма вещества из названия в перечень. None — в названии нет формы (просто «магний»)."""
+    tokens = _form_tokens(name)
+    for f in forms:
+        ft = _form_tokens(re.sub(r"\(.*?\)", "", f))
+        # название в скобках — синоним формы: «магния L-пироглутамат (пидолат)» → {магния, пидолат}
+        alt = _form_tokens(" ".join(re.findall(r"\((.*?)\)", f)))
+        alt = alt | _form_tokens(f.split()[0]) if alt else alt
+        if (ft and ft <= tokens) or (len(alt) > 1 and alt <= tokens):
+            return True
+    return False
+
+
+def detect_audience(label: str) -> dict:
+    """Для кого продукт: взрослые, дети (возраст из рекомендаций) или СПП для спортсменов (ТР ТС 027/2012)."""
+    text = normalize(label or "")
+    if re.search(_SPECIAL["sport_phrase"], text) and not re.search(r"биологически активн\w* добавк", text):
+        return {"kind": "sport", "evidence": re.search(_SPECIAL["sport_phrase"], text).group(0)}
+    for sent in (normalize(x) for x in re.split(r"[.;\n]", label or "")):   # делим до нормализации: она убирает переносы
+        if _CHILD_WORD.search(sent) and not _CHILD_NEG.search(sent):
+            a, b = _AGE_FROM.search(sent), _AGE_TO.search(sent)
+            age = float(a.group(1).replace(",", ".")) / (12 if a and a.group(2).startswith("мес") else 1) if a else None
+            if age is not None and age >= 14:
+                break
+            return {"kind": "child", "min_age": age if age is not None else 3.0, "age_assumed": age is None,
+                    "max_age": float(b.group(1)) if b else 14.0, "evidence": sent.strip()[:120]}
+    return {"kind": "adult"}
+
+
 class Analyzer:
     def analyze(self, product: Product) -> Report:
         report = Report(product=product)
@@ -172,10 +229,25 @@ class Analyzer:
                             or (find_nutrient(i.name) or {}).get("min_15")
                             or any(p.search(normalize(i.raw or i.name)) for _, pats, _ in _prohibited_patterns() for p in pats))
         log.debug("Активных компонентов: %d", self._actives)
+        self._aud = product.audience or detect_audience(product.label_text)
+        log.debug("Аудитория: %s", self._aud)
+        if self._aud["kind"] == "child":
+            a = self._aud
+            report.findings.append(Finding(
+                Level.INFO, "audience_child",
+                f"Продукт для детей ({'с ' + _fmt(a['min_age']) + ' лет' if not a.get('age_assumed') else 'возраст не указан — проверка как для детей с 3 лет'}"
+                f"): применены требования к БАД для детей («{a['evidence'][:60]}»)", basis=CHILD_BASIS))
+        elif self._aud["kind"] == "sport":
+            report.findings.append(Finding(
+                Level.INFO, "audience_sport",
+                "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
+                "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 8"))
         for ing in product.ingredients:
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
             self._check_prohibited(ing, report)
             self._check_additives(ing, report)
+            if self._aud["kind"] == "child":
+                self._check_child_plant(ing, report)
             self._check_nutrient(ing, product, report)
 
         self._check_full_text(product, report)
@@ -269,6 +341,7 @@ class Analyzer:
                 if code in db["notes"]:
                     report.findings.append(Finding(Level.INFO, f"additive:{code}", f"Пищевая добавка {code}: {db['notes'][code]}",
                                                    ingredient=ing.name, basis=basis))
+                self._check_additive_usage(code, num, ing, report)
                 continue
             known = next((b["name"] for b in db["banned_names"] if b["code"] == code), None)
             report.findings.append(Finding(
@@ -283,6 +356,31 @@ class Analyzer:
                     f"Пищевая добавка {b['code']} ({b['name']}) не входит в перечень разрешённых — применение не допускается",
                     ingredient=ing.name, basis=basis))
 
+    def _check_additive_usage(self, code: str, num: str, ing: Ingredient, report: Report) -> None:
+        """Приложения 3–17 ТР ТС 029/2012: допускается ли добавка в БАД и с каким максимальным уровнем."""
+        db = load_db("additives")
+        u = db["usage"].get(code) or db["usage"].get(f"E{num}")
+        if not u:
+            return
+        name = db["permitted"].get(code) or db["permitted"].get(f"E{num}", "")
+        name = re.sub(r"\s*\(.*$", "", name)[:60]
+        if not u["bad"] and not u["general"]:
+            log.debug("  %s: в приложениях 3–17 нет строки для БАД (%s)", code, ", ".join(u["functions"]))
+            report.findings.append(Finding(
+                Level.WARNING, f"additive_not_for_bad:{code}",
+                f"Пищевая добавка {code} ({name}) как {', '.join(u['functions'])} разрешена только в определённых видах "
+                f"пищевой продукции; биологически активных добавок среди них нет",
+                ingredient=ing.name, basis="ТР ТС 029/2012, прил. 3–17"))
+            return
+        levels = [b for b in u["bad"] if b["level"] and b["level"].lower() != "согласно тд"]
+        if levels:
+            text = "; ".join(f"{re.sub(r'^Биологически активные добавки к пище:?\s*', '', b['category'], flags=re.I) or 'БАД'} — "
+                             f"{b['level']}" for b in levels[:3])
+            report.findings.append(Finding(
+                Level.INFO, f"additive_level:{code}",
+                f"Пищевая добавка {code} ({name}) в БАД — не более: {text} (сверьте с рецептурой)",
+                ingredient=ing.name, basis=f"ТР ТС 029/2012, прил. {levels[0]['annex']}"))
+
     def _check_nutrient(self, ing: Ingredient, product: Product, report: Report) -> None:
         nutrient, alias = match_nutrient(ing.name)
         if nutrient is None:
@@ -294,6 +392,13 @@ class Analyzer:
                     ingredient=ing.name))
             return
         log.debug("  нормируемое вещество: %s (синоним «%s»)", nutrient["id"], alias)
+        aud = getattr(self, "_aud", {"kind": "adult"})
+        if aud["kind"] == "sport" and nutrient.get("upper_sport"):
+            log.debug("  СПП для спортсменов: ВДУ %s вместо %s", nutrient["upper_sport"], nutrient["upper"])
+            nutrient = {**nutrient, "upper": nutrient["upper_sport"], "upper_min": None, "upper_by_sex": None}
+        self._check_form(nutrient, ing, report, aud)
+        if aud["kind"] == "child":
+            self._check_child_allowed(nutrient, ing, report, aud)
         if ing.amount is None or ing.unit is None:
             if nutrient["id"] in getattr(self, "_with_amount", set()):
                 log.debug("  количество указано в другом месте состава — пропускаю")
@@ -345,7 +450,11 @@ class Analyzer:
                 f"({nutrient['name']}). Нормы установлены для элемента — уточните пересчёт",
                 ingredient=ing.name))
 
-        if nutrient.get("sport_only"):
+        if aud["kind"] == "child":
+            self._check_child_dose(nutrient, res, amount_str, ing, report, aud)
+        if nutrient.get("sport_only") and aud["kind"] == "sport":
+            log.debug("  только для СПП для спортсменов — продукт и есть СПП для спортсменов")
+        elif nutrient.get("sport_only"):
             report.findings.append(Finding(
                 Level.WARNING, f"sport_only:{nutrient['id']}",
                 f"{nutrient['name']}: по Приложению 5 допускается только в специализированной пищевой продукции "
@@ -374,6 +483,82 @@ class Analyzer:
                 ingredient=ing.name, basis=basis))
         else:
             self._check_dose_within(nutrient, res, amount_str, upper, ing, report, basis)
+
+    # --- формы веществ и детские БАД ------------------------------------------
+    def _check_form(self, nutrient, ing, report, aud) -> None:
+        """Прил. 7 (взрослые) / прил. 9 (дети до 3 лет): соль минерального вещества должна быть из перечня."""
+        if nutrient["id"] not in MINERALS_ALL or not re.search(r"[а-я]", normalize(ing.name)):
+            return
+        name_n = normalize(ing.name)
+        if not (any(m in name_n for m in COMPOUND_MARKERS + ("углекисл", "лимоннокисл", "сернокисл", "хлорист"))
+                or SALT_RE.search(name_n)):
+            return
+        under3 = aud["kind"] == "child" and aud["min_age"] < 3
+        table = _SPECIAL["forms_child_under3" if under3 else "forms_adult"]
+        entry = table.get(nutrient["id"])
+        annex = "прил. 9" if under3 else "прил. 7"
+        if not entry:
+            return
+        ok = form_allowed(ing.name, entry["forms"])
+        log.debug("  форма «%s» в %s: %s", ing.name, annex, "есть" if ok else "НЕТ")
+        if not ok:
+            report.findings.append(Finding(
+                Level.WARNING, f"form_not_allowed:{nutrient['id']}",
+                f"«{ing.name}»: эта форма вещества «{nutrient['name']}» не входит в перечень форм для БАД "
+                f"{'для детей от 1,5 до 3 лет' if under3 else 'для взрослых'}. Разрешены: {', '.join(entry['forms'][:6])}…",
+                ingredient=ing.name, basis=f"Единые сан.-эпид. требования, гл. II, разд. 1, {annex}"))
+
+    def _check_child_allowed(self, nutrient, ing, report, aud) -> None:
+        """П. 55: в БАД для детей — только витамины и минеральные вещества (прил. 7/9), пищевые волокна, пробиотики, пребиотики."""
+        table = _SPECIAL["forms_child_under3" if aud["min_age"] < 3 else "forms_adult"]
+        if (nutrient["id"] in table or nutrient.get("group") in _SPECIAL["child_allowed_groups"]
+                or nutrient["id"] in _SPECIAL["child_allowed_ids"]):
+            return
+        report.findings.append(Finding(
+            Level.CRITICAL, f"child_not_allowed:{nutrient['id']}",
+            f"«{ing.name}» ({nutrient['name']}): в БАД для детей допускаются только витамины и минеральные вещества "
+            f"из перечня, пищевые волокна, пробиотики и пребиотики", ingredient=ing.name, basis=CHILD_BASIS))
+
+    def _check_child_dose(self, nutrient, res, amount_str, ing, report, aud) -> None:
+        norms = _SPECIAL["child_norms"].get(nutrient["id"])
+        if not norms:
+            return
+        a, b = aud["min_age"], aud["max_age"]
+        groups = ["1-2"] if a < 3 else [g for g, (lo, hi) in CHILD_GROUPS.items() if lo < b and hi > a]
+        vals = [(norms[g], g) for g in groups if g in norms]
+        if not vals:
+            return
+        norm, group = min(vals)
+        lim = _SPECIAL["child_limits"]
+        pct_lim = lim["under3_pct"] if a < 3 else (100 if nutrient["id"] in lim["pct_100"] else lim["pct_other"])
+        limit = norm * pct_lim / 100
+        log.debug("  дети %s–%s лет: потребность %s %s (группа %s), предел %s%% = %s", _fmt(a), _fmt(b), norm,
+                  nutrient["unit"], group, pct_lim, limit)
+        if res.daily_amount > limit:
+            report.findings.append(Finding(
+                Level.CRITICAL, f"child_over:{nutrient['id']}",
+                f"{nutrient['name']}: {amount_str} — для детей {group.replace('m', '').replace('f', '')} лет допускается не более "
+                f"{pct_lim}% суточной потребности ({_fmt(limit)} {nutrient['unit']}); превышено {times(res.daily_amount / limit)}",
+                ingredient=ing.name, basis=CHILD_BASIS))
+
+    def _check_child_plant(self, ing, report) -> None:
+        """Растительное сырьё в детских БАД: до 3 лет — только укроп, фенхель, ромашка; 3–14 лет — только прил. 10."""
+        text = normalize(ing.raw or ing.name)
+        listed = [p for p in _SPECIAL["plants_children"] if _ru_pattern(p["ru"].split()[0]).search(text) or
+                  (p["latin"] and re.search(r"(?<![a-z])" + re.escape(normalize(p["latin"]).split()[0]), text))]
+        if not (_PLANT_WORDS.search(text) or listed) or find_nutrient(ing.name):
+            return
+        under3 = self._aud["min_age"] < 3
+        if under3:
+            ok = any(re.search(r"(?<![а-яa-z])" + re.escape(_stem(w)), text) for w in _SPECIAL["plants_under3"])
+        else:
+            ok = bool(listed)
+        log.debug("  растительное сырьё для детей: %s", "разрешено" if ok else "НЕТ в перечне")
+        if not ok:
+            report.findings.append(Finding(
+                Level.WARNING, "child_plant",
+                f"«{ing.name}»: в БАД для детей {'до 3 лет из растений допускаются только укроп, фенхель и ромашка' if under3 else 'от 3 до 14 лет допускается только растительное сырьё из прил. 10 (анис, алтей, ромашка, шиповник и др.)'}",
+                ingredient=ing.name, basis="Единые сан.-эпид. требования, гл. II, разд. 1, п. 55, прил. 10"))
 
     def _check_dose_within(self, nutrient, res, amount_str, upper, ing, report, basis) -> None:
         """Доза не выше ВДУ: проверить ВДУ для мужчин/женщин и требование «не менее 15% АУП»."""
@@ -446,7 +631,10 @@ class Analyzer:
                 "Маркировка не на русском языке. Для обращения в РФ информация на этикетке "
                 "должна быть на русском языке (допускается наклейка-перевод)",
                 basis=_RULES["label_not_russian_basis"]))
+        sport = getattr(self, "_aud", {}).get("kind") == "sport"
         for code, patterns, message, basis in LABEL_REQUIREMENTS:
+            if sport and code in SPORT_SKIP:
+                continue
             hit = next((m for p in patterns for m in [re.search(p, text)] if m), None)
             log.debug("Маркировка %s: %s", code, f"есть («{hit.group(0)}»)" if hit else "НЕ НАЙДЕНО")
             if not hit:
@@ -459,6 +647,9 @@ class Analyzer:
             log.debug("Маркировка label_pct: %s", f"есть («{hit.group(0)[:40]}»)" if hit else "НЕ НАЙДЕНО")
             if not hit:
                 report.findings.append(Finding(Level.WARNING, "label_pct", pct_rule["message"], basis=pct_rule["basis"]))
+        if sport and not re.search(r"длительн\w* (применения|приема|курса)|продолжительн\w* (применения|приема|курса)|курс", text):
+            report.findings.append(Finding(Level.WARNING, "label_sport_duration",
+                                           "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 8, п. 9"))
         self._check_sgr(label, report)
         for p in MEDICAL_CLAIMS:
             m = re.search(p, text)

@@ -94,13 +94,16 @@ def test_new_aliases():
     ("Краситель E123", {("critical", "additive:E123")}),          # амарант — нет в перечне
     ("Е 330 лимонная кислота", set()),
     ("E160a (бета-каротин)", set()),
-    ("E905c(i)", set()),
+    ("E905c(i)", {("warning", "additive_not_for_bad:E905c")}),   # глазирователь: в прил. 6 нет строки для БАД
+    ("E250 нитрит натрия", {("warning", "additive_not_for_bad:E250")}),
+    ("E129", {("info", "additive_level:E129")}),                   # краситель: максимальный уровень для БАД
     ("Витамин E 150 мг", set()),                                  # не добавка E150
     ("E171", {("info", "additive:E171")}),
     ("Пропилпарабен", {("critical", "additive:E216")}),
 ])
 def test_additives(text, expected):
     assert levels(run(text), "additive") == expected
+    assert {c for _, c in levels(run(text), "additive")} == {c for _, c in expected}
 
 
 def test_additives_count():
@@ -121,3 +124,57 @@ def test_label_pct_required():
     assert "label_pct" in {f.code for f in r.findings}
     r2 = analyze(product_from_text("Состав:\nВитамин C 90 мг", label_text="Витамин C 90 мг (100% от АУП)"))
     assert "label_pct" not in {f.code for f in r2.findings}
+
+
+# --- формы веществ (прил. 7 и 9 Единых требований) ------------------------------------------
+@pytest.mark.parametrize("text,bad", [
+    ("Магния оксид 100 мг", False), ("Магния пидолат 100 мг", False), ("Магния таурат 100 мг", False),
+    ("тримагния цитрат", False), ("Кальций углекислый 500 мг", False), ("Железа сахарат 14 мг", False),
+    ("Цинка пиколинат 10 мг", False), ("Хрома трикарбонат 50 мкг", True),
+])
+def test_forms(text, bad):
+    assert any(f.code.startswith("form_not_allowed") for f in run(text).findings) == bad
+
+
+def test_alias_boundaries():
+    assert find_nutrient("Медицинский уголь") is None
+    assert find_nutrient("Железа сахарат")["id"] == "iron"
+    assert (find_nutrient("Лютеина") or {}).get("id") == "lutein"
+
+
+# --- БАД для детей (п. 55, прил. 9, 10; МР 2.3.1.0253-21) ---------------------------------
+def child(text, label):
+    return analyze(product_from_text(text, label_text=label))
+
+
+def test_child_detection():
+    from bad_checker.analyzer import detect_audience
+    assert detect_audience("Рекомендации: детям от 3 до 7 лет по 1 таблетке")["kind"] == "child"
+    assert detect_audience("Противопоказания: детский возраст до 14 лет. Хранить в недоступном для детей месте")["kind"] == "adult"
+    assert detect_audience("Взрослым и детям старше 14 лет по 1 капсуле")["kind"] == "adult"
+    assert detect_audience("Специализированная пищевая продукция для питания спортсменов")["kind"] == "sport"
+
+
+def test_child_rules():
+    r = child("Витамин D3 10 мкг\nЖелезо 12 мг\nКофеин 20 мг\nЭкстракт эхинацеи 50 мг\nШиповник плоды 100 мг",
+              "Рекомендации по применению: детям от 3 до 7 лет по 1 таблетке в день.")
+    c = {f.code for f in r.findings}
+    assert {"audience_child", "child_over:iron", "child_not_allowed:caffeine", "child_plant"} <= c   # железо > 10 мг (100%)
+    assert "child_over:vit_d" not in c                                                               # 10 ≤ 15 мкг
+
+
+def test_child_under_3():
+    r = child("Витамин C 30 мг\nМята 5 мг\nРомашка 10 мг", "Детям с 1,5 лет по 1 саше в день.")
+    c = {f.code for f in r.findings}
+    assert "child_over:vit_c" in c                  # > 50% потребности 1–2 лет (45 мг → 22,5 мг)
+    assert sum(f.code == "child_plant" for f in r.findings) == 1   # мята — нельзя, ромашка — можно
+
+
+# --- СПП для спортсменов (ТР ТС 027/2012) ----------------------------------------------------
+def test_sport_product():
+    r = child("Кофеин 180 мг\nКреатин моногидрат 5 г", "Специализированная пищевая продукция для питания спортсменов. Курс 1 месяц.")
+    c = {f.code for f in r.findings}
+    assert "audience_sport" in c and "over_upper:caffeine" not in c and "sport_only:creatine" not in c   # ВДУ кофеина в СПП 200 мг
+    assert "label_not_drug" not in c and "label_sport_duration" not in c
+    plain = run("Кофеин 180 мг\nКреатин моногидрат 5 г")
+    assert {"over_upper:caffeine", "sport_only:creatine"} <= {f.code for f in plain.findings}

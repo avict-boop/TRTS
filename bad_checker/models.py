@@ -44,6 +44,8 @@ class Product:
     amounts_per_unit: bool = True
     unit_name: str = "порция"
     label_text: str = ""
+    # Для кого продукт: None — определить по тексту этикетки; иначе {"kind": "adult"|"child"|"sport", "min_age": …}
+    audience: Optional[dict] = None
 
 
 @dataclass

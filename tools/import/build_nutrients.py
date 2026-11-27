@@ -93,7 +93,7 @@ EXTRA = {
  "Натрий": ("sodium", ["натрий", "sodium"]),
  "Глюкоза": ("glucose", ["глюкоза", "декстроза", "glucose", "dextrose"]),
  "Фруктоза": ("fructose", ["фруктоза", "fructose"]),
- "Сахароза": ("sucrose", ["сахароза", "сахар", "sucrose", "sugar"]),
+ "Сахароза": ("sucrose", ["сахароза", "sucrose"]),
  "Лактоза": ("lactose", ["лактоза", "лактозы моногидрат", "lactose"]),
  "Мальтоза": ("maltose", ["мальтоза", "maltose"]),
  "Ксилит": ("xylitol", ["ксилит", "xylitol"]),
@@ -127,6 +127,9 @@ SHORT = {"bifidobacteria": "Бифидобактерии (Bifidobacterium)", "la
          "flavanones": "Флаваноны (гесперидин, нарингин и др.)", "catechins": "Катехины (ЭГКГ и др.)",
          "isoflavones": "Изофлавоны", "anthraquinones": "Антрахиноны (алоин, эмодин)", "phospholipids": "Фосфолипиды",
          "chlorogenic": "Хлорогеновая кислота и др."}
+# родительный падеж минералов: «железа сахарат», «кальция пируват» (формы солей из прил. 7)
+GENITIVE = {"iron": ["железа"], "calcium": ["кальция"], "magnesium": ["магния"], "zinc": ["цинка"], "copper": ["меди"],
+            "manganese": ["марганца"], "chromium": ["хрома"], "selenium": ["селена"], "molybdenum": ["молибдена"]}
 UNITS = {"г": "г", "мг": "мг", "мкг": "мкг", "мг рэ": "мг", "мг тэ": "мг", "мкг рэ": "мкг"}
 F = {"г": 1e6, "мг": 1e3, "мкг": 1.0}
 
@@ -201,11 +204,14 @@ for row in annex:
     if u_sex:
         vals = [conv(v, un) for v, un in u_sex.values()]
         item["upper"] = max(vals); item["upper_min"] = min(vals); item["upper_by_sex"] = {k: conv(*v) for k, v in u_sex.items()}
+    ms = re.search(r"спортсмен\w*\s*[-–]?\s*(\d+(?:[.,]\d+)?)\s*(г|мг|мкг)", u_raw)
+    if ms:   # «(в СПП для спортсменов - 5 г)» — ВДУ для специализированной продукции для спортсменов
+        item["upper_sport"] = conv(float(ms.group(1).replace(",", ".")), ms.group(2))
     if "спортсмен" in (name + a_raw + u_raw).lower() and "только" in (name + a_raw + u_raw).lower():
         item["sport_only"] = True
     if entry_id in old:
         o = old[entry_id]
-        item["aliases"] = o["aliases"]
+        item["aliases"] = o["aliases"] + [a for a in GENITIVE.get(entry_id, []) if a not in o["aliases"]]
         for k in ("iu_to_unit",):
             if k in o: item[k] = o[k]
         if unit != o["unit"]:   # витамин A: в документе мг РЭ, в справочнике мкг — оставим мкг
@@ -214,7 +220,7 @@ for row in annex:
             for f in ("adequate", "upper", "upper_min"):
                 if item.get(f) is not None: item[f] = item[f] * k
     else:
-        item["aliases"] = sorted(set(aliases + [item["name"].lower()]), key=len, reverse=True)
+        item["aliases"] = sorted(set(aliases + [item["name"].lower()]), key=lambda a: (-len(a), a))
     for f in ("adequate", "upper", "upper_min"):
         if isinstance(item.get(f), float) and item[f].is_integer(): item[f] = int(item[f])
     if len(item["name"]) > 45 or entry_id in SHORT:

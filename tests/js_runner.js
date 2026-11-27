@@ -5,7 +5,7 @@ const { createEngine } = require("../site/js/engine.js");
 const dataDir = path.join(__dirname, "..", "bad_checker", "data");
 const load = (n) => JSON.parse(fs.readFileSync(path.join(dataDir, n + ".json"), "utf8"));
 const engine = createEngine({ prohibited: load("prohibited"), nutrients: load("nutrients"),
-  additives: load("additives"), rules: load("rules") });
+  additives: load("additives"), rules: load("rules"), special: load("special") });
 const cases = JSON.parse(fs.readFileSync(0, "utf8"));
 const out = cases.map((c) => {
   const text = c.ocr ? engine.fixOcrText(c.text) : c.text;

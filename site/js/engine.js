@@ -271,6 +271,7 @@
   // ---------- движок ------------------------------------------------------------
   function createEngine(db, opts = {}) {
     const { prohibited, nutrients, additives, rules } = db;
+    const special = db.special;
     let L = typeof opts.log === "function" ? opts.log : () => {};
     const log = (msg) => L(msg);
     const text = makeTextTools(rules, log);
@@ -310,10 +311,117 @@
       return res;
     }
     const isException = (item, t) => (item.exceptions || []).some((e) => t.includes(normalize(e)));
+
+    // ---------- формы веществ, дети, спортсмены (как в analyzer.py) ----------
+    const FORM_STOP = new Set(special.form_stopwords);
+    const PLANT_WORDS = /(?<![а-яa-z])(экстракт|трав|корн|корен|лист|плод|цвет|семен|кора|коры|ягод|extract|herb|root|leaf|fruit|seed|flower|bark)/u;
+    const CHILD_WORD = /(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост)/u;
+    const CHILD_NEG = /противопоказ|не рекоменд|не предназначен|не применять|не давать|кроме|хран|недоступн|берег|от детей/u;
+    const AGE_FROM = /(?<![а-я])(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(?:до\s*\d+\s*)?(лет|года|год|мес)/u;
+    const AGE_TO = /до\s*(\d+)\s*(лет|года|год)/u;
+    const SALT_RE = /(?<![а-я])[а-я]{3,}(ат|ит|ид)(?![а-я])/u;
+    const sportRe = pyRe(special.sport_phrase);
+    const CHILD_GROUPS = { "1-2": [1, 3], "3-6": [3, 7], "7-10": [7, 11], "11-14m": [11, 15], "11-14f": [11, 15] };
+    const CHILD_BASIS = "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55; МР 2.3.1.0253-21, табл. 21";
+    const MINERALS_ALL = new Set([...rules.minerals, "potassium", "sodium", "silicon", "cobalt", "fluorine", "vanadium", "boron", "silver"]);
+    const SPORT_SKIP = new Set(["label_bad_status", "label_not_drug", "label_scope"]);
+
+    function formTokens(text) {
+      const out = new Set();
+      for (let w of normalize(text).match(/[а-яa-z0-9]+/gu) || []) {
+        if (FORM_STOP.has(w) || w.length < 3) continue;
+        w = w.replace(/^(три|ди|моно|тетра)(?=(магни|кальци|кали|натри|желез|цинк))/u, "");
+        const syn = Object.entries(special.form_synonyms).find(([k]) => w.startsWith(k));
+        if (syn) w = syn[1];
+        out.add(w.slice(0, 4));
+      }
+      return out;
+    }
+    const subset = (a, b) => [...a].every((x) => b.has(x));
+    function formAllowed(name, forms) {
+      const tokens = formTokens(name);
+      return forms.some((f) => {
+        const ft = formTokens(f.replace(/\(.*?\)/g, ""));
+        // название в скобках — синоним формы: «магния L-пироглутамат (пидолат)» → {магния, пидолат}
+        let alt = formTokens([...f.matchAll(/\((.*?)\)/g)].map((m) => m[1]).join(" "));
+        if (alt.size) alt = new Set([...alt, ...formTokens(f.split(" ")[0])]);
+        return (ft.size && subset(ft, tokens)) || (alt.size > 1 && subset(alt, tokens));
+      });
+    }
+    function detectAudience(label) {
+      const t = normalize(label || "");
+      const sm = t.match(sportRe);
+      if (sm && !/биологически активн[\p{L}]* добавк/u.test(t)) return { kind: "sport", evidence: sm[0] };
+      for (const sent of String(label || "").split(/[.;\n]/).map(normalize)) {   // делим до нормализации: она убирает переносы
+        if (CHILD_WORD.test(sent) && !CHILD_NEG.test(sent)) {
+          const a = sent.match(AGE_FROM), b = sent.match(AGE_TO);
+          const age = a ? parseFloat(a[1].replace(",", ".")) / (a[2].startsWith("мес") ? 12 : 1) : null;
+          if (age != null && age >= 14) break;
+          return { kind: "child", min_age: age ?? 3, age_assumed: age == null, max_age: b ? parseFloat(b[1]) : 14, evidence: sent.trim().slice(0, 120) };
+        }
+      }
+      return { kind: "adult" };
+    }
+    function checkForm(n, ing, add, aud) {
+      const nameN = normalize(ing.name);
+      if (!MINERALS_ALL.has(n.id) || !/[а-я]/u.test(nameN)) return;
+      if (![...rules.compound_markers, "углекисл", "лимоннокисл", "сернокисл", "хлорист"].some((m) => nameN.includes(m)) && !SALT_RE.test(nameN)) return;
+      const under3 = aud.kind === "child" && aud.min_age < 3;
+      const entry = special[under3 ? "forms_child_under3" : "forms_adult"][n.id];
+      const annex = under3 ? "прил. 9" : "прил. 7";
+      if (!entry) return;
+      const ok = formAllowed(ing.name, entry.forms);
+      log(`  форма «${ing.name}» в ${annex}: ${ok ? "есть" : "НЕТ"}`);
+      if (!ok) add("warning", `form_not_allowed:${n.id}`,
+        `«${ing.name}»: эта форма вещества «${n.name}» не входит в перечень форм для БАД ` +
+        `${under3 ? "для детей от 1,5 до 3 лет" : "для взрослых"}. Разрешены: ${entry.forms.slice(0, 6).join(", ")}…`,
+        { ingredient: ing.name, basis: `Единые сан.-эпид. требования, гл. II, разд. 1, ${annex}` });
+    }
+    function checkChildAllowed(n, ing, add, aud) {
+      const table = special[aud.min_age < 3 ? "forms_child_under3" : "forms_adult"];
+      if (n.id in table || special.child_allowed_groups.includes(n.group) || special.child_allowed_ids.includes(n.id)) return;
+      add("critical", `child_not_allowed:${n.id}`,
+        `«${ing.name}» (${n.name}): в БАД для детей допускаются только витамины и минеральные вещества ` +
+        "из перечня, пищевые волокна, пробиотики и пребиотики", { ingredient: ing.name, basis: CHILD_BASIS });
+    }
+    function checkChildDose(n, res, amountStr, ing, add, aud) {
+      const norms = special.child_norms[n.id];
+      if (!norms) return;
+      const a = aud.min_age, b = aud.max_age;
+      const groups = a < 3 ? ["1-2"] : Object.keys(CHILD_GROUPS).filter((g) => CHILD_GROUPS[g][0] < b && CHILD_GROUPS[g][1] > a);
+      const vals = groups.filter((g) => g in norms).map((g) => [norms[g], g]);
+      if (!vals.length) return;
+      const [norm, group] = vals.reduce((m, v) => (v[0] < m[0] || (v[0] === m[0] && v[1] < m[1]) ? v : m));
+      const lim = special.child_limits;
+      const pctLim = a < 3 ? lim.under3_pct : lim.pct_100.includes(n.id) ? 100 : lim.pct_other;
+      const limit = (norm * pctLim) / 100;
+      log(`  дети ${fmt(a)}–${fmt(b)} лет: потребность ${norm} ${n.unit} (группа ${group}), предел ${pctLim}% = ${limit}`);
+      if (res.daily_amount > limit)
+        add("critical", `child_over:${n.id}`,
+          `${n.name}: ${amountStr} — для детей ${group.replace("m", "").replace("f", "")} лет допускается не более ` +
+          `${pctLim}% суточной потребности (${fmt(limit)} ${n.unit}); превышено ${times(res.daily_amount / limit)}`,
+          { ingredient: ing.name, basis: CHILD_BASIS });
+    }
+    function checkChildPlant(ing, add, aud) {
+      const t = normalize(ing.raw || ing.name);
+      const listed = special.plants_children.some((p) => ruPattern(p.ru.split(" ")[0]).test(t) ||
+        (p.latin && new RegExp("(?<![a-z])" + esc(normalize(p.latin).split(" ")[0]), "u").test(t)));
+      if (!(PLANT_WORDS.test(t) || listed) || findNutrient(ing.name)) return;
+      const under3 = aud.min_age < 3;
+      const ok = under3
+        ? special.plants_under3.some((w) => new RegExp("(?<![а-яa-z])" + esc(stem(w)), "u").test(t))
+        : listed;
+      log(`  растительное сырьё для детей: ${ok ? "разрешено" : "НЕТ в перечне"}`);
+      if (!ok) add("warning", "child_plant",
+        `«${ing.name}»: в БАД для детей ${under3 ? "до 3 лет из растений допускаются только укроп, фенхель и ромашка"
+          : "от 3 до 14 лет допускается только растительное сырьё из прил. 10 (анис, алтей, ромашка, шиповник и др.)"}`,
+        { ingredient: ing.name, basis: "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55, прил. 10" });
+    }
     const nutrientAliases = nutrients.items
       .flatMap((n) => n.aliases.map((a) => [normalize(a), n]))
       .sort((a, b) => b[0].length - a[0].length)
-      .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])", "u"), n, a]);
+      // после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
+      .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])(?![а-я]{3})", "u"), n, a]);
     const labelReq = rules.label_requirements.map((r) => ({ ...r, res: r.patterns.map((p) => pyRe(p)) }));
     const claims = rules.medical_claims.map((p) => pyRe(p));
     const pctRule = pyRe(rules.label_pct.pattern);
@@ -345,20 +453,30 @@
       const actives = p.ingredients.filter((i) => i.amount != null || (findNutrient(i.name) || {}).min_15 ||
         prohibitedPats.some(([, pats]) => pats.some((re) => re.test(normalize(i.raw || i.name))))).length;
       if (p.ingredients.length) log(`Активных компонентов: ${actives}`);
+      const aud = p.audience || detectAudience(p.label_text);
+      if (p.ingredients.length) log(`Аудитория: ${JSON.stringify(aud)}`);
       const add = (level, code, message, extra = {}) =>
         findings.push({ level, code, message, ingredient: extra.ingredient ?? null, basis: extra.basis ?? null });
 
       if (!p.ingredients.length) add("critical", "no_ingredients", "Состав не распознан или пуст");
       else if (!(p.units_per_day > 0)) add("critical", "bad_dose", "Суточная доза должна быть больше нуля");
       else {
+        if (aud.kind === "child")
+          add("info", "audience_child",
+            `Продукт для детей (${!aud.age_assumed ? "с " + fmt(aud.min_age) + " лет" : "возраст не указан — проверка как для детей с 3 лет"}` +
+            `): применены требования к БАД для детей («${aud.evidence.slice(0, 60)}»)`, { basis: CHILD_BASIS });
+        else if (aud.kind === "sport")
+          add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
+            "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 8" });
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
           checkProhibited(ing, add, actives);
           checkAdditives(ing, add);
-          checkNutrient(ing, p, add, findings, nutrientsOut, withAmount);
+          if (aud.kind === "child") checkChildPlant(ing, add, aud);
+          checkNutrient(ing, p, add, findings, nutrientsOut, withAmount, aud);
         }
         checkFullText(p, add, findings);
-        if (p.label_text) checkLabel(p.label_text, add, nutrientsOut);
+        if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud);
         else add("info", "label_missing", "Текст этикетки не передан — проверка маркировки не выполнялась");
       }
       const rep = buildReport(p, findings, nutrientsOut);
@@ -424,6 +542,7 @@
         log(`  пищевая добавка ${code}: ${ok ? `разрешена (${(permitted[code] || permitted["E" + num] || "").slice(0, 50)})` : "НЕТ В ПЕРЕЧНЕ"}`);
         if (ok) {
           if (additives.notes[code]) add("info", `additive:${code}`, `Пищевая добавка ${code}: ${additives.notes[code]}`, { ingredient: ing.name, basis });
+          checkAdditiveUsage(code, num, ing, add);
           continue;
         }
         const known = additives.banned_names.find((b) => b.code === code);
@@ -438,8 +557,28 @@
         }
       }
     }
-    function checkNutrient(ing, p, add, findings, out, withAmount) {
-      const [n, alias] = matchNutrient(ing.name);
+    /** Приложения 3–17 ТР ТС 029/2012: допускается ли добавка в БАД и с каким максимальным уровнем. */
+    function checkAdditiveUsage(code, num, ing, add) {
+      const u = additives.usage[code] || additives.usage["E" + num];
+      if (!u) return;
+      const name = (additives.permitted[code] || additives.permitted["E" + num] || "").replace(/\s*\(.*$/s, "").slice(0, 60);
+      if (!u.bad.length && !u.general) {
+        log(`  ${code}: в приложениях 3–17 нет строки для БАД (${u.functions.join(", ")})`);
+        add("warning", `additive_not_for_bad:${code}`,
+          `Пищевая добавка ${code} (${name}) как ${u.functions.join(", ")} разрешена только в определённых видах ` +
+          "пищевой продукции; биологически активных добавок среди них нет", { ingredient: ing.name, basis: "ТР ТС 029/2012, прил. 3–17" });
+        return;
+      }
+      const levels = u.bad.filter((b) => b.level && b.level.toLowerCase() !== "согласно тд");
+      if (levels.length) {
+        const text = levels.slice(0, 3).map((b) => `${b.category.replace(/^Биологически активные добавки к пище:?\s*/i, "") || "БАД"} — ${b.level}`).join("; ");
+        add("info", `additive_level:${code}`, `Пищевая добавка ${code} (${name}) в БАД — не более: ${text} (сверьте с рецептурой)`,
+          { ingredient: ing.name, basis: `ТР ТС 029/2012, прил. ${levels[0].annex}` });
+      }
+    }
+
+    function checkNutrient(ing, p, add, findings, out, withAmount, aud = { kind: "adult" }) {
+      let [n, alias] = matchNutrient(ing.name);
       if (!n) {
         log("  нет в справочнике нормируемых веществ");
         if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
@@ -449,6 +588,12 @@
         return;
       }
       log(`  нормируемое вещество: ${n.id} (синоним «${alias}»)`);
+      if (aud.kind === "sport" && n.upper_sport) {
+        log(`  СПП для спортсменов: ВДУ ${n.upper_sport} вместо ${n.upper}`);
+        n = { ...n, upper: n.upper_sport, upper_min: null, upper_by_sex: null };
+      }
+      checkForm(n, ing, add, aud);
+      if (aud.kind === "child") checkChildAllowed(n, ing, add, aud);
       if (ing.amount == null || !ing.unit) {
         if (withAmount.has(n.id)) { log("  количество указано в другом месте состава — пропускаю"); return; }
         if (n.min_15 === false) { log("  вспомогательное/пищевое вещество без количества — замечаний нет"); return; }
@@ -492,7 +637,9 @@
           `«${ing.name}»: похоже, указана масса соединения, а не элементарного вещества (${n.name}). ` +
           "Нормы установлены для элемента — уточните пересчёт", { ingredient: ing.name });
 
-      if (n.sport_only)
+      if (aud.kind === "child") checkChildDose(n, res, amountStr, ing, add, aud);
+      if (n.sport_only && aud.kind === "sport") log("  только для СПП для спортсменов — продукт и есть СПП для спортсменов");
+      else if (n.sport_only)
         add("warning", `sport_only:${n.id}`, `${n.name}: по Приложению 5 допускается только в специализированной пищевой продукции ` +
           "для питания спортсменов, а не в БАД общего назначения", { ingredient: ing.name, basis });
       if (n.upper == null) {
@@ -557,7 +704,8 @@
           `В тексте этикетки упомянут «${hit[0]}» (${item.names.slice(0, 2).join("/")}) — ${item.note}`, { basis: item.basis });
       }
     }
-    function checkLabel(label, add, nutrientsOut = []) {
+    function checkLabel(label, add, nutrientsOut = [], aud = { kind: "adult" }) {
+      const sport = aud.kind === "sport";
       const t = normalize(label);
       const letters = t.match(/\p{L}/gu) || [];
       if (letters.length >= 40 && letters.filter((c) => c >= "а" && c <= "я").length / letters.length < 0.3)
@@ -565,6 +713,7 @@
           "Маркировка не на русском языке. Для обращения в РФ информация на этикетке " +
           "должна быть на русском языке (допускается наклейка-перевод)", { basis: rules.label_not_russian_basis });
       for (const r of labelReq) {
+        if (sport && SPORT_SKIP.has(r.code)) continue;
         const hit = r.res.map((re) => t.match(re)).find(Boolean);
         log(`Маркировка ${r.code}: ${hit ? `есть («${hit[0]}»)` : "НЕ НАЙДЕНО"}`);
         if (!hit) add("warning", r.code, r.message, { basis: r.basis });
@@ -575,6 +724,8 @@
         log(`Маркировка label_pct: ${m ? `есть («${m[0].slice(0, 40)}»)` : "НЕ НАЙДЕНО"}`);
         if (!m) add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis });
       }
+      if (sport && !/длительн[\p{L}]* (применения|приема|курса)|продолжительн[\p{L}]* (применения|приема|курса)|курс/u.test(t))
+        add("warning", "label_sport_duration", "Не указаны условия и длительность применения", { basis: "ТР ТС 027/2012, ст. 8, п. 9" });
       checkSgr(label, add);
       for (const re of claims) {
         const m = re.exec(t);

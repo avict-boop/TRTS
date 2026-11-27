@@ -294,8 +294,8 @@
     "upper": "800 мг"
    },
    "aliases": [
-    "ornithine",
     "l-орнитин",
+    "ornithine",
     "орнитин"
    ],
    "min_15": false
@@ -385,10 +385,10 @@
     "omega-3 fatty acids",
     "омега-3 пнжк",
     "семейства -3",
-    "омега 3",
     "omega 3",
-    "омега-3",
-    "omega-3"
+    "omega-3",
+    "омега 3",
+    "омега-3"
    ],
    "min_15": false
   },
@@ -407,8 +407,8 @@
     "эйкозапентаеновая кислота (эпк)",
     "эйкозапентаеновая кислота",
     "eicosapentaenoic acid",
-    "эпк",
-    "epa"
+    "epa",
+    "эпк"
    ],
    "min_15": false
   },
@@ -546,9 +546,9 @@
     "upper": "450 мг"
    },
    "aliases": [
-    "бета-ситостерол",
+    "beta-sitosterol",
     "бета-ситостерин",
-    "beta-sitosterol"
+    "бета-ситостерол"
    ],
    "min_15": false
   },
@@ -616,8 +616,8 @@
     "фосфолипиды (фосфатидилхолин, (лецитин), фосфатидилэтаноламин, фосфатидилсерин и др.)",
     "phosphatidylcholine",
     "phosphatidylserine",
-    "фосфатидилхолин",
     "фосфатидилсерин",
+    "фосфатидилхолин",
     "phospholipids",
     "фосфолипиды"
    ],
@@ -654,8 +654,8 @@
    "aliases": [
     "декстроза",
     "dextrose",
-    "глюкоза",
-    "glucose"
+    "glucose",
+    "глюкоза"
    ],
    "min_15": false
   },
@@ -703,9 +703,10 @@
     "adequate": "0,2",
     "upper": "1,0 (в СПП для спортсменов - 4 г)"
    },
+   "upper_sport": 4.0,
    "aliases": [
-    "d-рибоза",
     "d-ribose",
+    "d-рибоза",
     "ribose",
     "рибоза"
    ],
@@ -724,9 +725,7 @@
    },
    "aliases": [
     "сахароза",
-    "sucrose",
-    "сахар",
-    "sugar"
+    "sucrose"
    ],
    "min_15": false
   },
@@ -760,8 +759,8 @@
    },
    "aliases": [
     "лактозы моногидрат",
-    "лактоза",
-    "lactose"
+    "lactose",
+    "лактоза"
    ],
    "min_15": false
   },
@@ -794,8 +793,8 @@
     "upper": "40 г"
    },
    "aliases": [
-    "сорбитол",
     "sorbitol",
+    "сорбитол",
     "сорбит"
    ],
    "min_15": false
@@ -812,8 +811,8 @@
     "upper": "3,0 г"
    },
    "aliases": [
-    "маннитол",
     "mannitol",
+    "маннитол",
     "маннит"
    ],
    "min_15": false
@@ -988,8 +987,8 @@
    },
    "aliases": [
     "полифруктозаны (инулин и др.)",
-    "инулин",
-    "inulin"
+    "inulin",
+    "инулин"
    ],
    "min_15": false
   },
@@ -1580,8 +1579,8 @@
    },
    "aliases": [
     "каротиноиды, в том числе",
-    "каротиноиды",
-    "carotenoids"
+    "carotenoids",
+    "каротиноиды"
    ],
    "min_15": true
   },
@@ -1666,8 +1665,8 @@
    },
    "aliases": [
     "zeaksantin",
-    "зеаксантин",
-    "zeaxanthin"
+    "zeaxanthin",
+    "зеаксантин"
    ],
    "min_15": true
   },
@@ -1701,16 +1700,16 @@
     "upper": "1500 мг"
    },
    "aliases": [
-    "мио-инозитол",
     "myo-inositol",
+    "мио-инозитол",
+    "myoinositol",
     "инозит (b8)",
     "миоинозитол",
-    "myoinositol",
-    "мио-инозит",
     "витамин b8",
+    "мио-инозит",
+    "inositol",
     "inozitol",
     "инозитол",
-    "inositol",
     "inosit",
     "инозит"
    ],
@@ -1815,8 +1814,8 @@
    "aliases": [
     "альфа-липоевая кислота",
     "ala (alpha lipoic)",
-    "тиоктовая кислота",
     "alpha-lipoic acid",
+    "тиоктовая кислота",
     "alfa lipoik asit",
     "липоевая кислота",
     "lipoic acid"
@@ -1877,8 +1876,8 @@
     "холина битартрат",
     "холина хлорид",
     "choline",
-    "холин",
-    "kolin"
+    "kolin",
+    "холин"
    ],
    "min_15": true
   },
@@ -1897,8 +1896,8 @@
     "парааминобензойная кислота",
     "para-aminobenzoic acid",
     "витамин b10",
-    "пабк",
-    "paba"
+    "paba",
+    "пабк"
    ],
    "min_15": true
   },
@@ -1931,7 +1930,8 @@
     "碳酸钙",
     "kalsiyum",
     "kalsiyum karbonat",
-    "kalsiyum sitrat"
+    "kalsiyum sitrat",
+    "кальция"
    ],
    "min_15": true
   },
@@ -1994,7 +1994,8 @@
     "magnezyum glisinat",
     "тримагния цитрат",
     "тримагния дицитрат",
-    "магния цитрат безводный"
+    "магния цитрат безводный",
+    "магния"
    ],
    "min_15": true
   },
@@ -2034,8 +2035,8 @@
    "sport_only": true,
    "aliases": [
     "натрий (только в спп для питания спортсменов)",
-    "натрий",
-    "sodium"
+    "sodium",
+    "натрий"
    ],
    "min_15": true
   },
@@ -2082,7 +2083,8 @@
     "demir fumarat",
     "demir bisglisinat",
     "demir sulfat",
-    "demir glukonat"
+    "demir glukonat",
+    "железа"
    ],
    "min_15": true
   },
@@ -2122,7 +2124,8 @@
     "cinko oksit",
     "cinko glukonat",
     "cinko sulfat",
-    "цинка сульфат моногидрат"
+    "цинка сульфат моногидрат",
+    "цинка"
    ],
    "min_15": true
   },
@@ -2186,7 +2189,8 @@
     "硒",
     "selenyum",
     "selenometiyonin",
-    "sodyum selenit"
+    "sodyum selenit",
+    "селена"
    ],
    "min_15": true
   },
@@ -2218,7 +2222,8 @@
     "铜",
     "bakir",
     "bakir glukonat",
-    "bakir sulfat"
+    "bakir sulfat",
+    "меди"
    ],
    "min_15": true
   },
@@ -2243,7 +2248,8 @@
     "molibdeno",
     "钼",
     "molibden",
-    "sodyum molibdat"
+    "sodyum molibdat",
+    "молибдена"
    ],
    "min_15": true
   },
@@ -2272,7 +2278,8 @@
     "铬",
     "krom",
     "krom pikolinat",
-    "krom klorur"
+    "krom klorur",
+    "хрома"
    ],
    "min_15": true
   },
@@ -2298,7 +2305,8 @@
     "manganeso",
     "锰",
     "manganez",
-    "manganez sulfat"
+    "manganez sulfat",
+    "марганца"
    ],
    "min_15": true
   },
@@ -2422,8 +2430,8 @@
     "upper": "25 мг"
    },
    "aliases": [
-    "арбутин",
-    "arbutin"
+    "arbutin",
+    "арбутин"
    ],
    "min_15": true
   },
@@ -2476,8 +2484,8 @@
    },
    "aliases": [
     "p-synephrine",
-    "synephrine",
     "p-синефрин",
+    "synephrine",
     "sinefrin",
     "синефрин"
    ],
@@ -2575,8 +2583,8 @@
     "антрахиноны",
     "sennosides",
     "сеннозиды",
-    "эмодин",
     "emodin",
+    "эмодин",
     "aloin",
     "алоин"
    ],
@@ -2595,8 +2603,8 @@
     "upper": "1 мг"
    },
    "aliases": [
-    "гиперицин",
-    "hypericin"
+    "hypericin",
+    "гиперицин"
    ],
    "min_15": true
   },
@@ -2631,10 +2639,10 @@
    },
    "aliases": [
     "цитрусовые биофлавоноиды",
-    "биофлавоноиды",
     "bioflavonoids",
-    "флавоноиды",
-    "flavonoids"
+    "биофлавоноиды",
+    "flavonoids",
+    "флавоноиды"
    ],
    "min_15": true
   },
@@ -2675,15 +2683,15 @@
    },
    "aliases": [
     "флавоны (лютеолин, апигенин, акацетин, диосметин, байкалеин) или флавоногликозиды (витексин, изовитексин, ориентин, байкалин)",
-    "диосметин",
     "diosmetin",
     "байкалеин",
-    "baicalin",
-    "апигенин",
-    "лютеолин",
-    "luteolin",
-    "байкалин",
+    "диосметин",
     "apigenin",
+    "baicalin",
+    "luteolin",
+    "апигенин",
+    "байкалин",
+    "лютеолин",
     "diosmin"
    ],
    "official_name": "флавоны (лютеолин, апигенин, акацетин, диосметин, байкалеин) или флавоногликозиды (витексин, изовитексин, ориентин, байкалин)",
@@ -2702,13 +2710,13 @@
    },
    "aliases": [
     "флаваноны (нарингенин, гесперитин, эриодиктиол или флаванон-гликозиды (нарингин, геспередин)",
-    "гесперидин",
     "hesperidin",
-    "нарингенин",
     "naringenin",
     "геспередин",
-    "нарингин",
-    "naringin"
+    "гесперидин",
+    "нарингенин",
+    "naringin",
+    "нарингин"
    ],
    "official_name": "флаваноны (нарингенин, гесперитин, эриодиктиол или флаванон-гликозиды (нарингин, геспередин)",
    "min_15": true
@@ -2752,8 +2760,8 @@
     "эпигаллокатехин галат",
     "catechins",
     "катехины",
-    "эгкг",
-    "egcg"
+    "egcg",
+    "эгкг"
    ],
    "official_name": "флаван-3-олы (катехины) (эпигаллокатехин галат)катехин, эпикатехин, галлокатехин",
    "min_15": true
@@ -2771,9 +2779,9 @@
    },
    "aliases": [
     "флаволигнаны (силибин, силидианин, силихристин и др.)",
-    "силимарин",
-    "silymarin",
     "silibinin",
+    "silymarin",
+    "силимарин",
     "silybin",
     "силибин"
    ],
@@ -2795,10 +2803,10 @@
     "изофлавоны (генистеин, дайдзеин, глицитеин) или изофлавонгликозиды (генистин, дайдзин, глицитин)",
     "isoflavones",
     "изофлавоны",
-    "генистеин",
     "genistein",
-    "дайдзеин",
-    "daidzein"
+    "генистеин",
+    "daidzein",
+    "дайдзеин"
    ],
    "official_name": "Изофлавоны (генистеин, дайдзеин, глицитеин) или изофлавонгликозиды (генистин, дайдзин, глицитин)",
    "min_15": true
@@ -2888,6 +2896,7 @@
     "adequate": "50 мг",
     "upper": "150 мг (в СПП для питания спортсменов 200 мг)"
    },
+   "upper_sport": 200.0,
    "aliases": [
     "кофеин",
     "кофеин безводный",
@@ -3040,8 +3049,8 @@
    },
    "aliases": [
     "иридоиды олеуропеин",
-    "олеуропеин",
-    "oleuropein"
+    "oleuropein",
+    "олеуропеин"
    ],
    "min_15": true
   },
@@ -3091,8 +3100,8 @@
     "upper": "12 мг"
    },
    "aliases": [
-    "аллицин",
-    "allicin"
+    "allicin",
+    "аллицин"
    ],
    "min_15": true
   },
@@ -3144,8 +3153,8 @@
     "upper": "450 мг"
    },
    "aliases": [
-    "гамма-оризанол",
     "gamma-oryzanol",
+    "гамма-оризанол",
     "оризанол"
    ],
    "min_15": true
@@ -3237,8 +3246,8 @@
     "creatine monohydrate",
     "креатина моногидрат",
     "creatine",
-    "креатин",
-    "kreatin"
+    "kreatin",
+    "креатин"
    ],
    "min_15": true
   },
@@ -3254,11 +3263,11 @@
     "upper": "150 мг"
    },
    "aliases": [
-    "куркуминоиды",
     "curcuminoids",
+    "куркуминоиды",
     "curcumin",
-    "куркумин",
-    "kurkumin"
+    "kurkumin",
+    "куркумин"
    ],
    "min_15": true
   },
@@ -3391,8 +3400,8 @@
     "upper": "100 мг"
    },
    "aliases": [
-    "фукоидан",
-    "fucoidan"
+    "fucoidan",
+    "фукоидан"
    ],
    "min_15": true
   },
@@ -3409,8 +3418,8 @@
    },
    "aliases": [
     "chlorophyllin",
-    "хлорофиллин",
     "chlorophyll",
+    "хлорофиллин",
     "хлорофилл"
    ],
    "min_15": true
@@ -3499,13 +3508,13 @@
     "бактерии рода bifidobacterium, в т.ч. b. infantis, b. bifidum, b. longum, b. breve, b. adolescentis и др. с доказанными пробиотическими свойствами",
     "bifidobacterium lactis",
     "bifidobacterium",
-    "бифидобактерий",
     "bifidobacteria",
     "бифидобактерии",
+    "бифидобактерий",
     "b. infantis",
     "b. bifidum",
-    "b. longum",
     "b. lactis",
+    "b. longum",
     "b. breve"
    ],
    "official_name": "Бактерии рода Bifidobacterium, в т.ч. B. infantis, B. bifidum, B. longum, B. breve, B. adolescentis и др. с доказанными пробиотическими свойствами",
@@ -3527,12 +3536,12 @@
     "lactobacillus acidophilus",
     "lactobacillus rhamnosus",
     "l. acidophilus",
-    "лактобактерий",
     "lactobacillus",
     "лактобактерии",
-    "lactobacilli",
-    "l. rhamnosus",
+    "лактобактерий",
     "l. plantarum",
+    "l. rhamnosus",
+    "lactobacilli",
     "лактобациллы",
     "l. reuteri",
     "l. casei"
@@ -3609,8 +3618,8 @@
     "upper": "10 г"
    },
    "aliases": [
-    "лактулоза",
-    "lactulose"
+    "lactulose",
+    "лактулоза"
    ],
    "min_15": false
   }
