@@ -35,13 +35,17 @@ CASES = [
     {"text": "Магний 196 м! 25% *|| Витамин BE 5мг | 250% * **\nКоэнзим 010 100 Mr 333%\nВитамин 03 15 мкr (600 МЕ) 150%",
      "ocr": True},
     {"text": (ROOT / "tests" / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")},
+    {"text": "Экстракт женьшеня 200 мг\nБарбарис корень 100 мг\nБарбарис плоды 50 мг\nМак 1 г\nГуммиарабик\nTribulus terrestris 500 mg"},
+    {"text": "Экстракт женьшеня 200 мг"},
+    {"text": "Железо 30 мг; Витамин C 10 мг; Креатин 3 г; Сахароза 1 г; Bifidobacterium lactis 5×10⁹ КОЕ; Лактобактерии 2 млрд КОЕ; Селен 50 мкг 67% *"},
+    {"text": "Состав:\nВитамин C 90 мг", "label_text": "Настоящий борец с усталостью. Маковое поле. Содержит экстракт эфедры."},
     {"text": ""},
 ]
 
 
 def python_result(c):
     text = fix_ocr_text(c["text"]) if c.get("ocr") else c["text"]
-    p = product_from_text(text, units_per_day=c.get("units_per_day", 1))
+    p = product_from_text(text, units_per_day=c.get("units_per_day", 1), label_text=c.get("label_text"))
     r = analyze(p)
     return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],

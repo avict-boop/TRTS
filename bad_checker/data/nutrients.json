@@ -1,169 +1,1111 @@
 {
  "_meta": {
-  "source": "Единые санитарно-эпидемиологические и гигиенические требования к продукции (товарам), подлежащей санитарно-эпидемиологическому надзору (контролю) — Решение Комиссии Таможенного союза № 299 от 28.05.2010, глава II, раздел 1, Приложение 5 «Уровни суточного потребления пищевых и биологически активных веществ» (для взрослых); ТР ТС 022/2011, Приложение 2 — суточная потребность для маркировки",
+  "source": "Единые санитарно-эпидемиологические и гигиенические требования к продукции (товарам), подлежащей санитарно-эпидемиологическому надзору (контролю), утв. Решением Комиссии Таможенного союза от 28.05.2010 № 299 (ред. от 28.07.2026), глава II, раздел 1, Приложение 5 «Величины суточного потребления пищевых и биологически активных веществ для взрослых в составе СПП и БАД к пище»",
   "short_source": "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, прил. 5",
-  "status": "СТАРТОВЫЙ НАБОР. Значения должны быть сверены с актуальной редакцией документов перед практическим использованием.",
-  "fields": "adequate — адекватный уровень потребления в сутки; upper — верхний допустимый уровень (ВДУ) в сутки; unit — единица измерения уровней; aliases — названия и формы, по которым вещество ищется в составе; iu_to_unit — коэффициент перевода МЕ в unit (если применимо); form_factor — доля действующего вещества в форме-соединении (если указана масса соли); upper = null — верхний допустимый уровень не установлен/не подтверждён, превышение не оценивается"
+  "requirement": "Содержание биологически активных веществ в суточной дозе БАД, указанной в рекомендациях по применению, должно составлять не менее 15% адекватного уровня потребления и не превышать верхний допустимый уровень (там же, гл. II, разд. 1, п. 55)",
+  "status": "Значения перенесены из текста документа (КонсультантПлюс, ред. от 28.07.2026). Синонимы названий (в т.ч. иностранные) добавлены для поиска и не являются частью документа.",
+  "fields": "adequate — адекватный уровень потребления (АУП) в сутки; upper — верхний допустимый уровень (ВДУ), null — не установлен; upper_min — меньший из ВДУ для мужчин/женщин; source_text — значения как в документе; sport_only — допускается только в СПП для спортсменов; min_15 — применяется требование «не менее 15% АУП» (биологически активные вещества)"
  },
  "items": [
   {
-   "id": "vit_a",
-   "name": "Витамин A",
-   "unit": "мкг",
-   "adequate": 900,
-   "upper": 3000,
-   "iu_to_unit": 0.3,
+   "id": "x_валин",
+   "name": "Валин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 2.5,
+   "upper": 3.9,
+   "source_text": {
+    "adequate": "2,5 г",
+    "upper": "3,9 г"
+   },
    "aliases": [
-    "витамин a",
-    "витамин а",
-    "ретинол",
-    "ретинола ацетат",
-    "ретинола пальмитат",
-    "ретинил ацетат",
-    "ретинил пальмитат",
-    "vitamin a",
-    "retinol",
-    "retinyl acetate",
-    "retinyl palmitate",
-    "retinol acetate",
-    "retinylpalmitat",
-    "retinylacetat",
-    "维生素a",
-    "视黄醇",
-    "a vitamini",
-    "retinol asetat",
-    "retinil palmitat"
-   ]
+    "валин"
+   ],
+   "min_15": false
   },
   {
-   "id": "beta_carotene",
-   "name": "Бета-каротин",
+   "id": "x_изолейцин",
+   "name": "Изолейцин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 3.1,
+   "source_text": {
+    "adequate": "2,0 г",
+    "upper": "3,1 г"
+   },
+   "aliases": [
+    "изолейцин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_лейцин",
+   "name": "Лейцин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 4.6,
+   "upper": 7.3,
+   "source_text": {
+    "adequate": "4,6 г",
+    "upper": "7,3 г"
+   },
+   "aliases": [
+    "лейцин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "lysine",
+   "name": "Лизин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 4.1,
+   "upper": 6.4,
+   "source_text": {
+    "adequate": "4,1 г",
+    "upper": "6,4 г"
+   },
+   "aliases": [
+    "l-lysine",
+    "l-лизин",
+    "lysine",
+    "лизин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_метионин_цистин",
+   "name": "Метионин + цистин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 1.8,
+   "upper": 2.8,
+   "source_text": {
+    "adequate": "1,8 г",
+    "upper": "2,8 г"
+   },
+   "aliases": [
+    "метионин + цистин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_треонин",
+   "name": "Треонин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 2.4,
+   "upper": 3.7,
+   "source_text": {
+    "adequate": "2,4 г",
+    "upper": "3,7 г"
+   },
+   "aliases": [
+    "треонин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "tryptophan",
+   "name": "Триптофан",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 0.8,
+   "upper": 1.2,
+   "source_text": {
+    "adequate": "0,8 г",
+    "upper": "1,2 г"
+   },
+   "aliases": [
+    "l-tryptophan",
+    "l-триптофан",
+    "tryptophan",
+    "триптофан"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_фенилаланин_тирозин",
+   "name": "Фенилаланин + тирозин",
+   "group": "Аминокислоты",
+   "unit": "г",
+   "adequate": 4.4,
+   "upper": 6.9,
+   "source_text": {
+    "adequate": "4,4 г",
+    "upper": "6,9 г"
+   },
+   "aliases": [
+    "фенилаланин + тирозин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_аланин",
+   "name": "Аланин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 6.6,
+   "upper": 10.6,
+   "source_text": {
+    "adequate": "6,6 г",
+    "upper": "10,6 г"
+   },
+   "aliases": [
+    "аланин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "arginine",
+   "name": "Аргинин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 6.1,
+   "upper": 9.8,
+   "source_text": {
+    "adequate": "6,1 г",
+    "upper": "9,8 г"
+   },
+   "aliases": [
+    "l-arginine",
+    "l-аргинин",
+    "arginine",
+    "аргинин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_аспарагиновая_кислота",
+   "name": "Аспарагиновая кислота",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 12.2,
+   "upper": 19.5,
+   "source_text": {
+    "adequate": "12,2 г",
+    "upper": "19,5 г"
+   },
+   "aliases": [
+    "аспарагиновая кислота"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_гистидин",
+   "name": "Гистидин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 2.1,
+   "upper": 3.4,
+   "source_text": {
+    "adequate": "2,1 г",
+    "upper": "3,4 г"
+   },
+   "aliases": [
+    "гистидин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "glycine",
+   "name": "Глицин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 3.5,
+   "upper": 5.6,
+   "source_text": {
+    "adequate": "3,5 г",
+    "upper": "5,6 г"
+   },
+   "aliases": [
+    "glycine",
+    "glisin",
+    "глицин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "glutamine",
+   "name": "Глутаминовая кислота",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 13.6,
+   "upper": 21.8,
+   "source_text": {
+    "adequate": "13,6 г",
+    "upper": "21,8 г"
+   },
+   "aliases": [
+    "глутаминовая кислота",
+    "l-glutamine",
+    "l-глутамин",
+    "glutamine",
+    "глутамин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_серин",
+   "name": "Серин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 8.3,
+   "upper": 13.3,
+   "source_text": {
+    "adequate": "8,3 г",
+    "upper": "13,3 г"
+   },
+   "aliases": [
+    "серин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "taurine",
+   "name": "Таурин",
+   "group": "Заменимые",
    "unit": "мг",
+   "adequate": 400,
+   "upper": 1200,
+   "source_text": {
+    "adequate": "400 мг",
+    "upper": "1.2 г"
+   },
+   "aliases": [
+    "таурин",
+    "taurine",
+    "taurin",
+    "taurina",
+    "牛磺酸"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "ornithine",
+   "name": "Орнитин",
+   "group": "Заменимые",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 800,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "800 мг"
+   },
+   "aliases": [
+    "ornithine",
+    "l-орнитин",
+    "орнитин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_пролин",
+   "name": "Пролин",
+   "group": "Заменимые",
+   "unit": "г",
+   "adequate": 4.5,
+   "upper": 7.2,
+   "source_text": {
+    "adequate": "4,5 г",
+    "upper": "7,2 г"
+   },
+   "aliases": [
+    "пролин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_насыщенные_жирные_кислоты_со_средней_дли",
+   "name": "Насыщенные жирные кислоты со средней длиной ц",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 15,
+   "upper": 25,
+   "source_text": {
+    "adequate": "15 г (в СПП для спортсменов)",
+    "upper": "25 г"
+   },
+   "aliases": [
+    "насыщенные жирные кислоты со средней длиной цепи (c8-c14)",
+    "насыщенные жирные кислоты со средней длиной цепи"
+   ],
+   "official_name": "Насыщенные жирные кислоты со средней длиной цепи (C8-C14)",
+   "min_15": false
+  },
+  {
+   "id": "x_мононенасыщенные_жирные_кислоты",
+   "name": "Мононенасыщенные жирные кислоты",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 15,
+   "upper": null,
+   "source_text": {
+    "adequate": "15 г",
+    "upper": "-"
+   },
+   "aliases": [
+    "мононенасыщенные жирные кислоты (миристолеиновая, пальмитиновая, олеиновая, эруковая)",
+    "мононенасыщенные жирные кислоты"
+   ],
+   "official_name": "Мононенасыщенные жирные кислоты (миристолеиновая, пальмитиновая, олеиновая, эруковая)",
+   "min_15": false
+  },
+  {
+   "id": "x_полиненасыщенные_жирные_кислоты_в_том_чи",
+   "name": "Полиненасыщенные жирные кислоты",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 12,
+   "upper": 20,
+   "source_text": {
+    "adequate": "12 г",
+    "upper": "20 г"
+   },
+   "aliases": [
+    "полиненасыщенные жирные кислоты (пнжк), в том числе",
+    "полиненасыщенные жирные кислоты, в том числе"
+   ],
+   "official_name": "Полиненасыщенные жирные кислоты (ПНЖК), в том числе",
+   "min_15": false
+  },
+  {
+   "id": "omega3",
+   "name": "Семейства -3",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 5,
+   "source_text": {
+    "adequate": "2,0 г",
+    "upper": "5,0 г"
+   },
+   "aliases": [
+    "omega-3 fatty acids",
+    "омега-3 пнжк",
+    "семейства -3",
+    "омега 3",
+    "omega 3",
+    "омега-3",
+    "omega-3"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "epa",
+   "name": "Эйкозапентаеновая кислота (ЭПК)",
+   "group": "Жирные кислоты",
+   "unit": "мг",
+   "adequate": 600,
+   "upper": null,
+   "source_text": {
+    "adequate": "600 мг",
+    "upper": "-"
+   },
+   "aliases": [
+    "эйкозапентаеновая кислота (эпк)",
+    "эйкозапентаеновая кислота",
+    "eicosapentaenoic acid",
+    "эпк",
+    "epa"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "dha",
+   "name": "Докозагексаеновая (ДГК) кислота",
+   "group": "Жирные кислоты",
+   "unit": "мг",
+   "adequate": 700,
+   "upper": null,
+   "source_text": {
+    "adequate": "700 мг",
+    "upper": "-"
+   },
+   "aliases": [
+    "докозагексаеновая (дгк) кислота",
+    "докозагексаеновая кислота",
+    "docosahexaenoic acid",
+    "dha",
+    "дгк"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "ala_omega3",
+   "name": "Альфа-линоленовая кислота",
+   "group": "Жирные кислоты",
+   "unit": "мг",
+   "adequate": 700,
+   "upper": null,
+   "source_text": {
+    "adequate": "700 мг",
+    "upper": "-"
+   },
+   "aliases": [
+    "альфа-линоленовая кислота",
+    "alpha-linolenic acid"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_семейства_6",
+   "name": "Семейства -6",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 10,
+   "upper": null,
+   "source_text": {
+    "adequate": "10 г",
+    "upper": "-"
+   },
+   "aliases": [
+    "семейства -6"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_линолевая",
+   "name": "Линолевая",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 1,
+   "upper": null,
+   "source_text": {
+    "adequate": "1 г",
+    "upper": "-"
+   },
+   "aliases": [
+    "линолевая"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "gla",
+   "name": "Гамма-линоленовая кислота",
+   "group": "Жирные кислоты",
+   "unit": "мг",
+   "adequate": 600,
+   "upper": null,
+   "source_text": {
+    "adequate": "600 мг",
+    "upper": "-"
+   },
+   "aliases": [
+    "гамма-линоленовая кислота",
+    "gamma-linolenic acid",
+    "gla"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "cla",
+   "name": "Конъюгированная линолевая кислота",
+   "group": "Жирные кислоты",
+   "unit": "мг",
+   "adequate": 800,
+   "upper": 1200,
+   "source_text": {
+    "adequate": "800 мг",
+    "upper": "1200 мг"
+   },
+   "aliases": [
+    "конъюгированная линолевая кислота",
+    "conjugated linoleic acid",
+    "cla"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_алкоксиглицериды",
+   "name": "Алкоксиглицериды (алкилглицерины)",
+   "group": "Жирные кислоты",
+   "unit": "г",
+   "adequate": 1,
+   "upper": 2,
+   "source_text": {
+    "adequate": "1 г",
+    "upper": "2 г"
+   },
+   "aliases": [
+    "алкоксиглицериды (алкилглицерины)",
+    "алкоксиглицериды"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "beta_sitosterol",
+   "name": "Бета-ситостерин",
+   "group": "Фитостерины",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 450,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "450 мг"
+   },
+   "aliases": [
+    "бета-ситостерол",
+    "бета-ситостерин",
+    "beta-sitosterol"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_бета_ситостерол_d_гликозид",
+   "name": "Бета-ситостерол-D-гликозид",
+   "group": "Фитостерины",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 600,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "600 мг"
+   },
+   "aliases": [
+    "бета-ситостерол-d-гликозид"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_стигмастерин",
+   "name": "Стигмастерин",
+   "group": "Фитостерины",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 600,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "600 мг"
+   },
+   "aliases": [
+    "стигмастерин"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "squalene",
+   "name": "Сквален",
+   "group": "Фитостерины",
+   "unit": "г",
+   "adequate": 0.4,
+   "upper": 1.5,
+   "source_text": {
+    "adequate": "0,4 г",
+    "upper": "1,5 г"
+   },
+   "aliases": [
+    "squalene",
+    "сквален"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "phospholipids",
+   "name": "Фосфолипиды",
+   "group": "Фитостерины",
+   "unit": "г",
+   "adequate": 7,
+   "upper": 15,
+   "source_text": {
+    "adequate": "7 г",
+    "upper": "15 г"
+   },
+   "aliases": [
+    "фосфолипиды (фосфатидилхолин, (лецитин), фосфатидилэтаноламин, фосфатидилсерин и др.)",
+    "phosphatidylcholine",
+    "phosphatidylserine",
+    "фосфатидилхолин",
+    "фосфатидилсерин",
+    "phospholipids",
+    "фосфолипиды"
+   ],
+   "official_name": "Фосфолипиды (фосфатидилхолин, (лецитин), фосфатидилэтаноламин, фосфатидилсерин и др.)",
+   "min_15": false
+  },
+  {
+   "id": "x_моно_и_дисахариды",
+   "name": "Моно- и дисахариды",
+   "group": "Моно- и дисахариды",
+   "unit": "г",
+   "adequate": 21,
+   "upper": 65,
+   "source_text": {
+    "adequate": "21 г (добавленные моно- и дисахара - 10% от калорийности суточного рациона)",
+    "upper": "65 г"
+   },
+   "aliases": [
+    "моно- и дисахариды"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "glucose",
+   "name": "Глюкоза",
+   "group": "Моносахариды",
+   "unit": "г",
+   "adequate": null,
+   "upper": 25,
+   "source_text": {
+    "adequate": "-",
+    "upper": "25 г"
+   },
+   "aliases": [
+    "декстроза",
+    "dextrose",
+    "глюкоза",
+    "glucose"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "fructose",
+   "name": "Фруктоза",
+   "group": "Моносахариды",
+   "unit": "г",
+   "adequate": 35,
+   "upper": 45,
+   "source_text": {
+    "adequate": "35 г",
+    "upper": "45 г"
+   },
+   "aliases": [
+    "fructose",
+    "фруктоза"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_галактоза",
+   "name": "Галактоза",
+   "group": "Моносахариды",
+   "unit": "г",
+   "adequate": 0.7,
+   "upper": 2,
+   "source_text": {
+    "adequate": "0,7 г",
+    "upper": "2 г"
+   },
+   "aliases": [
+    "галактоза"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "ribose",
+   "name": "D-Рибоза",
+   "group": "Моносахариды",
+   "unit": "г",
+   "adequate": 0.2,
+   "upper": 1,
+   "source_text": {
+    "adequate": "0,2",
+    "upper": "1,0 (в СПП для спортсменов - 4 г)"
+   },
+   "aliases": [
+    "d-рибоза",
+    "d-ribose",
+    "ribose",
+    "рибоза"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "sucrose",
+   "name": "Сахароза",
+   "group": "Дисахариды <1>",
+   "unit": "г",
+   "adequate": 21,
+   "upper": 65,
+   "source_text": {
+    "adequate": "21 г (добавленный сахар 10% от суточной калорийности рациона)",
+    "upper": "65 г"
+   },
+   "aliases": [
+    "сахароза",
+    "sucrose",
+    "сахар",
+    "sugar"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "maltose",
+   "name": "Мальтоза",
+   "group": "Дисахариды <1>",
+   "unit": "г",
+   "adequate": null,
+   "upper": 65,
+   "source_text": {
+    "adequate": "-",
+    "upper": "65 г"
+   },
+   "aliases": [
+    "мальтоза",
+    "maltose"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "lactose",
+   "name": "Лактоза",
+   "group": "Дисахариды <1>",
+   "unit": "г",
+   "adequate": 15,
+   "upper": 30,
+   "source_text": {
+    "adequate": "15 г",
+    "upper": "30 г"
+   },
+   "aliases": [
+    "лактозы моногидрат",
+    "лактоза",
+    "lactose"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "xylitol",
+   "name": "Ксилит",
+   "group": "Многоатомные циклические спирты",
+   "unit": "г",
+   "adequate": 15,
+   "upper": 40,
+   "source_text": {
+    "adequate": "15 г",
+    "upper": "40 г"
+   },
+   "aliases": [
+    "xylitol",
+    "ксилит"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "sorbitol",
+   "name": "Сорбит",
+   "group": "Многоатомные циклические спирты",
+   "unit": "г",
+   "adequate": 15,
+   "upper": 40,
+   "source_text": {
+    "adequate": "15 г",
+    "upper": "40 г"
+   },
+   "aliases": [
+    "сорбитол",
+    "sorbitol",
+    "сорбит"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "mannitol",
+   "name": "Маннит",
+   "group": "Многоатомные циклические спирты",
+   "unit": "г",
+   "adequate": 1,
+   "upper": 3,
+   "source_text": {
+    "adequate": "1,0 г",
+    "upper": "3,0 г"
+   },
+   "aliases": [
+    "маннитол",
+    "mannitol",
+    "маннит"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "erythritol",
+   "name": "Эритрит",
+   "group": "Многоатомные циклические спирты",
+   "unit": "г",
+   "adequate": 15,
+   "upper": 45,
+   "source_text": {
+    "adequate": "15 г",
+    "upper": "45 г"
+   },
+   "aliases": [
+    "erythritol",
+    "эритритол",
+    "эритрит"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "glucosamine",
+   "name": "Глюкозамин",
+   "group": "Производные моносахаридов",
+   "unit": "мг",
+   "adequate": 700,
+   "upper": 1500,
+   "source_text": {
+    "adequate": "0,7 г",
+    "upper": "1,5 г"
+   },
+   "aliases": [
+    "глюкозамин",
+    "глюкозамина сульфат",
+    "глюкозамина гидрохлорид",
+    "glucosamine",
+    "glucosamine sulfate",
+    "glucosamine hcl",
+    "glucosamine hydrochloride",
+    "glucosamin",
+    "glucosamina",
+    "氨基葡萄糖",
+    "glukozamin",
+    "glukozamin sulfat"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_галактозамин",
+   "name": "Галактозамин",
+   "group": "Производные моносахаридов",
+   "unit": "г",
+   "adequate": 0.7,
+   "upper": 1.5,
+   "source_text": {
+    "adequate": "0,7 г",
+    "upper": "1,5 г"
+   },
+   "aliases": [
+    "галактозамин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "hyaluronic_acid",
+   "name": "Гиалуроновая кислота",
+   "group": "Производные моносахаридов",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "гиалуроновая кислота",
+    "sodium hyaluronate",
+    "гиалуронат натрия",
+    "hyaluronic acid",
+    "hyaluronan"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_глюкуроновая_кислота",
+   "name": "Глюкуроновая кислота",
+   "group": "Производные моносахаридов",
+   "unit": "г",
+   "adequate": 0.5,
+   "upper": 0.75,
+   "source_text": {
+    "adequate": "0,5 г",
+    "upper": "0,75 г"
+   },
+   "aliases": [
+    "глюкуроновая кислота"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "fos",
+   "name": "Фруктоолигосахара",
+   "group": "Производные моносахаридов",
+   "unit": "г",
    "adequate": 5,
    "upper": 10,
+   "source_text": {
+    "adequate": "5,0 г",
+    "upper": "10,0 г"
+   },
    "aliases": [
-    "бета-каротин",
-    "β-каротин",
-    "бета каротин",
-    "beta-carotene",
-    "beta carotene",
-    "betacarotene",
-    "beta-carotin",
-    "betacarotin",
-    "β-胡萝卜素",
-    "胡萝卜素",
-    "beta karoten",
-    "beta-karoten"
-   ]
+    "fructooligosaccharides",
+    "фруктоолигосахариды",
+    "фруктоолигосахара",
+    "fos"
+   ],
+   "min_15": true
   },
   {
-   "id": "vit_d",
-   "name": "Витамин D",
-   "unit": "мкг",
-   "adequate": 10,
-   "upper": 50,
-   "iu_to_unit": 0.025,
-   "aliases": [
-    "витамин d3",
-    "витамин d",
-    "витамин д3",
-    "витамин д",
-    "холекальциферол",
-    "эргокальциферол",
-    "vitamin d3",
-    "vitamin d",
-    "cholecalciferol",
-    "colecalciferol",
-    "cholecalciferolo",
-    "colecalciferolo",
-    "ergocalciferol",
-    "vitamine d3",
-    "vitamine d",
-    "vitamina d3",
-    "vitamina d",
-    "维生素d3",
-    "维生素d",
-    "d3 vitamini",
-    "d vitamini",
-    "kolekalsiferol",
-    "колекальциферол",
-    "колекальциферола"
-   ]
-  },
-  {
-   "id": "vit_e",
-   "name": "Витамин E",
+   "id": "chondroitin",
+   "name": "Хондроитинсульфат",
+   "group": "Производные моносахаридов",
    "unit": "мг",
-   "adequate": 15,
-   "upper": 300,
-   "iu_to_unit": 0.67,
+   "adequate": 600,
+   "upper": 1200,
+   "source_text": {
+    "adequate": "0,6 г",
+    "upper": "1,2 г"
+   },
    "aliases": [
-    "витамин e",
-    "витамин е",
-    "токоферол",
-    "токоферола ацетат",
-    "альфа-токоферол",
-    "токоферилацетат",
-    "vitamin e",
-    "d-alpha tocopherol",
-    "dl-alpha tocopherol",
-    "d-alpha-tocopherol",
-    "dl-alpha-tocopheryl acetate",
-    "tocopherol",
-    "tocopheryl acetate",
-    "tocopherylacetat",
-    "vitamine e",
-    "vitamina e",
-    "维生素e",
-    "e vitamini",
-    "tokoferol",
-    "tokoferil asetat",
-    "альфатокоферола ацетат",
-    "альфа-токоферола ацетат",
-    "dl-альфатокоферола ацетат",
-    "токоферолов",
-    "смесь токоферолов",
-    "d-альфа-токоферол"
-   ]
+    "хондроитин",
+    "хондроитина сульфат",
+    "хондроитин сульфат",
+    "chondroitin",
+    "chondroitin sulfate",
+    "chondroitine",
+    "condroitina",
+    "软骨素",
+    "kondroitin",
+    "kondroitin sulfat"
+   ],
+   "min_15": true
   },
   {
-   "id": "vit_k",
-   "name": "Витамин K",
-   "unit": "мкг",
-   "adequate": 120,
-   "upper": 360,
+   "id": "x_галакто_и_глюкоманнаны",
+   "name": "Галакто- и глюкоманнаны",
+   "group": "Полисахариды, в том числе",
+   "unit": "г",
+   "adequate": 2.5,
+   "upper": 8,
+   "source_text": {
+    "adequate": "2,5 г",
+    "upper": "8 г"
+   },
    "aliases": [
-    "витамин k2",
-    "витамин k1",
-    "витамин k",
-    "витамин к2",
-    "витамин к",
-    "менахинон",
-    "филлохинон",
-    "фитоменадион",
-    "vitamin k2",
-    "vitamin k1",
-    "vitamin k",
-    "menaquinone",
-    "menaquinone-7",
-    "mk-7",
-    "phylloquinone",
-    "phytonadione",
-    "vitamine k",
-    "vitamina k",
-    "维生素k2",
-    "维生素k",
-    "k2 vitamini",
-    "k vitamini",
-    "menakinon"
-   ]
+    "галакто- и глюкоманнаны"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "inulin",
+   "name": "Полифруктозаны (инулин и др.)",
+   "group": "Полисахариды, в том числе",
+   "unit": "г",
+   "adequate": 2.5,
+   "upper": 8,
+   "source_text": {
+    "adequate": "2,5 г",
+    "upper": "8 г"
+   },
+   "aliases": [
+    "полифруктозаны (инулин и др.)",
+    "инулин",
+    "inulin"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "arabinogalactan",
+   "name": "Арабиногалактан",
+   "group": "Полисахариды, в том числе",
+   "unit": "г",
+   "adequate": 10,
+   "upper": 20,
+   "source_text": {
+    "adequate": "10 г",
+    "upper": "20 г"
+   },
+   "aliases": [
+    "arabinogalactan",
+    "арабиногалактан"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "chitosan",
+   "name": "Хитозан",
+   "group": "Полисахариды, в том числе",
+   "unit": "г",
+   "adequate": 3,
+   "upper": 7,
+   "source_text": {
+    "adequate": "3 г",
+    "upper": "7 г"
+   },
+   "aliases": [
+    "chitosan",
+    "хитозан"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "beta_glucans",
+   "name": "Бета-глюканы",
+   "group": "Полисахариды, в том числе",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 1000,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "1000 мг"
+   },
+   "aliases": [
+    "бета-глюканы",
+    "beta glucan",
+    "beta-glucan",
+    "бета-глюкан"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_пищевые_волокна",
+   "name": "Пищевые волокна",
+   "group": "Пищевые волокна",
+   "unit": "г",
+   "adequate": 20,
+   "upper": 40,
+   "source_text": {
+    "adequate": "20 г",
+    "upper": "40 г"
+   },
+   "aliases": [
+    "пищевые волокна"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "x_пектин_камеди_каррагинаны_агар_агар_гумм",
+   "name": "Пектин, камеди, каррагинаны, агар-агар, гумми",
+   "group": "В т.ч. растворимые",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 6,
+   "source_text": {
+    "adequate": "2 г",
+    "upper": "6 г"
+   },
+   "aliases": [
+    "пектин, камеди, каррагинаны, агар-агар, гуммиарабик, альгинаты, арабиногалактан и др."
+   ],
+   "official_name": "Пектин, камеди, каррагинаны, агар-агар, гуммиарабик, альгинаты, арабиногалактан и др.",
+   "min_15": false
+  },
+  {
+   "id": "x_целлюлоза_гемицеллюлоза_лигнин_и_др",
+   "name": "Целлюлоза, гемицеллюлоза, лигнин и др.",
+   "group": "В т.ч. нерастворимые",
+   "unit": "г",
+   "adequate": 20,
+   "upper": 40,
+   "source_text": {
+    "adequate": "20 г",
+    "upper": "40 г"
+   },
+   "aliases": [
+    "целлюлоза, гемицеллюлоза, лигнин и др."
+   ],
+   "min_15": false
   },
   {
    "id": "vit_c",
    "name": "Витамин C",
+   "group": "Витамины",
    "unit": "мг",
-   "adequate": 100,
-   "upper": 700,
+   "adequate": 90,
+   "upper": 900,
+   "source_text": {
+    "adequate": "90 мг",
+    "upper": "900 мг"
+   },
    "aliases": [
     "витамин c",
     "витамин с",
@@ -189,14 +1131,20 @@
     "sodyum askorbat",
     "kalsiyum askorbat",
     "l-аскорбиновая кислота"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "vit_b1",
-   "name": "Витамин B1 (тиамин)",
+   "name": "Витамин B1",
+   "group": "Витамины",
    "unit": "мг",
    "adequate": 1.5,
    "upper": 5,
+   "source_text": {
+    "adequate": "1,5 мг",
+    "upper": "5,0 мг"
+   },
    "aliases": [
     "витамин b1",
     "витамин в1",
@@ -219,14 +1167,20 @@
     "tiamin",
     "tiamin mononitrat",
     "tiamin hidroklorur"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "vit_b2",
-   "name": "Витамин B2 (рибофлавин)",
+   "name": "Витамин B2",
+   "group": "Витамины",
    "unit": "мг",
    "adequate": 1.8,
    "upper": 6,
+   "source_text": {
+    "adequate": "1,8 мг",
+    "upper": "6,0 мг"
+   },
    "aliases": [
     "витамин b2",
     "витамин в2",
@@ -241,14 +1195,20 @@
     "维生素b2",
     "核黄素",
     "b2 vitamini"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "vit_b6",
    "name": "Витамин B6",
+   "group": "Витамины",
    "unit": "мг",
    "adequate": 2,
    "upper": 6,
+   "source_text": {
+    "adequate": "2,0 мг",
+    "upper": "6,0 мг"
+   },
    "aliases": [
     "витамин b6",
     "витамин в6",
@@ -271,14 +1231,20 @@
     "b6 vitamini",
     "piridoksin",
     "piridoksin hidroklorur"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "niacin",
-   "name": "Ниацин (витамин PP)",
+   "name": "Витамин PP",
+   "group": "Витамины",
    "unit": "мг",
    "adequate": 20,
    "upper": 60,
+   "source_text": {
+    "adequate": "20 мг",
+    "upper": "60 мг"
+   },
    "aliases": [
     "ниацин",
     "никотинамид",
@@ -302,45 +1268,20 @@
     "niasinamid",
     "nikotinamid",
     "b3 vitamini"
-   ]
-  },
-  {
-   "id": "vit_b12",
-   "name": "Витамин B12",
-   "unit": "мкг",
-   "adequate": 3,
-   "upper": null,
-   "aliases": [
-    "витамин b12",
-    "витамин в12",
-    "цианокобаламин",
-    "метилкобаламин",
-    "кобаламин",
-    "vitamin b12",
-    "cyanocobalamin",
-    "methylcobalamin",
-    "adenosylcobalamin",
-    "hydroxocobalamin",
-    "cobalamin",
-    "vitamine b12",
-    "vitamina b12",
-    "cianocobalamina",
-    "维生素b12",
-    "钴胺素",
-    "b12 vitamini",
-    "siyanokobalamin",
-    "metilkobalamin",
-    "kobalamin",
-    "метилкоболамин"
    ],
-   "note": "ВДУ не указан: на маркировке зарегистрированных БАД (СГР ЕАЭС) встречаются дозы 25 мкг и выше без отметки «не превышает ВДУ». Требует сверки с прил. 5"
+   "min_15": true
   },
   {
    "id": "folate",
    "name": "Фолиевая кислота",
+   "group": "Витамины",
    "unit": "мкг",
    "adequate": 400,
    "upper": 600,
+   "source_text": {
+    "adequate": "400 мкг",
+    "upper": "600 мкг"
+   },
    "aliases": [
     "фолиевая кислота",
     "фолат",
@@ -369,14 +1310,56 @@
     "5-метилтетрагидрофолат",
     "quatrefolic",
     "l-метилфолат кальция"
-   ]
+   ],
+   "min_15": true
+  },
+  {
+   "id": "vit_b12",
+   "name": "Витамин B12",
+   "group": "Витамины",
+   "unit": "мкг",
+   "adequate": 3,
+   "upper": 9,
+   "source_text": {
+    "adequate": "3 мкг",
+    "upper": "9 мкг"
+   },
+   "aliases": [
+    "витамин b12",
+    "витамин в12",
+    "цианокобаламин",
+    "метилкобаламин",
+    "кобаламин",
+    "vitamin b12",
+    "cyanocobalamin",
+    "methylcobalamin",
+    "adenosylcobalamin",
+    "hydroxocobalamin",
+    "cobalamin",
+    "vitamine b12",
+    "vitamina b12",
+    "cianocobalamina",
+    "维生素b12",
+    "钴胺素",
+    "b12 vitamini",
+    "siyanokobalamin",
+    "metilkobalamin",
+    "kobalamin",
+    "метилкоболамин"
+   ],
+   "min_15": true
   },
   {
    "id": "pantothenic",
    "name": "Пантотеновая кислота",
+   "group": "Витамины",
    "unit": "мг",
    "adequate": 5,
    "upper": 15,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "15 мг"
+   },
    "aliases": [
     "пантотеновая кислота",
     "пантотенат кальция",
@@ -398,14 +1381,20 @@
     "kalsiyum pantotenat",
     "kalsiyum d-pantotenat",
     "b5 vitamini"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "biotin",
    "name": "Биотин",
+   "group": "Витамины",
    "unit": "мкг",
    "adequate": 50,
    "upper": 150,
+   "source_text": {
+    "adequate": "50 мкг",
+    "upper": "150 мкг"
+   },
    "aliases": [
     "биотин",
     "витамин h",
@@ -420,14 +1409,510 @@
     "生物素",
     "biyotin",
     "b7 vitamini"
-   ]
+   ],
+   "min_15": true
+  },
+  {
+   "id": "vit_a",
+   "name": "Витамин A",
+   "group": "Витамины",
+   "unit": "мкг",
+   "adequate": 900,
+   "upper": 3000,
+   "source_text": {
+    "adequate": "0,9 мг РЭ",
+    "upper": "3 мг РЭ"
+   },
+   "aliases": [
+    "витамин a",
+    "витамин а",
+    "ретинол",
+    "ретинола ацетат",
+    "ретинола пальмитат",
+    "ретинил ацетат",
+    "ретинил пальмитат",
+    "vitamin a",
+    "retinol",
+    "retinyl acetate",
+    "retinyl palmitate",
+    "retinol acetate",
+    "retinylpalmitat",
+    "retinylacetat",
+    "维生素a",
+    "视黄醇",
+    "a vitamini",
+    "retinol asetat",
+    "retinil palmitat"
+   ],
+   "iu_to_unit": 0.3,
+   "min_15": true
+  },
+  {
+   "id": "vit_e",
+   "name": "Витамин E",
+   "group": "Витамины",
+   "unit": "мг",
+   "adequate": 15,
+   "upper": 150,
+   "source_text": {
+    "adequate": "15 мг ТЭ",
+    "upper": "150 мг ТЭ"
+   },
+   "aliases": [
+    "витамин e",
+    "витамин е",
+    "токоферол",
+    "токоферола ацетат",
+    "альфа-токоферол",
+    "токоферилацетат",
+    "vitamin e",
+    "d-alpha tocopherol",
+    "dl-alpha tocopherol",
+    "d-alpha-tocopherol",
+    "dl-alpha-tocopheryl acetate",
+    "tocopherol",
+    "tocopheryl acetate",
+    "tocopherylacetat",
+    "vitamine e",
+    "vitamina e",
+    "维生素e",
+    "e vitamini",
+    "tokoferol",
+    "tokoferil asetat",
+    "альфатокоферола ацетат",
+    "альфа-токоферола ацетат",
+    "dl-альфатокоферола ацетат",
+    "токоферолов",
+    "смесь токоферолов",
+    "d-альфа-токоферол"
+   ],
+   "iu_to_unit": 0.67,
+   "min_15": true
+  },
+  {
+   "id": "vit_d",
+   "name": "Витамин D",
+   "group": "Витамины",
+   "unit": "мкг",
+   "adequate": 10,
+   "upper": 15,
+   "source_text": {
+    "adequate": "10 мкг (400 МЕ)",
+    "upper": "15 мкг (600 МЕ)"
+   },
+   "aliases": [
+    "витамин d3",
+    "витамин d",
+    "витамин д3",
+    "витамин д",
+    "холекальциферол",
+    "эргокальциферол",
+    "vitamin d3",
+    "vitamin d",
+    "cholecalciferol",
+    "colecalciferol",
+    "cholecalciferolo",
+    "colecalciferolo",
+    "ergocalciferol",
+    "vitamine d3",
+    "vitamine d",
+    "vitamina d3",
+    "vitamina d",
+    "维生素d3",
+    "维生素d",
+    "d3 vitamini",
+    "d vitamini",
+    "kolekalsiferol",
+    "колекальциферол",
+    "колекальциферола"
+   ],
+   "iu_to_unit": 0.025,
+   "min_15": true
+  },
+  {
+   "id": "vit_k",
+   "name": "Витамин K",
+   "group": "Витамины",
+   "unit": "мкг",
+   "adequate": 120,
+   "upper": 360,
+   "source_text": {
+    "adequate": "120 мкг",
+    "upper": "360 мкг"
+   },
+   "aliases": [
+    "витамин k2",
+    "витамин k1",
+    "витамин k",
+    "витамин к2",
+    "витамин к",
+    "менахинон",
+    "филлохинон",
+    "фитоменадион",
+    "vitamin k2",
+    "vitamin k1",
+    "vitamin k",
+    "menaquinone",
+    "menaquinone-7",
+    "mk-7",
+    "phylloquinone",
+    "phytonadione",
+    "vitamine k",
+    "vitamina k",
+    "维生素k2",
+    "维生素k",
+    "k2 vitamini",
+    "k vitamini",
+    "menakinon"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "carotenoids",
+   "name": "Каротиноиды, в том числе",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 15,
+   "upper": 30,
+   "source_text": {
+    "adequate": "15 мг",
+    "upper": "30 мг"
+   },
+   "aliases": [
+    "каротиноиды, в том числе",
+    "каротиноиды",
+    "carotenoids"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "beta_carotene",
+   "name": "Бета-каротин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 10,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "10 мг"
+   },
+   "aliases": [
+    "бета-каротин",
+    "β-каротин",
+    "бета каротин",
+    "beta-carotene",
+    "beta carotene",
+    "betacarotene",
+    "beta-carotin",
+    "betacarotin",
+    "β-胡萝卜素",
+    "胡萝卜素",
+    "beta karoten",
+    "beta-karoten"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "lycopene",
+   "name": "Ликопин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 10,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "10 мг"
+   },
+   "aliases": [
+    "ликопин",
+    "lycopene",
+    "lycopin",
+    "licopeno",
+    "番茄红素",
+    "likopen"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "lutein",
+   "name": "Лютеин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 10,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "10 мг"
+   },
+   "aliases": [
+    "лютеин",
+    "lutein",
+    "luteine",
+    "luteina",
+    "叶黄素"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "zeaxanthin",
+   "name": "Зеаксантин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 1,
+   "upper": 3,
+   "source_text": {
+    "adequate": "1 мг",
+    "upper": "3 мг"
+   },
+   "aliases": [
+    "zeaksantin",
+    "зеаксантин",
+    "zeaxanthin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "astaxanthin",
+   "name": "Астаксантин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 2,
+   "upper": 6,
+   "source_text": {
+    "adequate": "2 мг",
+    "upper": "6 мг"
+   },
+   "aliases": [
+    "astaksantin",
+    "astaxanthin",
+    "астаксантин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "inositol",
+   "name": "Инозит (B8)",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 500,
+   "upper": 1500,
+   "source_text": {
+    "adequate": "500 мг",
+    "upper": "1500 мг"
+   },
+   "aliases": [
+    "мио-инозитол",
+    "myo-inositol",
+    "инозит (b8)",
+    "миоинозитол",
+    "myoinositol",
+    "мио-инозит",
+    "витамин b8",
+    "inozitol",
+    "инозитол",
+    "inositol",
+    "inosit",
+    "инозит"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "carnitine",
+   "name": "L-Карнитин",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 300,
+   "upper": 900,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "900 мг"
+   },
+   "aliases": [
+    "l-карнитин",
+    "л-карнитин",
+    "карнитин",
+    "ацетил-l-карнитин",
+    "карнитина тартрат",
+    "l-carnitine",
+    "carnitine",
+    "acetyl-l-carnitine",
+    "l-carnitine tartrate",
+    "l-carnitin",
+    "carnitina",
+    "左旋肉碱",
+    "肉碱",
+    "l-karnitin",
+    "karnitin",
+    "asetil l-karnitin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "acetyl_carnitine",
+   "name": "Ацетил-L-Карнитин (ALC)",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 300,
+   "upper": 900,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "900 мг"
+   },
+   "aliases": [
+    "ацетил-l-карнитин (alc)",
+    "acetyl-l-carnitine",
+    "ацетил-l-карнитин",
+    "ацетилкарнитин",
+    "alcar"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "coq10",
+   "name": "Коэнзим Q10 (убихинон)",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 30,
+   "upper": 100,
+   "source_text": {
+    "adequate": "30 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "коэнзим q10",
+    "коэнзим ку10",
+    "убихинон",
+    "убидекаренон",
+    "убихинол",
+    "coenzyme q10",
+    "coq10",
+    "co-q10",
+    "ubiquinone",
+    "ubiquinol",
+    "ubidecarenone",
+    "coenzym q10",
+    "coenzima q10",
+    "辅酶q10",
+    "koenzim q10",
+    "ubikinon",
+    "ubikinol",
+    "коэнзима q10",
+    "кофермент q10"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "lipoic_acid",
+   "name": "Липоевая кислота",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 30,
+   "upper": 100,
+   "source_text": {
+    "adequate": "30 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "альфа-липоевая кислота",
+    "ala (alpha lipoic)",
+    "тиоктовая кислота",
+    "alpha-lipoic acid",
+    "alfa lipoik asit",
+    "липоевая кислота",
+    "lipoic acid"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "vit_u",
+   "name": "Метилметионин-сульфоний (U)",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 500,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "метилметионин-сульфоний (u)",
+    "s-метилметионин",
+    "метилметионин",
+    "витамин u"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "orotic_acid",
+   "name": "Оротовая кислота (B13)",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 300,
+   "upper": 900,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "900 мг"
+   },
+   "aliases": [
+    "оротовая кислота (b13)",
+    "оротовая кислота",
+    "orotic acid",
+    "витамин b13"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "choline",
+   "name": "Холин",
+   "group": "Витаминоподобные вещества",
+   "unit": "г",
+   "adequate": 0.5,
+   "upper": 1,
+   "source_text": {
+    "adequate": "0,5 г",
+    "upper": "1,0 г"
+   },
+   "aliases": [
+    "choline bitartrate",
+    "холина битартрат",
+    "холина хлорид",
+    "choline",
+    "холин",
+    "kolin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "paba",
+   "name": "Парааминобензойная кислота",
+   "group": "Витаминоподобные вещества",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "парааминобензойная кислота",
+    "para-aminobenzoic acid",
+    "витамин b10",
+    "пабк",
+    "paba"
+   ],
+   "min_15": true
   },
   {
    "id": "calcium",
    "name": "Кальций",
+   "group": "Макроэлементы",
    "unit": "мг",
    "adequate": 1000,
    "upper": 2500,
+   "source_text": {
+    "adequate": "1000 мг",
+    "upper": "2500 мг"
+   },
    "aliases": [
     "кальций",
     "кальция карбонат",
@@ -447,14 +1932,20 @@
     "kalsiyum",
     "kalsiyum karbonat",
     "kalsiyum sitrat"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "phosphorus",
    "name": "Фосфор",
+   "group": "Макроэлементы",
    "unit": "мг",
    "adequate": 800,
    "upper": 1600,
+   "source_text": {
+    "adequate": "800 мг",
+    "upper": "1600 мг"
+   },
    "aliases": [
     "фосфор",
     "phosphorus",
@@ -462,14 +1953,20 @@
     "phosphore",
     "fosforo",
     "fosfor"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "magnesium",
    "name": "Магний",
+   "group": "Макроэлементы",
    "unit": "мг",
    "adequate": 400,
    "upper": 800,
+   "source_text": {
+    "adequate": "400 мг",
+    "upper": "800 мг"
+   },
    "aliases": [
     "магний",
     "магния цитрат",
@@ -498,14 +1995,70 @@
     "тримагния цитрат",
     "тримагния дицитрат",
     "магния цитрат безводный"
-   ]
+   ],
+   "min_15": true
+  },
+  {
+   "id": "potassium",
+   "name": "Калий",
+   "group": "Макроэлементы",
+   "unit": "мг",
+   "adequate": 2500,
+   "upper": 3500,
+   "source_text": {
+    "adequate": "2500 мг",
+    "upper": "3500 мг"
+   },
+   "aliases": [
+    "potassium citrate",
+    "калия хлорид",
+    "калия цитрат",
+    "potassium",
+    "potasyum",
+    "kalium",
+    "калий"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "sodium",
+   "name": "Натрий (только в СПП для питания спортсменов)",
+   "group": "Макроэлементы",
+   "unit": "мг",
+   "adequate": 1300,
+   "upper": null,
+   "source_text": {
+    "adequate": "1300 мг",
+    "upper": "-"
+   },
+   "sport_only": true,
+   "aliases": [
+    "натрий (только в спп для питания спортсменов)",
+    "натрий",
+    "sodium"
+   ],
+   "min_15": true
   },
   {
    "id": "iron",
    "name": "Железо",
+   "group": "Микроэлементы",
    "unit": "мг",
-   "adequate": 14,
-   "upper": 45,
+   "adequate": 10,
+   "upper": 40,
+   "source_text": {
+    "adequate": "18 мг для женщин 10 мг для мужчин",
+    "upper": "40 мг для женщин 20 мг для мужчин"
+   },
+   "adequate_by_sex": {
+    "женщин": 18.0,
+    "мужчин": 10.0
+   },
+   "upper_min": 20,
+   "upper_by_sex": {
+    "женщин": 40.0,
+    "мужчин": 20.0
+   },
    "aliases": [
     "железо",
     "железа фумарат",
@@ -530,14 +2083,20 @@
     "demir bisglisinat",
     "demir sulfat",
     "demir glukonat"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "zinc",
    "name": "Цинк",
+   "group": "Микроэлементы",
    "unit": "мг",
    "adequate": 12,
    "upper": 25,
+   "source_text": {
+    "adequate": "12 мг",
+    "upper": "25 мг"
+   },
    "aliases": [
     "цинк",
     "цинка цитрат",
@@ -564,14 +2123,20 @@
     "cinko glukonat",
     "cinko sulfat",
     "цинка сульфат моногидрат"
-   ]
+   ],
+   "min_15": true
   },
   {
    "id": "iodine",
    "name": "Йод",
+   "group": "Микроэлементы",
    "unit": "мкг",
    "adequate": 150,
    "upper": 300,
+   "source_text": {
+    "adequate": "150 мкг",
+    "upper": "300 <2> мкг"
+   },
    "aliases": [
     "йод",
     "калия йодид",
@@ -589,14 +2154,53 @@
     "iyot",
     "potasyum iyodur",
     "potasyum iyodat"
-   ]
+   ],
+   "min_15": true
+  },
+  {
+   "id": "selenium",
+   "name": "Селен",
+   "group": "Микроэлементы",
+   "unit": "мкг",
+   "adequate": 55,
+   "upper": 150,
+   "source_text": {
+    "adequate": "75 мкг - для мужчин 55 мкг - для женщин",
+    "upper": "150 мкг"
+   },
+   "adequate_by_sex": {
+    "мужчин": 75.0,
+    "женщин": 55.0
+   },
+   "aliases": [
+    "селен",
+    "селенометионин",
+    "селенит натрия",
+    "натрия селенит",
+    "selenium",
+    "selenomethionine",
+    "l-selenomethionine",
+    "sodium selenite",
+    "selen",
+    "selenio",
+    "硒",
+    "selenyum",
+    "selenometiyonin",
+    "sodyum selenit"
+   ],
+   "min_15": true
   },
   {
    "id": "copper",
    "name": "Медь",
+   "group": "Микроэлементы",
    "unit": "мг",
    "adequate": 1,
-   "upper": 5,
+   "upper": 3,
+   "source_text": {
+    "adequate": "1 мг",
+    "upper": "3 мг"
+   },
    "aliases": [
     "медь",
     "меди сульфат",
@@ -615,57 +2219,45 @@
     "bakir",
     "bakir glukonat",
     "bakir sulfat"
-   ]
+   ],
+   "min_15": true
   },
   {
-   "id": "manganese",
-   "name": "Марганец",
-   "unit": "мг",
-   "adequate": 2,
-   "upper": 5,
-   "aliases": [
-    "марганец",
-    "марганца сульфат",
-    "марганца глюконат",
-    "manganese",
-    "manganese sulfate",
-    "manganese gluconate",
-    "mangan",
-    "manganeso",
-    "锰",
-    "manganez",
-    "manganez sulfat"
-   ]
-  },
-  {
-   "id": "selenium",
-   "name": "Селен",
+   "id": "molybdenum",
+   "name": "Молибден (VI)",
+   "group": "Микроэлементы",
    "unit": "мкг",
    "adequate": 70,
-   "upper": 150,
+   "upper": 600,
+   "source_text": {
+    "adequate": "70 мкг",
+    "upper": "600 мкг"
+   },
    "aliases": [
-    "селен",
-    "селенометионин",
-    "селенит натрия",
-    "натрия селенит",
-    "selenium",
-    "selenomethionine",
-    "l-selenomethionine",
-    "sodium selenite",
-    "selen",
-    "selenio",
-    "硒",
-    "selenyum",
-    "selenometiyonin",
-    "sodyum selenit"
-   ]
+    "молибден",
+    "молибдат натрия",
+    "molybdenum",
+    "sodium molybdate",
+    "molybdan",
+    "molybdene",
+    "molibdeno",
+    "钼",
+    "molibden",
+    "sodyum molibdat"
+   ],
+   "min_15": true
   },
   {
    "id": "chromium",
-   "name": "Хром",
+   "name": "Хром (III)",
+   "group": "Микроэлементы",
    "unit": "мкг",
    "adequate": 50,
-   "upper": 150,
+   "upper": 250,
+   "source_text": {
+    "adequate": "50 мкг",
+    "upper": "250 мкг"
+   },
    "aliases": [
     "хром",
     "хрома пиколинат",
@@ -681,129 +2273,621 @@
     "krom",
     "krom pikolinat",
     "krom klorur"
-   ]
+   ],
+   "min_15": true
   },
   {
-   "id": "molybdenum",
-   "name": "Молибден",
-   "unit": "мкг",
-   "adequate": 70,
-   "upper": 600,
+   "id": "manganese",
+   "name": "Марганец",
+   "group": "Микроэлементы",
+   "unit": "мг",
+   "adequate": 2,
+   "upper": 5,
+   "source_text": {
+    "adequate": "2,0 мг",
+    "upper": "5,0 мг"
+   },
    "aliases": [
-    "молибден",
-    "молибдат натрия",
-    "molybdenum",
-    "sodium molybdate",
-    "molybdan",
-    "molybdene",
-    "molibdeno",
-    "钼",
-    "molibden",
-    "sodyum molibdat"
-   ]
+    "марганец",
+    "марганца сульфат",
+    "марганца глюконат",
+    "manganese",
+    "manganese sulfate",
+    "manganese gluconate",
+    "mangan",
+    "manganeso",
+    "锰",
+    "manganez",
+    "manganez sulfat"
+   ],
+   "min_15": true
   },
   {
-   "id": "coq10",
-   "name": "Коэнзим Q10",
+   "id": "silicon",
+   "name": "Кремний",
+   "group": "Микроэлементы",
+   "unit": "мг",
+   "adequate": 30,
+   "upper": 50,
+   "source_text": {
+    "adequate": "30,0 мг",
+    "upper": "50,0 мг"
+   },
+   "aliases": [
+    "кремния диоксид",
+    "silicon",
+    "кремний",
+    "silica"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "cobalt",
+   "name": "Кобальт",
+   "group": "Микроэлементы",
+   "unit": "мкг",
+   "adequate": 10,
+   "upper": 30,
+   "source_text": {
+    "adequate": "10 мкг",
+    "upper": "30 мкг"
+   },
+   "aliases": [
+    "кобальт",
+    "cobalt"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "fluorine",
+   "name": "Фтор",
+   "group": "Микроэлементы",
+   "unit": "мг",
+   "adequate": 4,
+   "upper": 6,
+   "source_text": {
+    "adequate": "4,0 мг",
+    "upper": "6,0 мг"
+   },
+   "aliases": [
+    "sodium fluoride",
+    "фторид натрия",
+    "fluoride",
+    "фтор"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "vanadium",
+   "name": "Ванадий",
+   "group": "Микроэлементы",
+   "unit": "мкг",
+   "adequate": 15,
+   "upper": 60,
+   "source_text": {
+    "adequate": "15,0 мкг",
+    "upper": "60,0 мкг"
+   },
+   "aliases": [
+    "vanadium",
+    "ванадий"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "boron",
+   "name": "Бор",
+   "group": "Микроэлементы",
+   "unit": "мг",
+   "adequate": 2,
+   "upper": 6,
+   "source_text": {
+    "adequate": "2,0 мг",
+    "upper": "6,0 мг"
+   },
+   "aliases": [
+    "бора цитрат",
+    "boron",
+    "бор"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "silver",
+   "name": "Серебро",
+   "group": "Микроэлементы",
+   "unit": "мкг",
+   "adequate": 30,
+   "upper": 70,
+   "source_text": {
+    "adequate": "30 мкг",
+    "upper": "70 мкг"
+   },
+   "aliases": [
+    "коллоидное серебро",
+    "серебро",
+    "silver"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "arbutin",
+   "name": "Арбутин",
+   "group": "Простые фенолы",
+   "unit": "мг",
+   "adequate": 8,
+   "upper": 25,
+   "source_text": {
+    "adequate": "8 мг",
+    "upper": "25 мг"
+   },
+   "aliases": [
+    "арбутин",
+    "arbutin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "hydroquinone",
+   "name": "Гидрохинон",
+   "group": "Простые фенолы",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 15,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "15 мг"
+   },
+   "aliases": [
+    "hydroquinone",
+    "гидрохинон"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "resveratrol",
+   "name": "Ресвератрол",
+   "group": "Простые фенолы",
+   "unit": "мг",
+   "adequate": 30,
+   "upper": 150,
+   "source_text": {
+    "adequate": "30 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "trans-resveratrol",
+    "trans-ресвератрол",
+    "resveratrol",
+    "ресвератрол"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "synephrine",
+   "name": "Синефрин",
+   "group": "Простые фенолы",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 30,
+   "source_text": {
+    "adequate": "5",
+    "upper": "30"
+   },
+   "aliases": [
+    "p-synephrine",
+    "synephrine",
+    "p-синефрин",
+    "sinefrin",
+    "синефрин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "tyrosol",
+   "name": "Тирозол, гидрокситирозол",
+   "group": "Простые фенолы",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 30,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "30 мг"
+   },
+   "aliases": [
+    "тирозол, гидрокситирозол",
+    "гидрокситирозол",
+    "hydroxytyrosol",
+    "tyrosol",
+    "тирозол"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_гидроксикоричные_кислоты",
+   "name": "Гидроксикоричные кислоты",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 20,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "20 мг"
+   },
+   "aliases": [
+    "гидроксикоричные кислоты (цикориевая, кафтаровая)",
+    "гидроксикоричные кислоты"
+   ],
+   "official_name": "Гидроксикоричные кислоты (цикориевая, кафтаровая)",
+   "min_15": true
+  },
+  {
+   "id": "chlorogenic",
+   "name": "Хлорогеновая кислота и др.",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 500,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "гидроксикоричные кислоты (хлорогеновая, неохлорогеновая, криптохлорогеновая, дикофеоилхинные, феруловая, кофейная, кофеоиляблочная)",
+    "хлорогеновая кислота",
+    "chlorogenic acid"
+   ],
+   "official_name": "Гидроксикоричные кислоты (хлорогеновая, неохлорогеновая, криптохлорогеновая, дикофеоилхинные, феруловая, кофейная, кофеоиляблочная)",
+   "min_15": true
+  },
+  {
+   "id": "x_галловая_п_оксибензойная_протокатехинова",
+   "name": "Галловая, п-оксибензойная, протокатехиновая",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "галловая, п-оксибензойная, протокатехиновая"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "anthraquinones",
+   "name": "Антрахиноны (алоин, эмодин)",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 30,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "30 мг"
+   },
+   "aliases": [
+    "антраценпроизводные (антрахиноны) алое-эмодин, алоин, эмодин рапонтин, реин, фисцион, хризофаковая кислота, сеннозиды a и b",
+    "антраценпроизводные",
+    "anthraquinones",
+    "антрагликозиды",
+    "антрахиноны",
+    "sennosides",
+    "сеннозиды",
+    "эмодин",
+    "emodin",
+    "aloin",
+    "алоин"
+   ],
+   "official_name": "Антраценпроизводные (антрахиноны) Алое-эмодин, алоин, эмодин рапонтин, реин, фисцион, хризофаковая кислота, сеннозиды A и B",
+   "min_15": true
+  },
+  {
+   "id": "hypericin",
+   "name": "Гиперицин",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 0.3,
+   "upper": 1,
+   "source_text": {
+    "adequate": "0,3 мг",
+    "upper": "1 мг"
+   },
+   "aliases": [
+    "гиперицин",
+    "hypericin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "mangiferin",
+   "name": "Ксантоны (Мангиферин)",
+   "group": "Фенольные кислоты в том числе",
+   "unit": "мг",
+   "adequate": 20,
+   "upper": 50,
+   "source_text": {
+    "adequate": "20 мг",
+    "upper": "50 мг"
+   },
+   "aliases": [
+    "ксантоны (мангиферин)",
+    "mangiferin",
+    "мангиферин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "flavonoids",
+   "name": "Флавоноиды",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 250,
+   "upper": 500,
+   "source_text": {
+    "adequate": "250 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "цитрусовые биофлавоноиды",
+    "биофлавоноиды",
+    "bioflavonoids",
+    "флавоноиды",
+    "flavonoids"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "flavonols",
+   "name": "Флавонолы (кверцетин, рутин и др.)",
+   "group": "Флавононы и флавонолы",
    "unit": "мг",
    "adequate": 30,
    "upper": 100,
+   "source_text": {
+    "adequate": "30 мг (в пересчете на рутин)",
+    "upper": "100 мг (в пересчете на рутин)"
+   },
    "aliases": [
-    "коэнзим q10",
-    "коэнзим ку10",
-    "убихинон",
-    "убидекаренон",
-    "убихинол",
-    "coenzyme q10",
-    "coq10",
-    "co-q10",
-    "ubiquinone",
-    "ubiquinol",
-    "ubidecarenone",
-    "coenzym q10",
-    "coenzima q10",
-    "辅酶q10",
-    "koenzim q10",
-    "ubikinon",
-    "ubikinol",
-    "коэнзима q10",
-    "кофермент q10"
-   ]
+    "флавонолы и их гликозиды (кверцетин, кемферол, мирицетин, изорамнетин, рутин)",
+    "kaempferol",
+    "quercetin",
+    "кверцетин",
+    "кемпферол",
+    "мирицетин",
+    "rutin",
+    "рутин"
+   ],
+   "official_name": "флавонолы и их гликозиды (кверцетин, кемферол, мирицетин, изорамнетин, рутин)",
+   "min_15": true
   },
   {
-   "id": "carnitine",
-   "name": "L-карнитин",
+   "id": "flavones",
+   "name": "Флавоны (лютеолин, апигенин и др.)",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 25,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "25 мг"
+   },
+   "aliases": [
+    "флавоны (лютеолин, апигенин, акацетин, диосметин, байкалеин) или флавоногликозиды (витексин, изовитексин, ориентин, байкалин)",
+    "диосметин",
+    "diosmetin",
+    "байкалеин",
+    "baicalin",
+    "апигенин",
+    "лютеолин",
+    "luteolin",
+    "байкалин",
+    "apigenin",
+    "diosmin"
+   ],
+   "official_name": "флавоны (лютеолин, апигенин, акацетин, диосметин, байкалеин) или флавоногликозиды (витексин, изовитексин, ориентин, байкалин)",
+   "min_15": true
+  },
+  {
+   "id": "flavanones",
+   "name": "Флаваноны (гесперидин, нарингин и др.)",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 400,
+   "source_text": {
+    "adequate": "200 мг (в пересчете на геспередин или нарингин)",
+    "upper": "400 мг (в пересчете на геспередин или нарингин)"
+   },
+   "aliases": [
+    "флаваноны (нарингенин, гесперитин, эриодиктиол или флаванон-гликозиды (нарингин, геспередин)",
+    "гесперидин",
+    "hesperidin",
+    "нарингенин",
+    "naringenin",
+    "геспередин",
+    "нарингин",
+    "naringin"
+   ],
+   "official_name": "флаваноны (нарингенин, гесперитин, эриодиктиол или флаванон-гликозиды (нарингин, геспередин)",
+   "min_15": true
+  },
+  {
+   "id": "dihydroquercetin",
+   "name": "дигидрофлавонолы",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 25,
+   "upper": 100,
+   "source_text": {
+    "adequate": "25 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "дигидрофлавонолы (дигидрокверцетин, дигидрокемпферол)",
+    "dihydroquercetin",
+    "дигидрокверцетин",
+    "таксифолин",
+    "taxifolin"
+   ],
+   "official_name": "дигидрофлавонолы (дигидрокверцетин, дигидрокемпферол)",
+   "min_15": true
+  },
+  {
+   "id": "catechins",
+   "name": "Катехины (ЭГКГ и др.)",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "флаван-3-олы (катехины) (эпигаллокатехин галат)катехин, эпикатехин, галлокатехин",
+    "epigallocatechin gallate",
+    "эпигаллокатехин галлат",
+    "эпигаллокатехин галат",
+    "catechins",
+    "катехины",
+    "эгкг",
+    "egcg"
+   ],
+   "official_name": "флаван-3-олы (катехины) (эпигаллокатехин галат)катехин, эпикатехин, галлокатехин",
+   "min_15": true
+  },
+  {
+   "id": "flavolignans",
+   "name": "Флаволигнаны",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 30,
+   "upper": 80,
+   "source_text": {
+    "adequate": "30 мг",
+    "upper": "80 мг"
+   },
+   "aliases": [
+    "флаволигнаны (силибин, силидианин, силихристин и др.)",
+    "силимарин",
+    "silymarin",
+    "silibinin",
+    "silybin",
+    "силибин"
+   ],
+   "official_name": "Флаволигнаны (силибин, силидианин, силихристин и др.)",
+   "min_15": true
+  },
+  {
+   "id": "isoflavones",
+   "name": "Изофлавоны",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "изофлавоны (генистеин, дайдзеин, глицитеин) или изофлавонгликозиды (генистин, дайдзин, глицитин)",
+    "isoflavones",
+    "изофлавоны",
+    "генистеин",
+    "genistein",
+    "дайдзеин",
+    "daidzein"
+   ],
+   "official_name": "Изофлавоны (генистеин, дайдзеин, глицитеин) или изофлавонгликозиды (генистин, дайдзин, глицитин)",
+   "min_15": true
+  },
+  {
+   "id": "anthocyanins",
+   "name": "Антоцианы",
+   "group": "Флавононы и флавонолы",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "anthocyanosides",
+    "антоцианозиды",
+    "anthocyanins",
+    "антоцианы"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "proanthocyanidins",
+   "name": "Проантоцианидины",
+   "group": "Полимерные фенольные соединения",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 200,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "200 мг"
+   },
+   "aliases": [
+    "олигомерные проантоцианидины",
+    "proanthocyanidins",
+    "проантоцианидины",
+    "opc"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "tannins",
+   "name": "Танины",
+   "group": "Полимерные фенольные соединения",
    "unit": "мг",
    "adequate": 300,
    "upper": 900,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "900 мг"
+   },
    "aliases": [
-    "l-карнитин",
-    "л-карнитин",
-    "карнитин",
-    "ацетил-l-карнитин",
-    "карнитина тартрат",
-    "l-carnitine",
-    "carnitine",
-    "acetyl-l-carnitine",
-    "l-carnitine tartrate",
-    "l-carnitin",
-    "carnitina",
-    "左旋肉碱",
-    "肉碱",
-    "l-karnitin",
-    "karnitin",
-    "asetil l-karnitin"
-   ]
+    "дубильные вещества",
+    "tannins",
+    "танины"
+   ],
+   "min_15": true
   },
   {
-   "id": "taurine",
-   "name": "Таурин",
+   "id": "i3c",
+   "name": "Индол-3-карбинол",
+   "group": "Алкалоиды",
    "unit": "мг",
-   "adequate": 400,
-   "upper": 1200,
+   "adequate": 50,
+   "upper": 300,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "300 мг"
+   },
    "aliases": [
-    "таурин",
-    "taurine",
-    "taurin",
-    "taurina",
-    "牛磺酸"
-   ]
-  },
-  {
-   "id": "lutein",
-   "name": "Лютеин",
-   "unit": "мг",
-   "adequate": 5,
-   "upper": 10,
-   "aliases": [
-    "лютеин",
-    "lutein",
-    "luteine",
-    "luteina",
-    "叶黄素"
-   ]
-  },
-  {
-   "id": "lycopene",
-   "name": "Ликопин",
-   "unit": "мг",
-   "adequate": 5,
-   "upper": 10,
-   "aliases": [
-    "ликопин",
-    "lycopene",
-    "lycopin",
-    "licopeno",
-    "番茄红素",
-    "likopen"
-   ]
+    "indole-3-carbinol",
+    "индол-3-карбинол",
+    "i3c"
+   ],
+   "min_15": true
   },
   {
    "id": "caffeine",
    "name": "Кофеин",
+   "group": "Алкалоиды",
    "unit": "мг",
    "adequate": 50,
    "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг (в СПП для питания спортсменов 200 мг)"
+   },
    "aliases": [
     "кофеин",
     "кофеин безводный",
@@ -817,47 +2901,718 @@
     "咖啡因",
     "kafein",
     "susuz kafein"
-   ]
+   ],
+   "min_15": true
   },
   {
-   "id": "glucosamine",
-   "name": "Глюкозамин",
+   "id": "theobromine",
+   "name": "Теобромин",
+   "group": "Алкалоиды",
    "unit": "мг",
-   "adequate": 700,
-   "upper": 1400,
+   "adequate": 35,
+   "upper": 80,
+   "source_text": {
+    "adequate": "35 мг",
+    "upper": "80 мг"
+   },
    "aliases": [
-    "глюкозамин",
-    "глюкозамина сульфат",
-    "глюкозамина гидрохлорид",
-    "glucosamine",
-    "glucosamine sulfate",
-    "glucosamine hcl",
-    "glucosamine hydrochloride",
-    "glucosamin",
-    "glucosamina",
-    "氨基葡萄糖",
-    "glukozamin",
-    "glukozamin sulfat"
-   ]
+    "theobromine",
+    "теобромин"
+   ],
+   "min_15": true
   },
   {
-   "id": "chondroitin",
-   "name": "Хондроитин сульфат",
+   "id": "theophylline",
+   "name": "Теофиллин",
+   "group": "Алкалоиды",
    "unit": "мг",
-   "adequate": 600,
-   "upper": 1200,
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
    "aliases": [
-    "хондроитин",
-    "хондроитина сульфат",
-    "хондроитин сульфат",
-    "chondroitin",
-    "chondroitin sulfate",
-    "chondroitine",
-    "condroitina",
-    "软骨素",
-    "kondroitin",
-    "kondroitin sulfat"
-   ]
+    "theophylline",
+    "теофиллин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "trigonelline",
+   "name": "Тригонеллин (N-метилникотиновая кислота)",
+   "group": "Алкалоиды",
+   "unit": "мг",
+   "adequate": 40,
+   "upper": 100,
+   "source_text": {
+    "adequate": "40 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "тригонеллин (n-метилникотиновая кислота)",
+    "trigonelline",
+    "тригонеллин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "betulin",
+   "name": "Бетулин",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 40,
+   "upper": 80,
+   "source_text": {
+    "adequate": "40 мг",
+    "upper": "80 мг"
+   },
+   "aliases": [
+    "betulin",
+    "бетулин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "valerenic",
+   "name": "Валереновая кислота",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 2,
+   "upper": 5,
+   "source_text": {
+    "adequate": "2 мг",
+    "upper": "5 мг"
+   },
+   "aliases": [
+    "валереновая кислота",
+    "valerenic acid"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "ginsenosides",
+   "name": "Гинсенозиды (пана сазиды)",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 30,
+   "source_text": {
+    "adequate": "5мг",
+    "upper": "30 мг"
+   },
+   "aliases": [
+    "гинсенозиды (пана сазиды)",
+    "ginsenosides",
+    "гинсенозиды"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "glycyrrhizin",
+   "name": "Глицирризиновая кислота",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 30,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "30 мг"
+   },
+   "aliases": [
+    "глицирризиновая кислота",
+    "glycyrrhizic acid",
+    "glycyrrhizin",
+    "глицирризин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "oleuropein",
+   "name": "иридоиды Олеуропеин",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 20,
+   "upper": 100,
+   "source_text": {
+    "adequate": "20 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "иридоиды олеуропеин",
+    "олеуропеин",
+    "oleuropein"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "harpagoside",
+   "name": "Гарпагозид",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 20,
+   "upper": 50,
+   "source_text": {
+    "adequate": "20 мг",
+    "upper": "50 мг"
+   },
+   "aliases": [
+    "harpagoside",
+    "гарпагозид"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_асперулозидовая_и_деацетил_асперулозидов",
+   "name": "Асперулозидовая и деацетил асперулозидовая ки",
+   "group": "Терпеноиды",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 20,
+   "source_text": {
+    "adequate": "5",
+    "upper": "20"
+   },
+   "aliases": [
+    "асперулозидовая и деацетил асперулозидовая кислота"
+   ],
+   "official_name": "Асперулозидовая и деацетил асперулозидовая кислота",
+   "min_15": true
+  },
+  {
+   "id": "allicin",
+   "name": "Аллицин",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 4,
+   "upper": 12,
+   "source_text": {
+    "adequate": "4 мг",
+    "upper": "12 мг"
+   },
+   "aliases": [
+    "аллицин",
+    "allicin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "betaine",
+   "name": "Бетаин",
+   "group": "Другие соединения",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 4,
+   "source_text": {
+    "adequate": "2 г",
+    "upper": "4 г"
+   },
+   "aliases": [
+    "бетаина гидрохлорид",
+    "trimethylglycine",
+    "betaine",
+    "бетаин",
+    "tmg"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_ванилиновая_кислота",
+   "name": "Ванилиновая кислота",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "ванилиновая кислота"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "oryzanol",
+   "name": "Гамма-оризанол",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 150,
+   "upper": 450,
+   "source_text": {
+    "adequate": "150 мг",
+    "upper": "450 мг"
+   },
+   "aliases": [
+    "гамма-оризанол",
+    "gamma-oryzanol",
+    "оризанол"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "hca",
+   "name": "Гидроксилимонная кислота",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "гидроксилимонная кислота",
+    "hydroxycitric acid",
+    "hca"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "hmb",
+   "name": "Гидроксиметилбутират",
+   "group": "Другие соединения",
+   "unit": "г",
+   "adequate": 1.5,
+   "upper": 3,
+   "source_text": {
+    "adequate": "1,5 г",
+    "upper": "3,0 г"
+   },
+   "aliases": [
+    "beta-hydroxy beta-methylbutyrate",
+    "гидроксиметилбутират",
+    "hmb"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_гумминовые_кислоты",
+   "name": "Гумминовые кислоты",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "гумминовые кислоты"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "carnosine",
+   "name": "Карнозин",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 2000,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "2000 мг"
+   },
+   "aliases": [
+    "l-carnosine",
+    "l-карнозин",
+    "carnosine",
+    "карнозин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "creatine",
+   "name": "Креатин",
+   "group": "Другие соединения",
+   "unit": "г",
+   "adequate": 3,
+   "upper": 20,
+   "source_text": {
+    "adequate": "3 г Только в СПП для питания спортсменов",
+    "upper": "20 г Только в СПП для питания спортсменов"
+   },
+   "sport_only": true,
+   "aliases": [
+    "creatine monohydrate",
+    "креатина моногидрат",
+    "creatine",
+    "креатин",
+    "kreatin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "curcumin",
+   "name": "Куркумин",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "куркуминоиды",
+    "curcuminoids",
+    "curcumin",
+    "куркумин",
+    "kurkumin"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_лимонен",
+   "name": "Лимонен",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 5,
+   "upper": 50,
+   "source_text": {
+    "adequate": "5 мг",
+    "upper": "50 мг"
+   },
+   "aliases": [
+    "лимонен"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "menthol",
+   "name": "Ментол",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 20,
+   "upper": 80,
+   "source_text": {
+    "adequate": "20 мг",
+    "upper": "80 мг"
+   },
+   "aliases": [
+    "menthol",
+    "ментол"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_полипренолы",
+   "name": "Полипренолы",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 10,
+   "upper": 20,
+   "source_text": {
+    "adequate": "10 мг",
+    "upper": "20 мг"
+   },
+   "aliases": [
+    "полипренолы"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_сумма_рнк_и_днк",
+   "name": "Сумма РНК и ДНК",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 150,
+   "upper": 500,
+   "source_text": {
+    "adequate": "150 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "сумма рнк и днк"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "serotonin",
+   "name": "Серотонин",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 3,
+   "upper": 15,
+   "source_text": {
+    "adequate": "3 мг",
+    "upper": "15 мг"
+   },
+   "aliases": [
+    "serotonin",
+    "серотонин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "schisandrin",
+   "name": "Схизандрин",
+   "group": "Другие соединения",
+   "unit": "мкг",
+   "adequate": 500,
+   "upper": 1000,
+   "source_text": {
+    "adequate": "500 мкг",
+    "upper": "1 мг"
+   },
+   "aliases": [
+    "schisandrin",
+    "схизандрин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "phycocyanin",
+   "name": "Фикоцианины",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 150,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "150 мг"
+   },
+   "aliases": [
+    "phycocyanin",
+    "фикоцианины",
+    "фикоцианин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "fucoidan",
+   "name": "Фукоидан",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 50,
+   "upper": 100,
+   "source_text": {
+    "adequate": "50 мг",
+    "upper": "100 мг"
+   },
+   "aliases": [
+    "фукоидан",
+    "fucoidan"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "chlorophyll",
+   "name": "Хлорофилл",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 300,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "300 мг"
+   },
+   "aliases": [
+    "chlorophyllin",
+    "хлорофиллин",
+    "chlorophyll",
+    "хлорофилл"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "x_цетилмиристолеат",
+   "name": "Цетилмиристолеат",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 300,
+   "upper": 600,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "600 мг"
+   },
+   "aliases": [
+    "цетилмиристолеат"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "citrulline",
+   "name": "Цитруллин",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 100,
+   "upper": 500,
+   "source_text": {
+    "adequate": "100 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "l-citrulline",
+    "l-цитруллин",
+    "citrulline",
+    "цитруллин"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "eleutherosides",
+   "name": "Элеутерозиды",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 1,
+   "upper": 2,
+   "source_text": {
+    "adequate": "1 мг",
+    "upper": "2 мг"
+   },
+   "aliases": [
+    "eleutherosides",
+    "элеутерозиды"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "succinic_acid",
+   "name": "Янтарная кислота",
+   "group": "Другие соединения",
+   "unit": "мг",
+   "adequate": 200,
+   "upper": 500,
+   "source_text": {
+    "adequate": "200 мг",
+    "upper": "500 мг"
+   },
+   "aliases": [
+    "янтарная кислота",
+    "succinic acid"
+   ],
+   "min_15": true
+  },
+  {
+   "id": "bifidobacteria",
+   "name": "Бифидобактерии (Bifidobacterium)",
+   "group": "Микроорганизмы",
+   "unit": "КОЕ",
+   "adequate": 500000000,
+   "upper": 50000000000,
+   "source_text": {
+    "adequate": "5 х 108 КОЕ/сут.",
+    "upper": "5 х 1010 КОЕ/сут."
+   },
+   "aliases": [
+    "бактерии рода bifidobacterium, в т.ч. b. infantis, b. bifidum, b. longum, b. breve, b. adolescentis и др. с доказанными пробиотическими свойствами",
+    "bifidobacterium lactis",
+    "bifidobacterium",
+    "бифидобактерий",
+    "bifidobacteria",
+    "бифидобактерии",
+    "b. infantis",
+    "b. bifidum",
+    "b. longum",
+    "b. lactis",
+    "b. breve"
+   ],
+   "official_name": "Бактерии рода Bifidobacterium, в т.ч. B. infantis, B. bifidum, B. longum, B. breve, B. adolescentis и др. с доказанными пробиотическими свойствами",
+   "min_15": true
+  },
+  {
+   "id": "lactobacilli",
+   "name": "Лактобактерии (Lactobacillus)",
+   "group": "Микроорганизмы",
+   "unit": "КОЕ",
+   "adequate": 50000000,
+   "upper": 5000000000,
+   "source_text": {
+    "adequate": "5 х 107 КОЕ/сут.",
+    "upper": "5 х 109 КОЕ/сут."
+   },
+   "aliases": [
+    "бактерии рода lactobacillus, в т.ч. l. acidophilus, l. fermentii, l. casei, l. plantarum, l. bulgaricus и др. с доказанными пробиотическими свойствами",
+    "lactobacillus acidophilus",
+    "lactobacillus rhamnosus",
+    "l. acidophilus",
+    "лактобактерий",
+    "lactobacillus",
+    "лактобактерии",
+    "lactobacilli",
+    "l. rhamnosus",
+    "l. plantarum",
+    "лактобациллы",
+    "l. reuteri",
+    "l. casei"
+   ],
+   "official_name": "Бактерии рода Lactobacillus, в т.ч. L. acidophilus, L. fermentii, L. casei, L. plantarum, L. bulgaricus и др. с доказанными пробиотическими свойствами",
+   "min_15": true
+  },
+  {
+   "id": "lactococci",
+   "name": "Лактококки, Streptococcus thermophilus",
+   "group": "Микроорганизмы",
+   "unit": "КОЕ",
+   "adequate": 10000000,
+   "upper": 1000000000,
+   "source_text": {
+    "adequate": "107 КОЕ/сут.",
+    "upper": "109 КОЕ/сут."
+   },
+   "aliases": [
+    "бактерии рода lactococcus spp., streptococcus thermophilus в монокультурах и в ассоциациях с пробиотическими микроорганизмами",
+    "streptococcus thermophilus",
+    "стрептококк термофильный",
+    "lactococcus",
+    "лактококки"
+   ],
+   "official_name": "Бактерии рода Lactococcus spp., Streptococcus thermophilus в монокультурах и в ассоциациях с пробиотическими микроорганизмами",
+   "min_15": true
+  },
+  {
+   "id": "propionibacteria",
+   "name": "Пропионовокислые бактерии",
+   "group": "Микроорганизмы",
+   "unit": "КОЕ",
+   "adequate": 10000000,
+   "upper": 100000000,
+   "source_text": {
+    "adequate": "107 КОЕ/сут.",
+    "upper": "108 КОЕ/сут."
+   },
+   "aliases": [
+    "propionibacterium shermanii в комплексе с пробиотическими и молочнокислыми микроорганизмами",
+    "propionibacterium shermanii",
+    "пропионовокислые бактерии",
+    "propionibacterium"
+   ],
+   "official_name": "Propionibacterium shermanii в комплексе с пробиотическими и молочнокислыми микроорганизмами",
+   "min_15": true
+  },
+  {
+   "id": "x_лактит",
+   "name": "Лактит",
+   "group": "Рекомендуемые величины (не содержащиеся в пищевом сырье)",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 10,
+   "source_text": {
+    "adequate": "2 г",
+    "upper": "10 г"
+   },
+   "aliases": [
+    "лактит"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "lactulose",
+   "name": "Лактулоза",
+   "group": "Рекомендуемые величины (не содержащиеся в пищевом сырье)",
+   "unit": "г",
+   "adequate": 2,
+   "upper": 10,
+   "source_text": {
+    "adequate": "2 г",
+    "upper": "10 г"
+   },
+   "aliases": [
+    "лактулоза",
+    "lactulose"
+   ],
+   "min_15": false
   }
  ]
 }

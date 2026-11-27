@@ -23,7 +23,7 @@ UNIT_ALIASES = {
 
 _UNIT_RE = "|".join(sorted((re.escape(u) for u in UNIT_ALIASES), key=len, reverse=True))
 AMOUNT_RE = re.compile(
-    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*(?:\s*[x×]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])",
+    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*(?:\s*[x×х]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])",
     re.IGNORECASE,
 )
 
@@ -54,14 +54,28 @@ def _to_float(num: str, unit: str = "") -> float:
     if unit.lower() in LATIN_UNITS and re.fullmatch(r"\d{1,3}(,\d{3})+", num):
         num = num.replace(",", "")
     num = num.replace(",", ".")
-    m = re.match(r"([\d.]+)[x×]10\^?(\d+)", num)
+    m = re.match(r"([\d.]+)[x×х]10\^?(\d+)", num)
     if m:
         return float(m.group(1)) * 10 ** int(m.group(2))
     return float(num)
 
 
+_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+_BIG_NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(млрд|миллиард\w*|billion|bn|млн|миллион\w*|million)\.?\s*(?=(?:кое|cfu)\b)",
+                            re.IGNORECASE)
+
+
+def normalize_amounts(text: str) -> str:
+    """«5×10⁹ КОЕ» и «5 млрд КОЕ» → «5×10^9 КОЕ» (для пробиотиков)."""
+    text = re.sub(r"10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)", lambda m: "10^" + m.group(1).translate(_SUPERSCRIPT), text)
+    def big(m):
+        power = 9 if m.group(2).lower().startswith(("млрд", "миллиард", "billion", "bn")) else 6
+        return f"{m.group(1)} x 10^{power} "
+    return _BIG_NUMBER_RE.sub(big, text)
+
+
 def parse_ingredient(raw: str) -> Ingredient | None:
-    raw = raw.strip(" \t.;,")
+    raw = normalize_amounts(raw).strip(" \t.;,")
     if not raw:
         return None
     m = AMOUNT_RE.search(raw)
@@ -99,7 +113,7 @@ def split_segment(segment: str) -> list[Ingredient]:
     «Мио-инозитол 2000 мг 400% * Астаксантин 1 мг 50% *».
     Второе количество без названия («15 мкг (600 МЕ)») считается альтернативной записью и пропускается.
     """
-    segment = segment.strip(" \t.;,")
+    segment = normalize_amounts(segment).strip(" \t.;,")
     matches = list(AMOUNT_RE.finditer(segment))
     if len(matches) <= 1:
         ing = parse_ingredient(segment)

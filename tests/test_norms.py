@@ -1,0 +1,89 @@
+"""Нормы из документов: Приложение 5 Единых требований, Приложение 7 ТР ТС 021/2011."""
+import pytest
+
+from bad_checker import analyze
+from bad_checker.analyzer import find_nutrient
+from bad_checker.parser import product_from_text
+
+
+def run(text, per_day=1):
+    return analyze(product_from_text(text, units_per_day=per_day, label_text=""))
+
+
+def levels(r, prefix):
+    return {(f.level.value, f.code) for f in r.findings if f.code.startswith(prefix)}
+
+
+# --- Приложение 5: значения перенесены из документа --------------------------------------
+@pytest.mark.parametrize("nid,adequate,upper", [
+    ("vit_c", 90, 900), ("vit_d", 10, 15), ("vit_e", 15, 150), ("vit_b12", 3, 9), ("copper", 1, 3),
+    ("chromium", 50, 250), ("iodine", 150, 300), ("inositol", 500, 1500), ("astaxanthin", 2, 6),
+    ("caffeine", 50, 150), ("synephrine", 5, 30), ("glucosamine", 700, 1500),
+])
+def test_annex5_values(nid, adequate, upper):
+    n = next(i for i in __import__("bad_checker.analyzer", fromlist=["load_db"]).load_db("nutrients")["items"] if i["id"] == nid)
+    assert (n["adequate"], n["upper"]) == (adequate, upper)
+
+
+def test_min_15_percent_rule():
+    assert ("warning", "low_content:vit_c") in levels(run("Витамин C 10 мг"), "low")          # 11% < 15%
+    assert not levels(run("Витамин C 15 мг"), "low")                                          # 17%
+    # для вспомогательных веществ (сахара, волокна) правило не применяется
+    assert ("info", "low:sucrose") in levels(run("Сахароза 1 г"), "low")
+
+
+def test_iron_sex_specific_upper():
+    assert ("warning", "over_upper_sex:iron") in levels(run("Железо 30 мг"), "over")     # > 20 (муж), ≤ 40 (жен)
+    assert ("critical", "over_upper:iron") in levels(run("Железо 45 мг"), "over")
+    assert not levels(run("Железо 15 мг"), "over")
+
+
+def test_sport_only():
+    assert ("warning", "sport_only:creatine") in levels(run("Креатин моногидрат 3 г"), "sport")
+
+
+@pytest.mark.parametrize("text,amount", [
+    ("Bifidobacterium lactis 5×10⁹ КОЕ", 5e9), ("Лактобактерии 2 млрд КОЕ", 2e9), ("L. rhamnosus 1 x 10^9 CFU", 1e9),
+])
+def test_probiotics_cfu(text, amount):
+    r = run(text)
+    assert r.nutrients and r.nutrients[0].daily_amount == amount
+
+
+def test_probiotic_over_upper():
+    assert ("critical", "over_upper:lactobacilli") in levels(run("Lactobacillus acidophilus 1 x 10^10 CFU"), "over")
+
+
+# --- Приложение 7 ТР ТС 021/2011 ----------------------------------------------------------
+@pytest.mark.parametrize("text,expected", [
+    ("Экстракт травы эфедры 50 мг", {("critical", "prohibited:p334")}),
+    ("Tribulus terrestris 500 mg", {("critical", "prohibited:p336")}),           # якорцы
+    ("Барбарис корень 100 мг", {("critical", "prohibited:p35")}),                 # запрещены корни и кора
+    ("Барбарис плоды 100 мг", {("info", "prohibited:p35")}),                      # плоды — не запрещены
+    ("Барбарис экстракт 100 мг", {("warning", "prohibited:p35")}),                # часть не указана
+    ("Мак 1 г", {("warning", "prohibited:p182")}),                                # «все части, кроме семян»
+    ("Гуммиарабик (эмульгатор)", set()),                                           # E414, не акация
+    ("Acacia gum 5 mg", set()),
+    ("Bacillus coagulans 1 x 10^9 CFU", {("critical", "prohibited:micro_bacillus")}),
+    ("Kava kava root", {("critical", "prohibited:p225")}),
+])
+def test_annex7(text, expected):
+    assert levels(run(text), "prohibited") == expected
+
+
+def test_single_component_rule():
+    assert levels(run("Экстракт женьшеня 200 мг"), "prohibited") == {("warning", "prohibited:s7")}
+    multi = run("Экстракт женьшеня 200 мг\nВитамин C 90 мг\nЦинк 10 мг")
+    assert levels(multi, "prohibited") == {("info", "prohibited:s7")}
+
+
+def test_short_names_not_searched_in_label_text():
+    # «борец» (аконит) и «мак» — обычные слова: в тексте этикетки вне состава не ищутся
+    r = analyze(product_from_text("Состав:\nВитамин C 90 мг", label_text="Настоящий борец с усталостью. Маковое поле."))
+    assert not levels(r, "prohibited")
+
+
+def test_new_aliases():
+    for name, nid in [("Мио-инозитол", "inositol"), ("Астаксантин", "astaxanthin"), ("Альфа-липоевая кислота", "lipoic_acid"),
+                      ("Ресвератрол", "resveratrol"), ("Куркумин", "curcumin"), ("Gamma-oryzanol", "oryzanol")]:
+        assert (find_nutrient(name) or {}).get("id") == nid, name

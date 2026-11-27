@@ -68,17 +68,18 @@ def test_mg_to_mcg_conversion():
     assert r.verdict == "НЕ СООТВЕТСТВУЕТ"
 
 
-@pytest.mark.parametrize("ingredient,code", [
-    ("Экстракт травы эфедры", "prohibited:ephedra"),
-    ("Ephedra sinica extract", "prohibited:ephedra"),
-    ("Кора йохимбе", "prohibited:yohimbe"),
-    ("Сибутрамин", "prohibited:sibutramine"),
-    ("Краситель Е123", "additive:E123"),
+@pytest.mark.parametrize("ingredient,code,verdict", [
+    ("Экстракт травы эфедры", "prohibited:p334", "НЕ СООТВЕТСТВУЕТ"),
+    ("Ephedra sinica extract", "prohibited:p334", "НЕ СООТВЕТСТВУЕТ"),
+    # йохимбе — п. 1.2: не допускается только в однокомпонентных БАД
+    ("Кора йохимбе", "prohibited:s11", "ТРЕБУЕТ ПРОВЕРКИ"),
+    ("Сибутрамин", "prohibited:sibutramine", "НЕ СООТВЕТСТВУЕТ"),
+    ("Краситель Е123", "additive:E123", "НЕ СООТВЕТСТВУЕТ"),
 ])
-def test_prohibited(ingredient, code):
+def test_prohibited(ingredient, code, verdict):
     r = analyze(make([ingredient]))
     assert code in codes(r)
-    assert r.verdict == "НЕ СООТВЕТСТВУЕТ"
+    assert r.verdict == verdict
 
 
 @pytest.mark.parametrize("ingredient", [
@@ -110,7 +111,7 @@ def test_examples():
     good = analyze(load_product(EXAMPLES / "multivitamin_ok.json"))
     assert good.count(Level.CRITICAL) == 0 and good.count(Level.WARNING) == 0
     bad = analyze(load_product(EXAMPLES / "fatburner_bad.txt", units_per_day=2))
-    assert {"prohibited:ephedra", "prohibited:yohimbe", "over_upper:caffeine"} <= codes(bad)
+    assert {"prohibited:p334", "prohibited:s11", "over_upper:caffeine"} <= codes(bad)
 
 
 def test_empty_composition():

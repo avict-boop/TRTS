@@ -61,13 +61,13 @@
   const LATIN_UNITS = new Set(["mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu"]);
   const UNIT_RE = Object.keys(UNIT_ALIASES).sort((a, b) => b.length - a.length).map(esc).join("|");
   const AMOUNT_RE = new RegExp(
-    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])`, "iu");
+    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])`, "iu");
 
   function toFloat(num, unit = "") {
     num = num.replace(/[ \u00a0\u202f]/g, "");
     if (LATIN_UNITS.has(unit.toLowerCase()) && /^\d{1,3}(,\d{3})+$/.test(num)) num = num.replace(/,/g, "");
     num = num.replace(/,/g, ".");
-    const m = num.match(/^([\d.]+)[x×]10\^?(\d+)/);
+    const m = num.match(/^([\d.]+)[x×х]10\^?(\d+)/);
     if (m) return parseFloat(m[1]) * 10 ** parseInt(m[2], 10);
     return parseFloat(num);
   }
@@ -79,8 +79,16 @@
     return s.slice(a, b);
   };
 
+  const SUPER = { "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9" };
+  const BIG_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*(млрд|миллиард[\p{L}]*|billion|bn|млн|миллион[\p{L}]*|million)\.?\s*(?=(?:кое|cfu)(?![\p{L}\p{N}_]))/giu;
+  /** «5×10⁹ КОЕ» и «5 млрд КОЕ» → «5×10^9 КОЕ» (для пробиотиков). */
+  function normalizeAmounts(text) {
+    text = text.replace(/10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, d) => "10^" + [...d].map((c) => SUPER[c]).join(""));
+    return text.replace(BIG_NUMBER_RE, (_, n, w) => `${n} x 10^${/^(млрд|миллиард|billion|bn)/i.test(w) ? 9 : 6} `);
+  }
+
   function parseIngredient(raw) {
-    raw = strip(raw, " \t.;,");
+    raw = strip(normalizeAmounts(raw), " \t.;,");
     if (!raw) return null;
     const m = AMOUNT_RE.exec(raw);
     if (!m) return { name: raw, amount: null, unit: null, raw };
@@ -121,7 +129,7 @@
     }));
 
     function splitSegment(segment) {
-      segment = strip(segment, " \t.;,");
+      segment = strip(normalizeAmounts(segment), " \t.;,");
       const matches = [...segment.matchAll(AMOUNT_RE_G)];
       if (matches.length <= 1) {
         const ing = parseIngredient(segment);
@@ -239,6 +247,7 @@
 
   // ---------- форматирование ----------------------------------------------------
   function fmt(x) {
+    if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(Math.floor((x / 10 ** e) * 10 + 0.5) / 10)}×10^${e}`; }
     const s = x < 10 ? (Math.floor(x * 1000 + 0.5) / 1000).toFixed(3) : (Math.floor(x * 10 + 0.5) / 10).toFixed(1);
     return s.replace(/0+$/, "").replace(/\.$/, "");
   }
@@ -254,10 +263,10 @@
 
   const LEVEL_ORDER = ["critical", "warning", "info", "ok"];
   const LEVEL_LABEL = { critical: "НАРУШЕНИЕ", warning: "ВНИМАНИЕ", info: "ИНФО", ok: "OK" };
-  const DISCLAIMER = "Результат носит справочный характер и не заменяет экспертизу и государственную " +
-    "регистрацию (СГР). Справочники требуют сверки с актуальными редакциями нормативных актов.";
+  const DISCLAIMER = "Результат носит справочный характер и не заменяет экспертизу и государственную регистрацию (СГР). Нормы перенесены из ТР ТС 021/2011 (ред. 22.04.2024) и Единых сан.-эпид. требований (Решение № 299, ред. 28.07.2026).";
   const MASS = { "г": 1e6, "мг": 1e3, "мкг": 1 };
   const OCR_CHECK_TOLERANCE = 0.35; // как в Python-версии
+  const MIN15_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5";
 
   // ---------- движок ------------------------------------------------------------
   function createEngine(db, opts = {}) {
@@ -267,7 +276,8 @@
     const text = makeTextTools(rules, log);
     const minerals = new Set(rules.minerals);
 
-    const stem = (w) => (w.length > 4 ? w.replace(/[аяыиоейьу]+$/u, "") : w);
+    // одно окончание (эфедра → эфедр), основа не короче 4 букв: «гумай» → «гума», а не «гум»
+    const stem = (w) => { const st = w.length > 4 ? w.replace(/[аяыиоейьу]$/u, "") : w; return st.length >= 4 ? st : w; };
     function ruPattern(name) {
       const parts = normalize(name).split(" ").map((w) => {
         const st = stem(w);
@@ -277,8 +287,29 @@
     }
     const latinPattern = (name) => new RegExp("(?<![a-z0-9])" + esc(normalize(name)) + "(?![a-z0-9])", "u");
 
-    const prohibitedPats = prohibited.items.map((item) => [item,
-      [...item.names.map(ruPattern), ...item.latin.map(latinPattern)]]);
+    // [запись, все шаблоны, «сильные» шаблоны (названия от 6 символов) для поиска по всему тексту этикетки]
+    const prohibitedPats = prohibited.items.map((item) => {
+      const named = [...item.names.map((n) => [n, ruPattern(n)]), ...item.latin.map((n) => [n, latinPattern(n)])];
+      return [item, named.map(([, re]) => re), named.filter(([n]) => normalize(n).length >= 6).map(([, re]) => re)];
+    });
+    const PARTS = Object.fromEntries(Object.entries(rules.plant_parts).map(([k, v]) =>
+      [k, new RegExp("(?<![а-яa-z])(?:" + v.patterns.map(esc).join("|") + ")", "u")]));
+    const PART_LABELS = Object.fromEntries(Object.entries(rules.plant_parts).map(([k, v]) => [k, v.label]));
+    const partsIn = (text) => { const t = normalize(text) + " "; return new Set(Object.keys(PARTS).filter((k) => PARTS[k].test(t))); };
+    const itemPartsCache = new Map();
+    function itemParts(item) {
+      if (itemPartsCache.has(item.id)) return itemPartsCache.get(item.id);
+      const parts = normalize(item.parts || "");
+      const i = parts.indexOf("кроме");
+      const before = i < 0 ? parts : parts.slice(0, i), after = i < 0 ? "" : parts.slice(i + 5);
+      const banned = partsIn(before);
+      if (banned.has("herb")) for (const a of rules.plant_parts_aerial) banned.add(a);
+      const whole = rules.plant_parts_whole.some((w) => before.includes(w)) || banned.size === 0;
+      const res = { whole, banned, allowed: partsIn(after) };
+      itemPartsCache.set(item.id, res);
+      return res;
+    }
+    const isException = (item, t) => (item.exceptions || []).some((e) => t.includes(normalize(e)));
     const nutrientAliases = nutrients.items
       .flatMap((n) => n.aliases.map((a) => [normalize(a), n]))
       .sort((a, b) => b[0].length - a[0].length)
@@ -296,6 +327,7 @@
     }
     const findNutrient = (name) => matchNutrient(name)[0];
     function convert(amount, unit, n) {
+      if (unit === "КОЕ" || n.unit === "КОЕ") return unit === n.unit ? amount : null;
       if (unit === "МЕ") return n.iu_to_unit ? amount * n.iu_to_unit : null;
       if (unit in MASS && n.unit in MASS) return (amount * MASS[unit]) / MASS[n.unit];
       return null;
@@ -308,6 +340,10 @@
       log(`Анализ «${p.name}»: ${p.ingredients.length} компонентов, ${p.units_per_day} приёмов/сут, количества ` +
         `${p.amounts_per_unit ? "на 1 приём" : "на сутки"}; текст этикетки ${(p.label_text || "").length} символов`);
       const withAmount = new Set(p.ingredients.filter((i) => i.amount != null).map((i) => findNutrient(i.name)).filter(Boolean).map((n) => n.id));
+      // активные компоненты (для правила «не в однокомпонентных БАД»): с количеством, нормируемые БАВ, растения из перечня
+      const actives = p.ingredients.filter((i) => i.amount != null || (findNutrient(i.name) || {}).min_15 ||
+        prohibitedPats.some(([, pats]) => pats.some((re) => re.test(normalize(i.raw || i.name))))).length;
+      if (p.ingredients.length) log(`Активных компонентов: ${actives}`);
       const add = (level, code, message, extra = {}) =>
         findings.push({ level, code, message, ingredient: extra.ingredient ?? null, basis: extra.basis ?? null });
 
@@ -316,7 +352,7 @@
       else {
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
-          checkProhibited(ing, add);
+          checkProhibited(ing, add, actives);
           checkAdditives(ing, add);
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount);
         }
@@ -330,18 +366,49 @@
       return rep;
     }
 
-    function checkProhibited(ing, add) {
+    function checkProhibited(ing, add, actives) {
       const t = normalize(ing.raw || ing.name);
       for (const [item, pats] of prohibitedPats) {
         const hit = pats.map((re) => t.match(re)).find(Boolean);
-        if (hit) {
-          log(`  ЗАПРЕЩЁННЫЙ/ОГРАНИЧЕННЫЙ: «${ing.name}» → ${item.id} (совпадение «${hit[0]}»)`);
-          const sev = item.severity || "critical";
-          const verb = sev === "critical" ? "запрещён для использования в БАД" : "ограничен — требует проверки";
-          add(sev, `prohibited:${item.id}`, `Компонент «${ing.name}» (${item.category}) ${verb}. ${item.note}`,
-            { ingredient: ing.name, basis: item.basis });
-        }
+        if (!hit) continue;
+        if (isException(item, t)) { log(`  «${ing.name}» похоже на ${item.id}, но это исключение (${item.exceptions[0]})`); continue; }
+        log(`  ЗАПРЕЩЁННЫЙ/ОГРАНИЧЕННЫЙ: «${ing.name}» → ${item.id}, п. ${item.section || "—"} (совпадение «${hit[0]}»), части: ${item.parts || "—"}`);
+        const [level, message] = prohibitedVerdict(item, ing, t, actives);
+        add(level, `prohibited:${item.id}`, message, { ingredient: ing.name, basis: item.basis });
       }
+    }
+    /** Уровень и текст замечания с учётом запрещённых частей растения и правила «не в однокомпонентных БАД». */
+    function prohibitedVerdict(item, ing, t, actives) {
+      const sev = item.severity || "critical", name = ing.name, cat = item.category || "компонент", parts = item.parts || "—";
+      if (sev === "info") return [sev, `«${name}»: ${item.note}`];
+      const { whole, banned, allowed } = itemParts(item);
+      const mentioned = partsIn(t);
+      log(`    части: запрещено всё=${whole}, запрещены ${[...banned].sort()}, кроме ${[...allowed].sort()}; в составе указаны ${[...mentioned].sort()}`);
+      const labels = [...mentioned].sort().map((k) => PART_LABELS[k]).join(", ");
+      const single = item.rule === "not_single_component";
+      let partOk = false, why = null;
+      if (allowed.size && [...mentioned].some((k) => allowed.has(k)) && [...mentioned].every((k) => allowed.has(k))) {
+        partOk = true; why = `запрещены ${parts.toLowerCase()}; указанная часть (${labels}) допускается`;
+      } else if (whole && !allowed.size) {
+        /* запрещено всё */
+      } else if (whole && allowed.size) {
+        if (!single) return ["warning", `Компонент «${name}» (${cat}): в БАД запрещены ${parts.toLowerCase()}. ` +
+          `Уточните, что используется именно разрешённая часть. ${item.note}`];
+      } else if ([...mentioned].some((k) => banned.has(k))) {
+        /* указана запрещённая часть */
+      } else if (mentioned.size) {
+        partOk = true; why = `запрещены только ${parts.toLowerCase()}; указанная часть (${labels}) не запрещена`;
+      } else if (!single) {
+        return ["warning", `Компонент «${name}» (${cat}): в БАД запрещены ${parts.toLowerCase()} ` +
+          `(${(item.latin_source || "").trim()}). Уточните, какая часть растения используется. ${item.note}`];
+      }
+      if (partOk) return ["info", `«${name}»: ${why}`];
+      if (single) {
+        if (actives >= 2) return ["info", `«${name}» не допускается в однокомпонентных БАД; в продукте ${actives} активных компонентов — требование выполнено`];
+        return ["warning", `Компонент «${name}» не допускается в однокомпонентных БАД, а продукт, похоже, однокомпонентный. Проверьте состав`];
+      }
+      const partTxt = whole ? "" : ` (запрещённые части: ${parts.toLowerCase()})`;
+      return ["critical", `Компонент «${name}» (${cat}) запрещён для использования в БАД${partTxt}. ${item.note}`];
     }
     function checkAdditives(ing, add) {
       const t = normalize(ing.raw || ing.name);
@@ -367,6 +434,7 @@
       log(`  нормируемое вещество: ${n.id} (синоним «${alias}»)`);
       if (ing.amount == null || !ing.unit) {
         if (withAmount.has(n.id)) { log("  количество указано в другом месте состава — пропускаю"); return; }
+        if (n.min_15 === false) { log("  вспомогательное/пищевое вещество без количества — замечаний нет"); return; }
         add("info", "no_amount", `Для «${ing.name}» (${n.name}) не указано количество — сверка с ВДУ не выполнялась`,
           { ingredient: ing.name });
         return;
@@ -378,7 +446,11 @@
         return;
       }
       if (ing.label_pct && n.adequate) {
-        const expected = (ing.label_pct / 100) * n.adequate, dev = Math.abs(value - expected) / expected;
+        // АУП может различаться для мужчин и женщин (селен, железо) — берём ближайший
+        const levels = n.adequate_by_sex ? Object.values(n.adequate_by_sex) : [n.adequate];
+        const expected = levels.map((a) => (ing.label_pct / 100) * a)
+          .reduce((best, e) => (Math.abs(value - e) / e < Math.abs(value - best) / best ? e : best));
+        const dev = Math.abs(value - expected) / expected;
         log(`  сверка с % АУП на этикетке: ${ing.label_pct}% → ≈${expected} ${n.unit}, распознано ${value} (расхождение ${Math.round(dev * 100)}%)`);
         if (dev > OCR_CHECK_TOLERANCE)
           add("warning", `amount_check:${n.id}`,
@@ -403,7 +475,11 @@
           `«${ing.name}»: похоже, указана масса соединения, а не элементарного вещества (${n.name}). ` +
           "Нормы установлены для элемента — уточните пересчёт", { ingredient: ing.name });
 
+      if (n.sport_only)
+        add("warning", `sport_only:${n.id}`, `${n.name}: по Приложению 5 допускается только в специализированной пищевой продукции ` +
+          "для питания спортсменов, а не в БАД общего назначения", { ingredient: ing.name, basis });
       if (n.upper == null) {
+        if (n.adequate && res.pct_adequate < 15 && n.min_15) { lowContent(n, res, amountStr, ing, add); return; }
         const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
         add("info", `no_upper:${n.id}`,
           `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП${over}; ` +
@@ -417,29 +493,51 @@
           `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) превышен ${times(res.ratio_upper)}; ` +
           `суточная потребность (${fmt(n.adequate)} ${n.unit}) превышена ${times(res.ratio_adequate)}`,
           { ingredient: ing.name, basis });
-      } else if (res.pct_adequate < 15) {
+      } else {
+        let warned = false;
+        const bySex = n.upper_by_sex;
+        if (bySex && n.upper_min != null && daily > n.upper_min) {
+          const keys = Object.keys(bySex);
+          const lowWho = keys.reduce((a, b) => (bySex[b] < bySex[a] ? b : a)), highWho = keys.reduce((a, b) => (bySex[b] > bySex[a] ? b : a));
+          add("warning", `over_upper_sex:${n.id}`,
+            `${n.name}: ${amountStr} — превышает ВДУ для ${lowWho} (${fmt(bySex[lowWho])} ${n.unit}) ${times(daily / bySex[lowWho])}; ` +
+            `ВДУ для ${highWho} (${fmt(bySex[highWho])} ${n.unit}) не превышен. Продукт допустим только для ${highWho}`,
+            { ingredient: ing.name, basis });
+          warned = true;
+        }
+        if (n.adequate && res.pct_adequate < 15) { lowContent(n, res, amountStr, ing, add); return; }
+        if (!warned) {
+          const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
+          add("ok", `within:${n.id}`,
+            `${n.name}: ${amountStr} — ${n.adequate ? `${pct(res.pct_adequate)}% АУП` : "АУП не установлен"}${over}; не превышает ВДУ ${upper} (${pct(res.pct_upper)}% ВДУ)`,
+            { ingredient: ing.name, basis });
+        }
+      }
+    }
+    function lowContent(n, res, amountStr, ing, add) {
+      if (n.min_15)
+        add("warning", `low_content:${n.id}`,
+          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП. Содержание биологически активного ` +
+          `вещества в суточной дозе БАД должно быть не менее 15% АУП (${fmt(n.adequate * 0.15)} ${n.unit})`,
+          { ingredient: ing.name, basis: MIN15_BASIS });
+      else
         add("info", `low:${n.id}`,
           `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% адекватного уровня (<15%); ` +
           "заявлять продукт «источником» этого вещества нельзя",
           { ingredient: ing.name, basis: "ТР ТС 022/2011, ст. 4.4, п. 13; Приложение 2" });
-      } else {
-        const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
-        add("ok", `within:${n.id}`,
-          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП${over}; не превышает ВДУ ${upper} (${pct(res.pct_upper)}% ВДУ)`,
-          { ingredient: ing.name, basis });
-      }
     }
     function checkFullText(p, add, findings) {
       if (!p.label_text) return;
       const already = new Set(findings.map((f) => f.code));
       const t = normalize(p.label_text);
-      for (const [item, pats] of prohibitedPats) {
+      for (const [item, , strong] of prohibitedPats) {
         const code = `prohibited:${item.id}`;
-        if (!already.has(code) && pats.some((re) => re.test(t))) {
-          log(`Запрещённый компонент упомянут в тексте этикетки: ${item.id}`);
-          add(item.severity || "critical", code,
-            `В тексте этикетки упомянут «${item.names.slice(0, 2).join("/")}» — ${item.note}`, { basis: item.basis });
-        }
+        if (already.has(code) || item.rule || item.severity === "info") continue;
+        const hit = strong.map((re) => t.match(re)).find(Boolean);
+        if (!hit || isException(item, t)) continue;
+        log(`Запрещённый компонент упомянут в тексте этикетки: ${item.id} («${hit[0]}»)`);
+        add(itemParts(item).whole ? "critical" : "warning", code,
+          `В тексте этикетки упомянут «${hit[0]}» (${item.names.slice(0, 2).join("/")}) — ${item.note}`, { basis: item.basis });
       }
     }
     function checkLabel(label, add) {

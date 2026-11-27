@@ -78,7 +78,8 @@ def _ocr_available():
 def test_ocr_label_photo():
     from bad_checker import load_product
     r = analyze(load_product(EXAMPLES / "label_photo.png"))
-    assert {"prohibited:ephedra", "over_upper:vit_c", "sgr_found"} <= codes(r)
+    # витамин C 900 мг = ВДУ 900 мг (прил. 5) — не превышение
+    assert {"prohibited:p334", "within:vit_c", "sgr_found"} <= codes(r)
 
 
 # --- веб-API -----------------------------------------------------------------
@@ -96,7 +97,7 @@ def test_web_analyze_image():
     img = base64.b64encode((EXAMPLES / "label_photo.png").read_bytes()).decode()
     res = handle_analyze({"image": "data:image/png;base64," + img})
     assert "эфедр" in res["ocr_text"].lower()
-    assert res["counts"]["critical"] >= 2
+    assert res["counts"]["critical"] >= 1
 
 
 # --- турецкий -----------------------------------------------------------------
@@ -109,7 +110,7 @@ def test_turkish_label():
     from bad_checker import load_product
     r = analyze(load_product(EXAMPLES / "tr_label.txt", units_per_day=2))
     c = codes(r)
-    assert {"prohibited:ephedra", "over_upper:vit_c", "over_upper:caffeine", "medical_claim", "label_not_russian"} <= c
+    assert {"prohibited:p334", "over_upper:vit_c", "over_upper:caffeine", "medical_claim", "label_not_russian"} <= c
     names = [i.name for i in r.product.ingredients]
     assert names[0] == "Magnezyum sitrat" and not any("Kullanım" in n for n in names)
 
@@ -126,11 +127,11 @@ def test_real_label_from_photo():
     text = fix_ocr_text((Path(__file__).parent / "fixtures" / "proceive_ocr.txt").read_text(encoding="utf-8"))
     r = analyze(product_from_text(text))
     c = codes(r)
-    # зарегистрированный продукт: нет ложных нарушений
-    assert r.count(__import__("bad_checker.models", fromlist=["Level"]).Level.CRITICAL) == 0, c
+    # по прил. 5 Единых требований: инозит ВДУ 1500 мг, B12 ВДУ 9 мкг — у продукта 2000 мг и 25 мкг
+    crit = {f.code for f in r.findings if f.level.value == "critical"}
+    assert crit == {"over_upper:inositol", "over_upper:vit_b12"}, c
     assert "label_not_drug" not in c          # «Не является лекарством»
     assert "sgr_found" in c and "sgr_suspicious" not in c   # армянский номер AM.01.01.01.003…
-    assert "no_upper:vit_b12" in c            # B12 25 мкг — ВДУ не установлен, не нарушение
     names = [i.name for i in r.product.ingredients]
     assert "тримагния цитрат" in names and "колекальциферол" in names
     assert {"Магний", "Витамин B6", "Селен", "Витамин B12"} <= set(names)

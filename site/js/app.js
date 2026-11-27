@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-27.3";
+  const APP_VERSION = "2026-11-27.4";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -473,7 +473,11 @@
   }
   $("go").addEventListener("click", run);
 
-  const fmtNum = (x) => (x >= 100 ? Math.round(x) : +x.toPrecision(3)).toLocaleString("ru-RU");
+  const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+  const fmtNum = (x) => {
+    if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(x / 10 ** e).toFixed(1)}×10${[...String(e)].map((d) => SUP[d]).join("")}`.replace(".", ","); }
+    return (x >= 100 ? Math.round(x) : +x.toPrecision(3)).toLocaleString("ru-RU");
+  };
 
   function render() {
     const r = report, c = r.counts;
@@ -498,8 +502,9 @@
           noUpper ? null : el("div", { class: "meter", title: "Доля от верхнего допустимого уровня" },
             el("i", { class: isOver ? "over" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
           el("div", { class: "sub" },
-            `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ${fmtNum(n.adequate)} ${n.unit} — ` +
-            (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`))));
+            `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
+            (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
+              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`)))));
       }
       nodes.push(list);
     }

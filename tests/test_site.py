@@ -89,9 +89,9 @@ def test_api_debug_log(server):
 def test_cli_debug_flag(tmp_path, capsys):
     from bad_checker.cli import main
     f = tmp_path / "label.txt"
-    f.write_text("Состав:\nВитамин C 900 мг", encoding="utf-8")
+    f.write_text("Состав:\nВитамин C 1000 мг", encoding="utf-8")
     log_file = tmp_path / "debug.log"
     code = main([str(f), "--debug", "--log-file", str(log_file)])
     assert code == 2
     text = log_file.read_text(encoding="utf-8")
-    assert "vit_c" in text and "900 мг" in text and "Итог: НЕ СООТВЕТСТВУЕТ" in text
+    assert "vit_c" in text and "1000 мг" in text and "Итог: НЕ СООТВЕТСТВУЕТ" in text

@@ -51,7 +51,7 @@ def test_cli_ai(fake_openrouter, capsys):
     from bad_checker.cli import main
     code = main([str(ROOT / "examples" / "label_photo.png"), "--ai", "--model", "google/gemini-4-carbon", "-f", "json"])
     out = json.loads(capsys.readouterr().out)
-    assert code == 0 and out["verdict"].startswith("СООТВЕТСТВУЕТ")
+    assert code == 2 and out["verdict"] == "НЕ СООТВЕТСТВУЕТ"   # инозит и B12 выше ВДУ (прил. 5)
     assert fake_openrouter[0]["body"]["model"] == "google/gemini-4-carbon"
 
 
@@ -72,12 +72,18 @@ def test_http_errors(monkeypatch):
 
 
 def test_ai_transcript_of_real_label():
-    """Текст, который вернула модель по фото «Просеив Ф»: все дозы таблицы, без ложных замечаний."""
+    """Текст, который вернула модель по фото «Просеив Ф»: все дозы таблицы прочитаны.
+
+    По Приложению 5 Единых требований у продукта два превышения ВДУ: инозит 2000 мг (ВДУ 1500 мг)
+    и витамин B12 25 мкг (ВДУ 9 мкг); остальное в норме.
+    """
     r = analyze(product_from_text(AI_TEXT))
-    assert r.count(Level.CRITICAL) == 0 and r.count(Level.WARNING) == 0, [f.code for f in r.findings]
+    crit = {f.code for f in r.findings if f.level == Level.CRITICAL}
+    assert crit == {"over_upper:inositol", "over_upper:vit_b12"}, [f.code for f in r.findings]
+    assert r.count(Level.WARNING) == 0, [f.message for f in r.findings if f.level == Level.WARNING]
     doses = {n.nutrient_id: n.daily_amount for n in r.nutrients}
-    assert doses == {"magnesium": 100, "vit_c": 180, "coq10": 100, "vit_e": 12, "zinc": 15, "vit_b6": 5,
-                     "vit_d": 15, "folate": 400, "selenium": 50, "vit_b12": 25}
+    assert doses == {"inositol": 2000, "magnesium": 100, "vit_c": 180, "coq10": 100, "vit_e": 12, "zinc": 15,
+                     "astaxanthin": 1, "vit_b6": 5, "vit_d": 15, "folate": 400, "selenium": 50, "vit_b12": 25}
     assert any(f.code == "sgr_found" for f in r.findings)  # «АМ.01…» кириллицей распознан
 
 
