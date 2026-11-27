@@ -316,9 +316,10 @@
       .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])", "u"), n, a]);
     const labelReq = rules.label_requirements.map((r) => ({ ...r, res: r.patterns.map((p) => pyRe(p)) }));
     const claims = rules.medical_claims.map((p) => pyRe(p));
-    const additiveRes = additives.items.map((item) => [item,
-      new RegExp(`(?<![a-zа-я0-9])[eе][\\s-]?${item.code.slice(1)}(?![0-9])`, "u"),
-      new RegExp("(?<![а-яa-z])" + esc(normalize(item.name)) + "(?![а-яa-z])", "u")]);
+    const pctRule = pyRe(rules.label_pct.pattern);
+    // E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
+    const E_CODE_RE = /(?<!витамин )(?<!vitamin )(?<![a-zа-я0-9])[eе]-?\s?(\d{3,4})([a-z])?(?![0-9])(?!\s*(?:мг|мкг|mg|mcg|ме|iu)(?![\p{L}\p{N}_]))/gu;
+    const bannedNames = additives.banned_names.map((b) => [b, b.names.map((n) => new RegExp("(?<![а-яa-z])" + esc(normalize(n)) + "(?![а-яa-z])", "u"))]);
 
     function matchNutrient(name) {
       const t = normalize(name);
@@ -357,7 +358,7 @@
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount);
         }
         checkFullText(p, add, findings);
-        if (p.label_text) checkLabel(p.label_text, add);
+        if (p.label_text) checkLabel(p.label_text, add, nutrientsOut);
         else add("info", "label_missing", "Текст этикетки не передан — проверка маркировки не выполнялась");
       }
       const rep = buildReport(p, findings, nutrientsOut);
@@ -410,14 +411,30 @@
       const partTxt = whole ? "" : ` (запрещённые части: ${parts.toLowerCase()})`;
       return ["critical", `Компонент «${name}» (${cat}) запрещён для использования в БАД${partTxt}. ${item.note}`];
     }
+    /** E-коды в составе сверяются с перечнем разрешённых добавок (ТР ТС 029/2012, прил. 2). */
     function checkAdditives(ing, add) {
-      const t = normalize(ing.raw || ing.name);
-      for (const [item, codeRe, nameRe] of additiveRes) {
-        if (codeRe.test(t) || nameRe.test(t)) {
-          log(`  ПИЩЕВАЯ ДОБАВКА: «${ing.name}» → ${item.code}`);
-          add(item.severity || "critical", `additive:${item.code}`,
-            `Пищевая добавка ${item.code} (${item.name}): ${item.note}`,
-            { ingredient: ing.name, basis: "ТР ТС 029/2012, прил. 2" });
+      const permitted = additives.permitted, basis = additives._meta.short_source;
+      const t = normalize(ing.raw || ing.name), seen = new Set();
+      for (const m of t.matchAll(E_CODE_RE)) {
+        const num = m[1], letter = m[2] || "", code = `E${num}${letter}`;
+        if (seen.has(code)) continue;
+        seen.add(code);
+        const ok = code in permitted || (!letter && Object.keys(permitted).some((k) => k.slice(1).replace(/[a-z]+$/, "") === num)) ||
+          (letter && `E${num}` in permitted);
+        log(`  пищевая добавка ${code}: ${ok ? `разрешена (${(permitted[code] || permitted["E" + num] || "").slice(0, 50)})` : "НЕТ В ПЕРЕЧНЕ"}`);
+        if (ok) {
+          if (additives.notes[code]) add("info", `additive:${code}`, `Пищевая добавка ${code}: ${additives.notes[code]}`, { ingredient: ing.name, basis });
+          continue;
+        }
+        const known = additives.banned_names.find((b) => b.code === code);
+        add("critical", `additive:${code}`, `Пищевая добавка ${code}${known ? ` (${known.name})` : ""} не входит в перечень разрешённых — применение не допускается`,
+          { ingredient: ing.name, basis });
+      }
+      for (const [b, res] of bannedNames) {
+        if (!seen.has(b.code) && res.some((re) => re.test(t))) {
+          log(`  запрещённая добавка по названию: ${b.code} (${b.name})`);
+          add("critical", `additive:${b.code}`, `Пищевая добавка ${b.code} (${b.name}) не входит в перечень разрешённых — применение не допускается`,
+            { ingredient: ing.name, basis });
         }
       }
     }
@@ -540,17 +557,23 @@
           `В тексте этикетки упомянут «${hit[0]}» (${item.names.slice(0, 2).join("/")}) — ${item.note}`, { basis: item.basis });
       }
     }
-    function checkLabel(label, add) {
+    function checkLabel(label, add, nutrientsOut = []) {
       const t = normalize(label);
       const letters = t.match(/\p{L}/gu) || [];
       if (letters.length >= 40 && letters.filter((c) => c >= "а" && c <= "я").length / letters.length < 0.3)
         add("warning", "label_not_russian",
           "Маркировка не на русском языке. Для обращения в РФ информация на этикетке " +
-          "должна быть на русском языке (допускается наклейка-перевод)", { basis: "ТР ТС 022/2011, ст. 4.8" });
+          "должна быть на русском языке (допускается наклейка-перевод)", { basis: rules.label_not_russian_basis });
       for (const r of labelReq) {
         const hit = r.res.map((re) => t.match(re)).find(Boolean);
         log(`Маркировка ${r.code}: ${hit ? `есть («${hit[0]}»)` : "НЕ НАЙДЕНО"}`);
         if (!hit) add("warning", r.code, r.message, { basis: r.basis });
+      }
+      // БАД: для биологически активных компонентов — % от суточной потребности
+      if (nutrientsOut.some((n) => (findNutrient(n.ingredient) || {}).min_15)) {
+        const m = t.match(pctRule);
+        log(`Маркировка label_pct: ${m ? `есть («${m[0].slice(0, 40)}»)` : "НЕ НАЙДЕНО"}`);
+        if (!m) add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis });
       }
       checkSgr(label, add);
       for (const re of claims) {

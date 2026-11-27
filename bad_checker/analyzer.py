@@ -26,6 +26,8 @@ _RULES = load_db("rules")
 # Допустимое расхождение распознанного количества с «% от АУП» на этикетке
 # (на этикетках встречаются немного другие значения АУП, поэтому допуск широкий)
 OCR_CHECK_TOLERANCE = 0.35
+# E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
+E_CODE_RE = re.compile(r"(?<!витамин )(?<!vitamin )(?<![a-zа-я0-9])[eе]-?\s?(\d{3,4})([a-z])?(?![0-9])(?!\s*(?:мг|мкг|mg|mcg|ме|iu)\b)")
 MIN15_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5"
 MINERALS = set(_RULES["minerals"])
 COMPOUND_MARKERS = tuple(_RULES["compound_markers"])
@@ -249,17 +251,37 @@ class Analyzer:
         return Level.CRITICAL, f"Компонент «{name}» ({cat}) запрещён для использования в БАД{part_txt}. {item['note']}"
 
     def _check_additives(self, ing: Ingredient, report: Report) -> None:
+        """E-коды в составе сверяются с перечнем разрешённых добавок (ТР ТС 029/2012, прил. 2)."""
+        db = load_db("additives")
+        permitted, basis = db["permitted"], db["_meta"]["short_source"]
         text = normalize(ing.raw or ing.name)
-        for item in load_db("additives")["items"]:
-            code = item["code"].lower()
-            num = code[1:]
-            if re.search(rf"(?<![a-zа-я0-9])[eе][\s-]?{num}(?![0-9])", text) or re.search(r"(?<![а-яa-z])" + re.escape(normalize(item["name"])) + r"(?![а-яa-z])", text):
-                log.debug("  ПИЩЕВАЯ ДОБАВКА: «%s» → %s", ing.name, item["code"])
-                sev = Level(item.get("severity", "critical"))
+        seen = set()
+        for m in E_CODE_RE.finditer(text):
+            num, letter = m.group(1), m.group(2) or ""
+            code = f"E{num}{letter}"
+            if code in seen:
+                continue
+            seen.add(code)
+            ok = code in permitted or (not letter and any(k[1:].rstrip("abcdefghijklmnopqrstuvwxyz") == num for k in permitted)) \
+                or (letter and f"E{num}" in permitted)
+            log.debug("  пищевая добавка %s: %s", code, f"разрешена ({permitted.get(code) or permitted.get('E' + num, '')[:50]})" if ok else "НЕТ В ПЕРЕЧНЕ")
+            if ok:
+                if code in db["notes"]:
+                    report.findings.append(Finding(Level.INFO, f"additive:{code}", f"Пищевая добавка {code}: {db['notes'][code]}",
+                                                   ingredient=ing.name, basis=basis))
+                continue
+            known = next((b["name"] for b in db["banned_names"] if b["code"] == code), None)
+            report.findings.append(Finding(
+                Level.CRITICAL, f"additive:{code}",
+                f"Пищевая добавка {code}{f' ({known})' if known else ''} не входит в перечень разрешённых — применение не допускается",
+                ingredient=ing.name, basis=basis))
+        for b in db["banned_names"]:
+            if b["code"] not in seen and any(re.search(r"(?<![а-яa-z])" + re.escape(normalize(n)) + r"(?![а-яa-z])", text) for n in b["names"]):
+                log.debug("  запрещённая добавка по названию: %s (%s)", b["code"], b["name"])
                 report.findings.append(Finding(
-                    sev, f"additive:{item['code']}",
-                    f"Пищевая добавка {item['code']} ({item['name']}): {item['note']}",
-                    ingredient=ing.name, basis="ТР ТС 029/2012, прил. 2"))
+                    Level.CRITICAL, f"additive:{b['code']}",
+                    f"Пищевая добавка {b['code']} ({b['name']}) не входит в перечень разрешённых — применение не допускается",
+                    ingredient=ing.name, basis=basis))
 
     def _check_nutrient(self, ing: Ingredient, product: Product, report: Report) -> None:
         nutrient, alias = match_nutrient(ing.name)
@@ -423,12 +445,20 @@ class Analyzer:
                 Level.WARNING, "label_not_russian",
                 "Маркировка не на русском языке. Для обращения в РФ информация на этикетке "
                 "должна быть на русском языке (допускается наклейка-перевод)",
-                basis="ТР ТС 022/2011, ст. 4.8"))
+                basis=_RULES["label_not_russian_basis"]))
         for code, patterns, message, basis in LABEL_REQUIREMENTS:
             hit = next((m for p in patterns for m in [re.search(p, text)] if m), None)
             log.debug("Маркировка %s: %s", code, f"есть («{hit.group(0)}»)" if hit else "НЕ НАЙДЕНО")
             if not hit:
                 report.findings.append(Finding(Level.WARNING, code, message, basis=basis))
+        # БАД: для биологически активных компонентов — % от суточной потребности
+        actives = [n for n in report.nutrients if (find_nutrient(n.ingredient) or {}).get("min_15")]
+        if actives:
+            pct_rule = _RULES["label_pct"]
+            hit = re.search(pct_rule["pattern"], text)
+            log.debug("Маркировка label_pct: %s", f"есть («{hit.group(0)[:40]}»)" if hit else "НЕ НАЙДЕНО")
+            if not hit:
+                report.findings.append(Finding(Level.WARNING, "label_pct", pct_rule["message"], basis=pct_rule["basis"]))
         self._check_sgr(label, report)
         for p in MEDICAL_CLAIMS:
             m = re.search(p, text)

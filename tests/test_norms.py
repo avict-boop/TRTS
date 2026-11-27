@@ -87,3 +87,37 @@ def test_new_aliases():
     for name, nid in [("Мио-инозитол", "inositol"), ("Астаксантин", "astaxanthin"), ("Альфа-липоевая кислота", "lipoic_acid"),
                       ("Ресвератрол", "resveratrol"), ("Куркумин", "curcumin"), ("Gamma-oryzanol", "oryzanol")]:
         assert (find_nutrient(name) or {}).get("id") == nid, name
+
+
+# --- ТР ТС 029/2012, прил. 2: перечень разрешённых пищевых добавок ------------------------
+@pytest.mark.parametrize("text,expected", [
+    ("Краситель E123", {("critical", "additive:E123")}),          # амарант — нет в перечне
+    ("Е 330 лимонная кислота", set()),
+    ("E160a (бета-каротин)", set()),
+    ("E905c(i)", set()),
+    ("Витамин E 150 мг", set()),                                  # не добавка E150
+    ("E171", {("info", "additive:E171")}),
+    ("Пропилпарабен", {("critical", "additive:E216")}),
+])
+def test_additives(text, expected):
+    assert levels(run(text), "additive") == expected
+
+
+def test_additives_count():
+    from bad_checker.analyzer import load_db
+    assert len(load_db("additives")["permitted"]) == 360
+
+
+# --- маркировка БАД ---------------------------------------------------------------------
+def test_real_label_passes_labeling():
+    from pathlib import Path
+    text = (Path(__file__).parent / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")
+    r = analyze(product_from_text(text))
+    assert not [f.code for f in r.findings if f.code.startswith("label")]
+
+
+def test_label_pct_required():
+    r = analyze(product_from_text("Состав:\nВитамин C 90 мг", label_text="Биологически активная добавка к пище. Витамин C 90 мг."))
+    assert "label_pct" in {f.code for f in r.findings}
+    r2 = analyze(product_from_text("Состав:\nВитамин C 90 мг", label_text="Витамин C 90 мг (100% от АУП)"))
+    assert "label_pct" not in {f.code for f in r2.findings}
