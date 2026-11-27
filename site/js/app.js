@@ -250,6 +250,8 @@
   }
   for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", applyRecogMode);
   $("ai-key").value = store.get("aiKey", "");
+  // Ключ сохраняется сразу при вводе (не только при уходе из поля) — вводить его нужно один раз в браузере
+  $("ai-key").addEventListener("input", () => store.set("aiKey", $("ai-key").value.trim()));
   $("ai-key").addEventListener("change", () => { store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`); });
   $("ai-model").addEventListener("change", () => { store.set("aiModel", $("ai-model").value); dbg(`Модель: ${$("ai-model").value}`); });
   {
