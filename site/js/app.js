@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.19";
+  const APP_VERSION = "2026-11-28.20";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -957,7 +957,7 @@
     photoUrl = URL.createObjectURL(file);
     $("photo-img").src = photoUrl;
     hasReview = false; dropReport();
-    $("ocr-status").textContent = `Фото: ${source}, ${(file.size / 1024).toFixed(0)} КБ. Выберите инструмент и нажмите «Распознать».`;
+    $("ocr-status").textContent = "";
     showError("");
     showStep(2);
     focusStep(2);
@@ -1156,9 +1156,13 @@
     if (p.name) $("pname").value = toReview.autoName = p.name;
     $("perday").value = p.units_per_day; $("perunit").checked = p.amounts_per_unit;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
-    $("perday-hint").textContent = `ИИ: ${p.basisNote}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
+    $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
     const warn = ex.checks.filter((c) => c.level === "warning");
-    $("review-note").textContent = `${ex.note}${warn.length ? ` Проверьте: ${warn.map((c) => c.message).join("; ")}.` : ""} Сверьте названия и числа с фото и нажмите «Проверить состав».`;
+    // сомнения ИИ — списком в заметном блоке, а не одним абзацем
+    const msgs = [...new Set(warn.map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
+    $("review-note").replaceChildren(document.createTextNode(`${ex.note} Сверьте названия и числа с фото и нажмите «Проверить состав».`),
+      ...(msgs.length ? [el("div", { class: "doubts" }, el("strong", {}, `Проверьте по фото (${msgs.length})`),
+        el("ul", {}, ...msgs.slice(0, 8).map((m) => el("li", {}, m))))] : []));
     currentAI = ex;
   }
   $("reparse").addEventListener("click", () => { currentAI = null; toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ)."); });
@@ -1320,7 +1324,7 @@
       el("p", { class: "hint" }, "Автоматическая сверка с реестром работает, когда приложение запущено на своём сервере. Сейчас можно проверить вручную: откройте реестр и найдите номер."),
       el("div", { class: "reg-actions" }, portal,
         el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
-          try { await navigator.clipboard.writeText(st.number); e.target.textContent = "Номер скопирован"; } catch { /* нет доступа */ } } }, "Скопировать номер")))];
+          try { await navigator.clipboard.writeText(st.number); e.target.textContent = "Номер скопирован"; } catch { /* нет доступа */ } } }, "Копировать номер")))];
     if (st.status === "error") return [head, box("reg-manual", el("p", {}, `Реестр сейчас не ответил (${st.error}).`), el("div", { class: "reg-actions" }, portal,
       el("button", { type: "button", class: "btn ghost small", onclick: () => checkRegistry(report, lastProduct) }, "Повторить")))];
     if (st.status === "not_found") return [head, box("reg-bad", el("p", {}, el("b", {}, st.number), " — в реестре не найдено."),
@@ -1409,7 +1413,8 @@
         return (el("li", { class: "dose" + (isOver ? " is-over" : "") },
           el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
           el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
-          el("div", { class: "src" }, n.ingredient),
+          // как написано на этикетке — только если отличается от названия нормы
+          String(n.ingredient || "").toLowerCase() === String(n.name).toLowerCase() ? null : el("div", { class: "src" }, `на этикетке: ${n.ingredient}`),
           el("div", { class: "badge " + (isOver ? "over" : noUpper ? "none" : "fine") },
             isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper)}`
               : noUpper ? "Верхний предел не установлен" : `${Math.round(n.pct_upper)}% от допустимого предела`),

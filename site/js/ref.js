@@ -91,7 +91,7 @@
       // без поиска — группы (витамины, макроэлементы, п. 1.1…) как оглавление
       if (!q.trim() && e.group !== group) { group = e.group; list.append(el("li", { class: "ref-group", role: "presentation" }, group)); }
       list.append(el("li", {}, el("a", { class: "ref-item", href: `#ref/${e.type}/${encodeURIComponent(e.id)}` },
-        el("span", { class: "ref-title" }, e.title), el("span", { class: "ref-sub" }, e.sub))));
+        el("span", { class: "ref-title" }, e.title), q.trim() || e.sub !== group ? el("span", { class: "ref-sub" }, e.sub) : null)));
     }
     const extra = [];
     if (!res.length) extra.push(el("p", { class: "empty" }, "Ничего не найдено. Попробуйте другое написание, латинское название или E-код."));

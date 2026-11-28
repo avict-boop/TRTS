@@ -424,7 +424,7 @@ body:not(.view-check) .debug { display: none; }
 .reg-row dt { color: var(--muted); }
 .reg-row dd { margin: 0; overflow-wrap: anywhere; }
 .reg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
-.reg-actions .btn { margin: 0; }
+.reg-actions .btn { margin: 0; min-height: 44px; padding: 0 14px; font-size: 15px; }
 .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .reg-sub { font-weight: 600; font-size: 14.5px; margin: 6px 0 8px !important; }
@@ -522,3 +522,32 @@ body:not(.view-check) .debug { display: none; }
 .ai-list .ai-nm { font-weight: 600; } .ai-list .ai-am { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ai-list small { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .info-box ul.ai-list, .info-box ul.ai-checks { padding: 0; }
+
+/* ---------- дизайн-ревизия 2026-11 ---------- */
+/* раскрывающиеся блоки: стрелка всегда справа по центру, длинный заголовок переносится, не сталкивая её вниз */
+.comp-more > summary, .sec-box > summary, .raw-box > summary, .info-box > summary { display: block; position: relative; padding-right: 30px; line-height: 1.35; }
+.comp-more > summary::after, .sec-box > summary::after, .raw-box > summary::after, .info-box > summary::after { position: absolute; right: 4px; top: calc(50% - 7px); margin: 0; }
+details.comp-more[open] > summary::after, details.sec-box[open] > summary::after, details.raw-box[open] > summary::after, details.info-box[open] > summary::after { top: calc(50% - 3px); }
+.comp-more > summary .hint:last-child, .sec-box > summary .hint:last-child { display: block; font-weight: 400; margin-top: 2px; }
+
+/* сомнения ИИ — отдельным заметным блоком */
+#review-note { margin: 0 0 14px; }
+.doubts { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: var(--warn-bg); color: var(--text); border-left: 4px solid var(--warn); }
+.doubts strong { display: block; font-size: 14.5px; margin-bottom: 4px; }
+.doubts ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; line-height: 1.4; }
+
+/* фильтры справочника на телефоне — одна прокручиваемая строка, а не четыре строки кнопок */
+@media (max-width: 720px) {
+  .filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -16px; margin-right: -16px; padding: 2px 16px 4px;
+    scroll-padding: 0 16px; -webkit-overflow-scrolling: touch; }
+  .filters::-webkit-scrollbar { display: none; }
+  .filters button { flex: none; white-space: nowrap; }
+}
+
+/* превышение норм: «как на этикетке» — тонкой строкой */
+.dose .src { font-size: 13px; }
+
+/* пакет: правила загрузки — коротким списком */
+.batch-intro { margin-bottom: 6px; }
+.batch-rules { margin: 0 0 16px; padding-left: 20px; display: grid; gap: 4px; font-size: 14.5px; color: var(--muted); }
+.batch-rules b { color: var(--text); }

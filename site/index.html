@@ -111,7 +111,7 @@
     <!-- Шаг 3: распознанное — проверить и исправить -->
     <div class="step" id="step-3" hidden>
       <h3 class="step-title" tabindex="-1">Проверьте и исправьте распознанное</h3>
-      <p class="hint" id="review-note"></p>
+      <div class="hint" id="review-note"></div>
       <div class="field field-wide">
         <label for="pname">Название продукта <span class="hint">— для отчёта</span></label>
         <input type="text" id="pname" autocomplete="off" placeholder="Например: «Просеив Ф»" enterkeyhint="next">
@@ -184,9 +184,12 @@
 <div class="wrap view-batch" id="view-batch" role="region" aria-label="Пакетная проверка" hidden>
   <section class="panel">
     <h2 class="step-title" tabindex="-1" id="batch-h">Проверка многих этикеток</h2>
-    <p class="hint batch-intro">Загрузите сразу много этикеток: фото, скриншоты, PDF, документы Word, текстовые файлы или один ZIP-архив.
-      <b>Один файл — один продукт.</b> В архиве или папке <b>одна подпапка — один продукт</b> (например, фото лицевой и оборотной стороны).
-      Несколько скриншотов одного товара можно объединить в очереди кнопкой со стрелкой вверх.</p>
+    <p class="hint batch-intro">Фото, скриншоты, PDF, Word, текст или один ZIP-архив — сразу много этикеток.</p>
+    <ul class="batch-rules">
+      <li><b>Один файл — один продукт.</b></li>
+      <li><b>Одна папка — один продукт</b> (лицевая и оборотная сторона) — в архиве или выбранной папке.</li>
+      <li>Несколько скриншотов одного товара объединяются в очереди кнопкой «Объединить с предыдущим» (стрелка вверх).</li>
+    </ul>
     <div class="dropzone" id="batch-drop">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 10A7.5 7.5 0 0 0 5.3 8 6 6 0 0 0 6 20h13a5 5 0 0 0 .4-10zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
       <b>Перетащите сюда файлы, папку или архив</b>
