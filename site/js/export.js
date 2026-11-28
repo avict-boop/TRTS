@@ -40,7 +40,7 @@
       rows: [...LC].sort((a, b) => lcOrder.indexOf(a.status) - lcOrder.indexOf(b.status)).map((i) => ({
         title: i.title, status: i.status, result: LC_RES[i.status],
         note: i.status === "ok" ? "" : i.message, fix: i.fix || "",
-        basis: (i.basis || "") + (i.verify ? " (текст документа не загружен — пункт уточняется)" : "") + (i.liability ? `. Ответственность: ${i.liability}` : "") })),
+        basis: (i.basis || "") + (i.verify ? " (текст документа не загружен — пункт уточняется)" : ""), liability: i.liability || "" })),
     } : null;
     const withAmount = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
     const date = meta.date || new Date();
@@ -58,7 +58,10 @@
         ["Состав на этикетке", [listed.length ? `${listed.length} в перечне компонентов` : "",
           withAmount.length ? `${withAmount.length} с указанным количеством` : ""].filter(Boolean).join(", ") || "—"],
       ],
-      doses, groups, info, label, fixedText: meta.fixedText || "",
+      doses, groups, info, label,
+      // как в приложении: исправленный текст (вставки и удаления), «исправить вручную», проверка текста ИИ, сомнения ИИ
+      fixed: meta.fixed && meta.fixed.edits ? meta.fixed : null, fixManual: (meta.fixed && meta.fixed.manual) || [],
+      textCheck: meta.textCheck || null, doubts: meta.doubts || [],
       comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
       compsNoAmount: r.ingredients.filter((i) => i.amount == null).map((i) => i.name),
       disclaimer: r.disclaimer, version: meta.version || "",
@@ -124,18 +127,50 @@
     }
     if (m.label) {
       const LCOL = { fail: "warning", advice: "info", info: "info", manual: "muted", ok: "ok" };
-      content.push(h2("Проверка этикетки"), { margin: [0, 0, 0, 6], fontSize: 9.5,
+      const rows = (st) => m.label.rows.filter((x) => st.includes(x.status));
+      const fixBox = (t) => ({ table: { widths: ["*"], body: [[{ stack: [{ text: "Как исправить", fontSize: 8, bold: true, color: hex("muted") }, { text: t, margin: [0, 1, 0, 0] }],
+        fillColor: hex("head"), margin: [8, 5, 8, 6] }]] }, layout: "noBorders", margin: [0, 4, 0, 0] });
+      const item = (x) => ({ margin: [0, 0, 0, 10], unbreakable: true, stack: [
+        { text: [{ text: x.result.toUpperCase() + "  ", bold: true, fontSize: 8, color: hex(LCOL[x.status]) }, { text: x.title, bold: true }] },
+        x.note ? { text: x.note, margin: [0, 2, 0, 0] } : null,
+        x.fix ? fixBox(x.fix) : null,
+        x.basis ? { text: "Основание: " + x.basis, fontSize: 8.5, color: hex("muted"), margin: [0, 3, 0, 0] } : null,
+        x.liability ? { text: "Ответственность: " + x.liability, fontSize: 8.5, color: hex("warning"), margin: [0, 1, 0, 0] } : null,
+      ].filter(Boolean) });
+      content.push(h2("Проверка этикетки"), { margin: [0, 0, 0, 8], fontSize: 9.5,
         text: m.label.summary.flatMap(([t, n], i) => [i ? "     " : "", { text: `${t}: `, color: hex("muted") }, { text: String(n), bold: true }]) });
-      content.push({ table: { headerRows: 1, dontBreakRows: true, widths: [150, 70, "*"],
-        body: [head(["Требование", "Оценка", "Комментарий и как исправить"], () => false),
-          ...m.label.rows.map((x) => [cell(x.title, { bold: x.status === "fail" }),
-            cell(x.result, { bold: true, fontSize: 8.5, color: hex(LCOL[x.status]) }),
-            cell([x.note, x.fix ? { text: (x.note ? "\n" : "") + "Исправление: " + x.fix, italics: true } : "",
-              x.basis ? { text: (x.note || x.fix ? "\n" : "") + x.basis, fontSize: 7.5, color: hex("muted") } : ""], { fontSize: 9 })])] },
-        layout, margin: [0, 0, 0, 6] });
-      if (m.fixedText) content.push({ text: "Исправленный текст этикетки", style: "h3", headlineLevel: 1 },
-        { text: m.fixedText, fontSize: 8.5, margin: [0, 0, 0, 6], color: hex("text") });
+      const need = rows(["fail", "advice", "info"]);
+      if (need.length) content.push({ text: `Нужно исправить (${need.length})`, style: "h3", headlineLevel: 1 }, ...need.map(item));
+      const man = rows(["manual"]);
+      if (man.length) content.push({ text: `Проверьте вручную (${man.length})`, style: "h3", headlineLevel: 1 },
+        { ul: man.map((x) => ({ text: [{ text: x.title + ". ", bold: true }, x.note], margin: [0, 0, 0, 3] })), margin: [0, 0, 0, 6] });
+      const ok = rows(["ok"]);
+      if (ok.length) content.push({ text: [{ text: `Выполнено (${ok.length}): `, bold: true }, ok.map((x) => x.title).join("; ") + "."], fontSize: 9, color: hex("muted"), margin: [0, 2, 0, 8] });
     }
+    if (m.fixed) {
+      content.push(h2("Исправленный текст этикетки"), { text: [
+        { text: "вставлено", bold: true, color: hex("ok"), background: "#" + COLORS.okBg }, " — добавить на этикетку; ",
+        { text: "зачёркнуто", decoration: "lineThrough", color: hex("critical") }, " — убрать. Значения в [квадратных скобках] замените своими."],
+        fontSize: 8.5, color: hex("muted"), margin: [0, 0, 0, 6] },
+        { table: { widths: ["*"], body: [[{ fillColor: "#FAFBFC", margin: [10, 8, 10, 8], fontSize: 9, lineHeight: 1.3,
+          text: m.fixed.segments.map((g) => g.t === "ins" ? { text: g.s, bold: true, color: hex("ok"), background: "#" + COLORS.okBg }
+            : g.t === "del" ? { text: g.s, decoration: "lineThrough", color: hex("critical") } : g.s) }]] }, layout: "noBorders", margin: [0, 0, 0, 6] });
+    }
+    if (m.fixManual.length) content.push({ text: `Исправить вручную (${m.fixManual.length})`, style: "h3", headlineLevel: 1 },
+      { ul: m.fixManual.map((x) => ({ text: [{ text: x.title + ": ", bold: true }, x.message, x.fix ? { text: " Исправление: " + x.fix, italics: true } : ""], margin: [0, 0, 0, 3] })), margin: [0, 0, 0, 6] });
+    if (m.textCheck) {
+      const tc = m.textCheck, n = tc.typos.length + tc.translation.length + tc.unclear.length;
+      content.push(h2("Проверка текста ИИ"), { text: n ? `Замечаний: ${n}${tc.model ? ` (${tc.model})` : ""}. Замечания ИИ — подсказка: проверьте их.` : "Опечаток, расхождений перевода и неясных формулировок не найдено.",
+        fontSize: 9, color: hex("muted"), margin: [0, 0, 0, 6] });
+      if (tc.typos.length) content.push({ text: `Опечатки (${tc.typos.length})`, style: "h3" }, { table: { headerRows: 1, widths: ["*", "*", "*"],
+        body: [head(["Было", "Стало", "Пояснение"], () => false), ...tc.typos.map((t) => [cell({ text: t.wrong, decoration: "lineThrough", color: hex("critical") }),
+          cell({ text: t.right, bold: true, color: hex("ok") }), cell((t.reason || "") + (t.found ? "" : " (в тексте не найдено — исправьте вручную)"), { fontSize: 8.5, color: hex("muted") })])] }, layout, margin: [0, 0, 0, 6] });
+      if (tc.translation.length) content.push({ text: `Перевод (${tc.translation.length})`, style: "h3" }, { ul: tc.translation, margin: [0, 0, 0, 3] },
+        { text: "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2).", fontSize: 8, color: hex("muted"), margin: [0, 0, 0, 6] });
+      if (tc.unclear.length) content.push({ text: `Неясные формулировки (${tc.unclear.length})`, style: "h3" }, { ul: tc.unclear, margin: [0, 0, 0, 6] });
+    }
+    if (m.doubts.length) content.push(h2(`Сомнения ИИ при распознавании (${m.doubts.length})`),
+      { text: "Сверьте эти места с этикеткой — ИИ прочитал их неуверенно.", fontSize: 9, color: hex("muted"), margin: [0, 0, 0, 4] }, { ul: m.doubts, margin: [0, 0, 0, 6] });
     if (m.info.length) content.push(h2(`Справочно (${m.info.length})`), ...m.info.map(finding));
     if (m.comps.length || m.compsNoAmount.length) {
       content.push(h2("Состав, по которому выполнена проверка"));
@@ -236,20 +271,63 @@
     children.push(h2("Нарушения и замечания"));
     if (m.groups.length) for (const g of m.groups) children.push(p(run(`${g.title} (${g.items.length})`), { heading: HeadingLevel.HEADING_3 }), ...g.items.flatMap(finding));
     else children.push(p("По проверенным требованиям нарушений и замечаний нет."));
+    const h3 = (t) => p(run(t), { heading: HeadingLevel.HEADING_3 });
+    const bullet = (runs) => p([run("•  ", { color: COLORS.muted }), ...[].concat(runs).map((r) => (typeof r === "string" ? run(r) : r))], { indent: { left: 240, hanging: 240 }, spacing: { after: 60 } });
     if (m.label) {
       const LCOL = { fail: COLORS.warning, advice: COLORS.info, info: COLORS.info, manual: COLORS.muted, ok: COLORS.ok };
+      const rows = (st) => m.label.rows.filter((x) => st.includes(x.status));
       children.push(h2("Проверка этикетки"),
-        p(m.label.summary.flatMap(([t, n], i) => [run((i ? "      " : "") + t + ": ", { color: COLORS.muted }), run(String(n), { bold: true })]), { spacing: { after: 120 } }));
-      const W = [30, 15, 55];
-      children.push(table([
-        [th("Требование", W[0]), th("Оценка", W[1]), th("Комментарий и как исправить", W[2])],
-        ...m.label.rows.map((x) => [tc(run(x.title, { bold: x.status === "fail" }), { w: W[0] }),
-          tc(run(x.result, { bold: true, size: 18, color: LCOL[x.status] }), { w: W[1] }),
-          tc([...(x.note ? [p(run(x.note, { size: 19 }))] : []), ...(x.fix ? [p(run("Исправление: " + x.fix, { italics: true, size: 19 }))] : []),
-            ...(x.basis ? [p(run(x.basis, { size: 15, color: COLORS.muted }))] : [])], { w: W[2] })])], W, true));
-      if (m.fixedText) children.push(p(run("Исправленный текст этикетки"), { heading: HeadingLevel.HEADING_3 }),
-        ...m.fixedText.split("\n").map((l) => p(run(l, { size: 18 }))));
+        p(m.label.summary.flatMap(([t, n], i) => [run((i ? "      " : "") + t + ": ", { color: COLORS.muted }), run(String(n), { bold: true })]), { spacing: { after: 160 } }));
+      const need = rows(["fail", "advice", "info"]);
+      if (need.length) children.push(h3(`Нужно исправить (${need.length})`));
+      for (const x of need) {
+        children.push(p([run(x.result.toUpperCase() + "  ", { bold: true, size: 16, color: LCOL[x.status] }), run(x.title, { bold: true })], { keepNext: true, spacing: { before: 120, after: 40 } }));
+        if (x.note) children.push(p(run(x.note), { spacing: { after: 60 } }));
+        if (x.fix) children.push(new Table({ width: { size: FULL, type: WidthType.DXA }, columnWidths: [FULL], borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none },
+          rows: [new TableRow({ children: [new TableCell({ width: { size: FULL, type: WidthType.DXA }, shading: shade(COLORS.head), margins: { top: 80, bottom: 80, left: 140, right: 140 },
+            children: [p(run("Как исправить", { bold: true, size: 16, color: COLORS.muted })), p(run(x.fix))] })] })] }));
+        if (x.basis) children.push(p(run("Основание: " + x.basis, { size: 17, color: COLORS.muted }), { spacing: { before: 60, after: 20 } }));
+        if (x.liability) children.push(p(run("Ответственность: " + x.liability, { size: 17, color: COLORS.warning }), { spacing: { after: 60 } }));
+      }
+      const man = rows(["manual"]);
+      if (man.length) children.push(h3(`Проверьте вручную (${man.length})`), ...man.map((x) => bullet([run(x.title + ". ", { bold: true }), x.note])));
+      const ok = rows(["ok"]);
+      if (ok.length) children.push(p([run(`Выполнено (${ok.length}): `, { bold: true, color: COLORS.muted }), run(ok.map((x) => x.title).join("; ") + ".", { color: COLORS.muted, size: 18 })], { spacing: { before: 120 } }));
     }
+    if (m.fixed) {
+      children.push(h2("Исправленный текст этикетки"),
+        p([run("вставлено", { bold: true, color: COLORS.ok, shading: { type: ShadingType.CLEAR, color: "auto", fill: COLORS.okBg } }), run(" — добавить на этикетку; ", { color: COLORS.muted, size: 18 }),
+          run("зачёркнуто", { strike: true, color: COLORS.critical }), run(" — убрать. Значения в [квадратных скобках] замените своими.", { color: COLORS.muted, size: 18 })], { spacing: { after: 120 } }));
+      // отрезки → абзацы (перевод строки начинает новый абзац), вставки подсвечены, удалённое зачёркнуто
+      let line = [];
+      const flush = () => { children.push(p(line.length ? line : [run("")], { spacing: { after: 20 } })); line = []; };
+      for (const g of m.fixed.segments) {
+        g.s.split("\n").forEach((piece, i) => {
+          if (i) flush();
+          if (!piece) return;
+          line.push(g.t === "ins" ? run(piece, { bold: true, color: COLORS.ok, shading: { type: ShadingType.CLEAR, color: "auto", fill: COLORS.okBg }, size: 19 })
+            : g.t === "del" ? run(piece, { strike: true, color: COLORS.critical, size: 19 }) : run(piece, { size: 19 }));
+        });
+      }
+      if (line.length) flush();
+    }
+    if (m.fixManual.length) children.push(h3(`Исправить вручную (${m.fixManual.length})`),
+      ...m.fixManual.map((x) => bullet([run(x.title + ": ", { bold: true }), x.message, ...(x.fix ? [run(" Исправление: " + x.fix, { italics: true })] : [])])));
+    if (m.textCheck) {
+      const t = m.textCheck, n = t.typos.length + t.translation.length + t.unclear.length;
+      children.push(h2("Проверка текста ИИ"), p(run(n ? `Замечаний: ${n}${t.model ? ` (${t.model})` : ""}. Замечания ИИ — подсказка: проверьте их.` : "Опечаток, расхождений перевода и неясных формулировок не найдено.", { color: COLORS.muted, size: 18 }), { spacing: { after: 120 } }));
+      if (t.typos.length) {
+        const W = [30, 30, 40];
+        children.push(h3(`Опечатки (${t.typos.length})`), table([[th("Было", W[0]), th("Стало", W[1]), th("Пояснение", W[2])],
+          ...t.typos.map((x) => [tc(run(x.wrong, { strike: true, color: COLORS.critical }), { w: W[0] }), tc(run(x.right, { bold: true, color: COLORS.ok }), { w: W[1] }),
+            tc(run((x.reason || "") + (x.found ? "" : " (в тексте не найдено — исправьте вручную)"), { size: 18, color: COLORS.muted }), { w: W[2] })])], W, true));
+      }
+      if (t.translation.length) children.push(h3(`Перевод (${t.translation.length})`), ...t.translation.map((x) => bullet(x)),
+        p(run("Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2).", { size: 16, color: COLORS.muted })));
+      if (t.unclear.length) children.push(h3(`Неясные формулировки (${t.unclear.length})`), ...t.unclear.map((x) => bullet(x)));
+    }
+    if (m.doubts.length) children.push(h2(`Сомнения ИИ при распознавании (${m.doubts.length})`),
+      p(run("Сверьте эти места с этикеткой — ИИ прочитал их неуверенно.", { size: 18, color: COLORS.muted })), ...m.doubts.map((x) => bullet(x)));
     if (m.info.length) children.push(h2(`Справочно (${m.info.length})`), ...m.info.flatMap(finding));
     if (m.comps.length || m.compsNoAmount.length) {
       children.push(h2("Состав, по которому выполнена проверка"));

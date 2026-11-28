@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.30";
+  const APP_VERSION = "2026-11-28.31";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1848,7 +1848,18 @@
     return null;
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(),
-    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixedText: fixedTextFor(report, lastProduct, labelTypos) });
+    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, labelTypos),
+    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts() });
+  /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
+  function aiDoubts() {
+    if (!currentAI || !currentAI.checks) return [];
+    return [...new Set(currentAI.checks.filter((c) => c.level === "warning").map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
+  }
+  /** Исправленный текст этикетки для отчёта: отрезки (вставки, удаления) и «исправить вручную». */
+  function fixedFor(r, product, typos = []) {
+    if (!r || !product || !window.BadLabelFix) return null;
+    return BadLabelFix.build(product.label_text, r.label_checks, { ingredients: product.ingredients, typos });
+  }
   /** Исправленный текст этикетки для отчёта (если есть что исправить). */
   function fixedTextFor(r, product, typos = []) {
     if (!r || !product || !window.BadLabelFix) return "";
@@ -1935,16 +1946,35 @@
     (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(go);
   }
 
+  /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
+  function reportMarkdown() {
+    const out = [BadEngine.toMarkdown(report)];
+    const fx = fixedFor(report, lastProduct, labelTypos);
+    if (fx && fx.edits) out.push("", "## Исправленный текст этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
+      fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
+    if (fx && fx.manual.length) out.push("", "### Исправить вручную", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
+    if (aiText && aiText.data) {
+      const d = aiText.data;
+      out.push("", "## Проверка текста ИИ", "");
+      if (d.typos.length) out.push("**Опечатки:**", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""}`), "");
+      if (d.translation.length) out.push("**Перевод:**", ...d.translation.map((x) => `- ${x}`), "");
+      if (d.unclear.length) out.push("**Неясные формулировки:**", ...d.unclear.map((x) => `- ${x}`), "");
+      if (!d.typos.length && !d.translation.length && !d.unclear.length) out.push("Замечаний нет.");
+    }
+    const dbt = aiDoubts();
+    if (dbt.length) out.push("", "## Сомнения ИИ при распознавании", "", ...dbt.map((x) => `- ${x}`));
+    return out.join("\n");
+  }
   async function shareReport() {
     if (navigator.share && navigator.canShare) return exportReport("pdf", true);
-    const md = BadEngine.toMarkdown(report);
+    const md = reportMarkdown();
     try {
       await navigator.clipboard.writeText(md);
       showError(""); $("export-status").textContent = "Отчёт скопирован в буфер обмена.";
     } catch { downloadReport(); }
   }
   function downloadReport() {
-    const a = el("a", { href: URL.createObjectURL(new Blob([BadEngine.toMarkdown(report)], { type: "text/markdown" })),
+    const a = el("a", { href: URL.createObjectURL(new Blob([reportMarkdown()], { type: "text/markdown" })),
       download: "анализ-бад.md" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -1972,7 +2002,7 @@
     extractWithAI, productFromAI, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
-    dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor,
+    dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey: () => $("ai-key").value.trim(),
     setAiKey: (k) => { $("ai-key").value = k; store.set("aiKey", k); },

@@ -336,7 +336,8 @@
           st.textContent = `Готовлю отчёты PDF: ${n + 1} из ${done.length}…`;
           const meta = { product: it.product.name !== "Без названия" ? it.product.name : it.name, summary: A().summaryOf(it.report) + ".",
             source: it.note || "Пакетная проверка", version: A().version, registry: A().registryFact(it.registry),
-            perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf, fixedText: A().fixedTextFor(it.report, it.product) };
+            perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf, fixed: A().fixedFor(it.report, it.product),
+            doubts: it.ai ? [...new Set((it.ai.checks || []).filter((c) => c.level === "warning").map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))] : [] };
           const { blob, name: fn } = await BadExport.toPdf(it.report, meta);
           let file = `${String(n + 1).padStart(3, "0")} ${fn.replace(/^Отчёт БАД - /, "")}`;
           while (used.has(file)) file = file.replace(/\.pdf$/, " (2).pdf");
