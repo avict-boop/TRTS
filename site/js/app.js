@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.17";
+  const APP_VERSION = "2026-11-28.18";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -953,6 +953,35 @@
     row.querySelector(".c-name").addEventListener("input", countComps);
     return row;
   }
+  /** Перечень состава («Состав: инозит; тримагния цитрат; …») — без количеств по определению: количества стоят в таблице.
+      У каждого компонента — что с ним: количество есть в таблице / вспомогательное вещество / действительно не указано. */
+  function annotateList() {
+    if (!engine) return;
+    const tech = new RegExp(window.BAD.data.rules.tech_function.pattern, "iu");
+    const head = (name) => name.replace(/\s*[([].*$/s, "").trim() || name;
+    const nutrientOf = (name) => engine.findNutrient(head(name)) || engine.findNutrient(name);
+    const inTable = new Map(), byName = new Map(), low = (x) => head(x).toLowerCase().replace(/ё/g, "е");
+    for (const r of $("comp-list").children) {
+      const name = r.querySelector(".c-name").value, n = nutrientOf(name);
+      const line = `${name} ${r.querySelector(".c-amount").value} ${r.querySelector("select").value}`.trim();
+      if (n && !inTable.has(n.id)) inTable.set(n.id, line);
+      if (!byName.has(low(name))) byName.set(low(name), line);   // вещества вне справочника норм (глутатион)
+    }
+    let ok = 0, aux = 0, miss = 0;
+    for (const r of $("comp-list-2").children) {
+      r.querySelector(".c-note")?.remove();
+      const name = r.querySelector(".c-name").value, n = nutrientOf(name);
+      let note = null;
+      if (tech.test(name) || (n && n.min_15 === false && !inTable.has(n.id))) { note = el("small", { class: "c-note aux" }, "вспомогательное вещество"); aux++; }
+      else if (n && inTable.has(n.id)) { note = el("small", { class: "c-note ok" }, `✓ в таблице: ${inTable.get(n.id)}`); ok++; }
+      else if (byName.has(low(name))) { note = el("small", { class: "c-note ok" }, `✓ в таблице: ${byName.get(low(name))}`); ok++; }
+      else if (n) { note = el("small", { class: "c-note warn" }, `⚠ ${n.name}: количество не указано`); miss++; }
+      if (note) r.append(note);
+    }
+    $("comp-more-sum").textContent = [ok ? `${ok} — количество в таблице` : "", aux ? `${aux} вспомогательных` : "",
+      miss ? `${miss} без количества` : ""].filter(Boolean).join(", ") || "— строка «Состав:», количества — в таблице выше";
+    if (miss) $("comp-more").open = true;
+  }
   const countComps = () => {
     $("comp-count").textContent = `(${$("comp-list").children.length})`;
     $("comp-more-count").textContent = `(${$("comp-list-2").children.length})`;
@@ -994,6 +1023,7 @@
     $("comp-list-2").replaceChildren(...product.ingredients.filter((i) => i.amount == null).map(compRow));
     $("comp-more").open = !$("comp-list").children.length;
     countComps();
+    annotateList();
     const secs = splitSections(text, block === text ? "" : block);
     $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";

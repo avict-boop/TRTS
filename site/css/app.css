@@ -499,3 +499,10 @@ body:not(.view-check) .debug { display: none; }
 .b-join::before { content: ""; width: 22px; height: 22px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3 6 9h4v4h4V9h4l-6-6zM4 15h16v2H4v-2zm0 4h16v2H4v-2z'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3 6 9h4v4h4V9h4l-6-6zM4 15h16v2H4v-2zm0 4h16v2H4v-2z'/%3E%3C/svg%3E") center / contain no-repeat; }
+/* перечень состава: что с каждым компонентом */
+.comp-row .c-note { grid-column: 1 / -1; font-size: 12.5px; margin: -2px 4px 2px; }
+.c-note.ok { color: var(--ok); } .c-note.aux { color: var(--muted); } .c-note.warn { color: var(--warn); font-weight: 600; }
+/* перечень состава: без полей количества (они в таблице выше) — название, отметка, удалить */
+.comp-list-plain .comp-row { grid-template-columns: minmax(0, 1fr) 2.6em; }
+.comp-list-plain .comp-row .c-amount, .comp-list-plain .comp-row select, .comp-list-plain .comp-row .c-pct { display: none; }
+@media (max-width: 520px) { .comp-list-plain .comp-row { grid-template-columns: minmax(0, 1fr) 2.6em; } .comp-list-plain .comp-row .c-name { grid-column: auto; } }
