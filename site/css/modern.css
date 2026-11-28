@@ -203,3 +203,35 @@ details[open] > .lc-row .lc-chev { transform: rotate(-135deg); margin-top: 11px;
 .appbar-logo { width: 30px; height: 30px; flex: none; margin: 0 2px 0 4px; border-radius: 7px; }
 #nav-back:not([hidden]) + .appbar-logo { display: none; }
 @media (min-width: 900px) { .appbar-logo { display: none; } }
+
+/* ---------- результат: сначала главное ---------- */
+/* вердикт и метки — обычным регистром, а не капсом */
+.verdict-title { text-transform: lowercase; }
+.verdict-title::first-letter { text-transform: uppercase; }
+.finding .tag { display: inline-block; text-transform: lowercase; font-size: 13px; letter-spacing: 0; }
+.finding .tag::first-letter { text-transform: uppercase; }
+/* сводка «Что исправить» — строки с переходом к разделу */
+.fix-sum { list-style: none; margin: 18px 0 4px; padding: 0; background: var(--surface); border-radius: 14px; overflow: hidden; }
+.fix-sum li + li { border-top: 1px solid var(--hair); }
+.fix-row { width: 100%; display: grid; grid-template-columns: 18px minmax(0, 1fr) 14px; gap: 10px; align-items: center; min-height: 52px; padding: 12px 16px;
+  border: 0; background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.fix-row:hover { background: var(--surface-2); }
+.fix-row .lc-dot { margin: 0 0 0 4px; }
+.fix-crit .lc-dot { background: var(--crit); } .fix-warn .lc-dot { background: var(--warn); }
+.fix-chev { width: 8px; height: 8px; border-right: 2px solid var(--line-strong); border-top: 2px solid var(--line-strong); transform: rotate(45deg); }
+.dose-basis { margin-top: 6px; }
+/* «Подробности проверки» */
+.more-box h4 { margin: 14px 0 6px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.more-box .findings { margin: 0 -16px; border-radius: 0; background: transparent; }
+.plain-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 15px; }
+/* шкала шагов остаётся и на результате: с неё можно вернуться на любой этап */
+@media (max-width: 899px) { body.at-step-4 .wizard .steps { margin-bottom: 8px; } }
+button.appbar-act { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; }
+.lc-extra { margin-bottom: 10px; }
+/* шаг «Текст» на телефоне: строка вещества компактнее — название текстом, поля в одну линию */
+@media (max-width: 520px) {
+  .comp-row { padding: 8px 12px 10px; gap: 6px; }
+  .comp-row .c-name { background: transparent !important; border-color: transparent !important; padding: 4px 0; min-height: 32px; font-size: 16px; }
+  .comp-row .c-name:focus { background: var(--surface-2) !important; padding: 4px 8px; }
+  .comp-row input:not(.c-name), .comp-row select { min-height: 40px; }
+}

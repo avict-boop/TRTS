@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.32";
+  const APP_VERSION = "2026-11-28.34";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -681,6 +681,7 @@
       this.view = view;
       for (const v of ["check", "batch", "ref", "history", "settings"]) document.body.classList.toggle("view-" + v, v === view);
       $("bar-settings").classList.toggle("on", view === "settings");
+      if (view !== "check") $("bar-share").hidden = true;
       if (view === "check") showStep(curStep);
       else if (view === "batch") { this.setBar("Пакетная проверка", null); document.title = "Пакетная проверка — Анализатор БАД"; window.BadBatch && window.BadBatch.onShow(); }
       else if (view === "history") { this.setBar("История", null); renderHistory(); document.title = "История — Анализатор БАД"; }
@@ -688,6 +689,7 @@
     },
   };
   $("nav-back").addEventListener("click", () => APP.back && APP.back());
+  $("bar-share").addEventListener("click", () => report && shareReport());
   addEventListener("scroll", () => document.querySelector(".appbar").classList.toggle("scrolled", scrollY > 4), { passive: true });
 
   // ---------- фото к истории: IndexedDB на устройстве, зашифрованные копии на сервере ---------
@@ -964,6 +966,7 @@
       li.firstElementChild.setAttribute("aria-current", k === n ? "step" : "false");
     }
     $("photo-open-3").hidden = !photoUrl;
+    $("bar-share").hidden = !(n === 4 && report && APP.view === "check");
     if (APP.view === "check") APP.setBar(STEP_TITLES[n], n > 1 ? () => { const k = n - 1; showStep(k); focusStep(k); } : null);
     dbg(`Шаг ${n}`);
   }
@@ -1630,19 +1633,19 @@
         el("summary", { class: "lc-row" }, ...head, el("span", { class: "lc-chev", "aria-hidden": "true" })),
         el("div", { class: "lc-more" }, ...more)));
   }
-  function labelSection(r) {
+  function labelSection(r, extra = []) {
     const all = (r.label_checks || []).filter((i) => i.status !== "na");
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
     const WORDS = { fail: ["ошибка", "ошибки", "ошибок"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вручную", "вручную", "вручную"], ok: ["выполнено", "выполнено", "выполнено"] };
     const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
-    const nodes = [el("h3", { class: "grp-title", id: "lc-h" }, "Проверка этикетки", " ",
-      el("span", { class: "count " + (fails.length ? "c-warning" : "c-ok") }, String(fails.length))),
+    const nodes = [el("h3", { class: "grp-title", id: "lc-h", tabindex: "-1" }, "Проверка этикетки"),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
     const main = [...fails, ...advice, ...info];
+    if (extra.length) nodes.push(el("ul", { class: "findings lc-extra" }, ...extra.map(findingCard)));
     if (main.length) nodes.push(el("ul", { class: "lc-list" }, ...main.map(lcItem)));
-    else nodes.push(el("p", { class: "hint" }, "Все требования, которые можно проверить по тексту, выполнены."));
+    else if (!extra.length) nodes.push(el("p", { class: "hint" }, "Все требования, которые можно проверить по тексту, выполнены."));
     if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверьте вручную (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
     if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Выполнено (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
     nodes.push(fixedLabelBox(r));
@@ -1758,6 +1761,9 @@
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
     if (photoBtn) nodes.push(el("div", { class: "photo-check" }, photoBtn, el("span", { class: "hint" }, "Цифры не совпадают с этикеткой? Исправьте их на шаге «Текст».")));
 
+    // превышение нормы показывается карточкой дозы — замечание о нём в «Состав и дозы» не дублируется
+    const OVER_RE = /^over_upper(_sex)?:/;
+    const overBasis = Object.fromEntries(r.findings.filter((f) => OVER_RE.test(f.code)).map((f) => [f.code.split(":")[1], f.basis]));
     const doseItem = (n) => {
         const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
         return (el("li", { class: "dose" + (isOver ? " is-over" : "") },
@@ -1773,29 +1779,44 @@
           el("div", { class: "sub" },
             `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
             (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
-              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`)))));
+              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`))),
+          isOver && overBasis[n.nutrient_id] ? el("div", { class: "sub dose-basis" }, "Основание: " + overBasis[n.nutrient_id]) : null));
     };
     const sorted = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper);
     const restDoses = sorted.filter((n) => !(n.ratio_upper > 1));
-    if (over.length) nodes.push(el("h3", {}, "Превышение норм"), el("ul", { class: "doses" }, ...over.sort((a, b) => b.ratio_upper - a.ratio_upper).map(doseItem)));
-
     // замечания по группам; маркировка — компактным списком
     const by = Object.fromEntries([...GROUPS.map(([k]) => [k, []]), ["info", []]]);
-    for (const f of r.findings) by[groupOf(f)].push(f);
+    for (const f of r.findings) if (!(OVER_RE.test(f.code) && over.some((n) => f.code.endsWith(":" + n.nutrient_id)))) by[groupOf(f)].push(f);
+
+    // сводка «Что исправить»: по разделам, с переходом к разделу (сначала главное, подробности — ниже)
+    const lcSet = new Set((r.label_checks || []).map((i) => i.id));
+    const lcFails = (r.label_checks || []).filter((i) => i.status === "fail").length + by.label.filter((f) => !lcSet.has(f.code) && f.level !== "info").length;
+    const sumRows = [
+      over.length ? ["crit", `Превышена норма: ${over.map((n) => n.name).join(", ")}`, "sec-doses"] : null,
+      by.composition.length ? [by.composition.some((f) => f.level === "critical") ? "crit" : "warn", `Состав и дозы: ${plural(by.composition.length, "замечание", "замечания", "замечаний")}`, "sec-comp"] : null,
+      by.claims.length ? ["crit", "Недопустимые заявления на этикетке", "sec-claims"] : null,
+      lcFails ? ["warn", `Этикетка: ${plural(lcFails, "замечание", "замечания", "замечаний")}`, "lc-h"] : null,
+      by.sgr.length ? ["warn", "Государственная регистрация (СГР): проверьте", "sec-sgr"] : null,
+    ].filter(Boolean);
+    if (sumRows.length) nodes.push(el("ul", { class: "fix-sum", "aria-label": "Что исправить" }, ...sumRows.map(([lv, t, id]) =>
+      el("li", {}, el("button", { type: "button", class: "fix-row fix-" + lv, onclick: () => { const h = $(id); if (h) { scrollToEl(h); h.focus && h.focus({ preventScroll: true }); } } },
+        el("span", { class: "lc-dot", "aria-hidden": "true" }), el("span", {}, t), el("span", { class: "fix-chev", "aria-hidden": "true" }))))));
+
+    if (over.length) nodes.push(el("h3", { class: "grp-title", id: "sec-doses", tabindex: "-1" }, "Превышение норм"),
+      el("ul", { class: "doses" }, ...over.sort((a, b) => b.ratio_upper - a.ratio_upper).map(doseItem)));
     for (const [key, title] of GROUPS) {
       const items = by[key];
       if (!items.length) continue;
-      const nCrit = items.filter((f) => f.level === "critical").length;
-      const head = el("h3", { class: "grp-title" }, title, " ",
-        el("span", { class: "count " + (nCrit ? "c-critical" : "c-warning") }, String(items.length)));
+      const head = el("h3", { class: "grp-title", id: { composition: "sec-comp", claims: "sec-claims", sgr: "sec-sgr", label: "sec-label" }[key], tabindex: "-1" }, title);
       if (key === "label") {
-        if (!(r.label_checks || []).length) nodes.push(head, el("ul", { class: "label-list" }, ...items.map((f) => el("li", { class: "f-" + f.level },
-          el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message, el("small", {}, f.basis || ""))))));
+        // замечания по этикетке вне списка требований (сверка % АУП, язык…) — показываются в разделе «Проверка этикетки»
+        if (!(r.label_checks || []).length) nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       } else {
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
-    nodes.push(...labelSection(r));
+    const lcIds = new Set((r.label_checks || []).map((i) => i.id));
+    nodes.push(...labelSection(r, by.label.filter((f) => !lcIds.has(f.code))));
     const reg = registryCard();
     if (reg) nodes.push(...reg);
     if (currentAI) nodes.push(aiCard(currentAI));
@@ -1806,15 +1827,13 @@
     }
     const LABEL_IDS = new Set((r.label_checks || []).map((i) => i.id));
     const infoList = by.info.filter((f) => f.level === "info" && !LABEL_IDS.has(f.code));
-    if (infoList.length) {
-      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочно (${infoList.length})`),
-        el("ul", { class: "findings" }, ...infoList.map(findingCard))));
-    }
     const withAmt = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
-    if (withAmt.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Количества на приём (${withAmt.length})`),
-      el("ul", {}, ...withAmt.map((i) => el("li", {}, `${i.name} — ${fmtNum(i.amount)} ${i.unit}` + (i.label_pct != null ? ` (${fmtNum(i.label_pct)}% АУП)` : ""))))));
-    if (listed.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Перечень компонентов на этикетке (${listed.length})`),
-      el("p", { class: "comp-plain" }, listed.map((i) => i.name).join(", ") + ".")));
+    const more = [
+      infoList.length ? [el("h4", {}, "Справочно"), el("ul", { class: "findings" }, ...infoList.map(findingCard))] : [],
+      withAmt.length ? [el("h4", {}, "Количества на приём"), el("ul", { class: "plain-list" }, ...withAmt.map((i) => el("li", {}, `${i.name} — ${fmtNum(i.amount)} ${i.unit}` + (i.label_pct != null ? ` (${fmtNum(i.label_pct)}% АУП)` : ""))))] : [],
+      listed.length ? [el("h4", {}, "Перечень компонентов на этикетке"), el("p", { class: "comp-plain" }, listed.map((i) => i.name).join(", ") + ".")] : [],
+    ].flat();
+    if (more.length) nodes.push(el("details", { class: "info-box more-box" }, el("summary", {}, "Подробности проверки"), ...more));
     nodes.push(el("div", { class: "export" },
       el("h3", {}, "Отчёт"),
       el("div", { class: "export-btns" },
