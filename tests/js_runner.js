@@ -11,11 +11,14 @@ const out = cases.map((c) => {
   const text = c.ocr ? engine.fixOcrText(c.text) : c.text;
   const p = engine.productFromText(text, { units_per_day: c.units_per_day ?? 1,
     label_text: c.label_text ?? text });
+  if (c.name) p.name = c.name;
+  p.facts = c.facts || null;
   const r = engine.analyze(p);
   return { verdict: r.verdict, codes: r.findings.map((f) => f.code).sort(),
     fixed: text,
     ingredients: p.ingredients.map((i) => [i.name, i.amount, i.unit, i.label_pct ?? null]),
     nutrients: r.nutrients.map((n) => [n.nutrient_id, +n.daily_amount.toFixed(6)]),
-    messages: r.findings.map((f) => f.message).sort() };
+    messages: r.findings.map((f) => f.message).sort(),
+    label: r.label_checks.map((i) => [i.id, i.status, i.message, i.fix]) };
 });
 process.stdout.write(JSON.stringify(out));

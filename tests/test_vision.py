@@ -81,7 +81,8 @@ def test_ai_transcript_of_real_label():
     crit = {f.code for f in r.findings if f.level == Level.CRITICAL}
     assert crit == {"over_upper:inositol", "over_upper:vit_b12"}, [f.code for f in r.findings]
     warn = [f.code for f in r.findings if f.level == Level.WARNING]
-    assert warn == ["label_pct_mismatch:vit_c"], warn          # 225% АУП на этикетке, по действующему АУП 90 мг — 200%
+    # 225% АУП на этикетке, по действующему АУП 90 мг — 200%; стевиогликозиды без надписи «содержит подсластитель» (ТР ТС 029, ст. 9)
+    assert warn == ["label_pct_mismatch:vit_c", "warn_sweetener"], warn
     assert "no_amount" not in {f.code for f in r.findings}     # кальция фосфат — агент антислеживающий, не источник Ca
     pct = {i.name: i.label_pct for i in product_from_text(AI_TEXT).ingredients if i.amount is not None}
     assert pct["Витамин E"] == 80 and pct["Витамин D3"] == 150

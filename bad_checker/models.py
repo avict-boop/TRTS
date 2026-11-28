@@ -46,6 +46,8 @@ class Product:
     label_text: str = ""
     # Для кого продукт: None — определить по тексту этикетки; иначе {"kind": "adult"|"child"|"sport", "min_age": …}
     audience: Optional[dict] = None
+    # Что видно на изображении упаковки (от ИИ): {"eac": "есть"|"нет"|"не видно", "datamatrix": …}
+    facts: Optional[dict] = None
 
 
 @dataclass
@@ -126,6 +128,8 @@ class Report:
     product: Product
     findings: list[Finding] = field(default_factory=list)
     nutrients: list[NutrientResult] = field(default_factory=list)
+    # проверка этикетки по списку требований (labelcheck.py)
+    label_checks: list[dict] = field(default_factory=list)
 
     @property
     def verdict(self) -> str:

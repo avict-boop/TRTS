@@ -71,6 +71,7 @@ def to_dict(report: Report) -> dict:
         "ingredients": [{"name": i.name, "amount": i.amount, "unit": i.unit} for i in p.ingredients],
         "nutrients": [n.to_dict() for n in report.nutrients],
         "findings": [f.to_dict() for f in _sorted(report)],
+        "label_checks": report.label_checks,
         "disclaimer": DISCLAIMER,
     }
 

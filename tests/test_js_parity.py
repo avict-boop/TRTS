@@ -58,17 +58,32 @@ CASES = [
     {"text": "Состав:\nВитамин D3 10 мкг\nЖелезо 12 мг\nХрома трикарбонат 50 мкг\nРекомендации по применению: детям от 3 до 7 лет по 1 таблетке в день."},
     {"text": "Цинк 3 мг", "label_text": "Детям с 6 месяцев по 1 саше"},
     {"text": ""},
+    # проверка этикетки: подсластители, аспартам, красители, импортёр, наименование, основа дозировки, функции добавок
+    {"text": "Состав: ксилит, аспартам (E951), краситель тартразин E102, E551, магния стеарат (агент антислеживающий), витамин C 100 мг",
+     "name": "Магний B6 Форте", "label_text": "Состав: ксилит, аспартам (E951), краситель тартразин E102, E551, витамин C 100 мг. "
+     "Содержание в 2 таблетках: витамин C 100 мг. Принимать по 1 таблетке 1 раз в день. Изготовитель: Nutra Ltd, Istanbul, Turkey. "
+     "Срок годности. Хранить в недоступном для детей месте. Клинически доказано, рекомендовано врачами. БАД."},
+    {"text": "Состав: мальтит, сукралоза, стевиол гликозиды, E129, лактоза, соевый лецитин (эмульгатор), Витамин D3 10 мкг",
+     "name": "Vitamin D3 Kids", "facts": {"eac": "нет", "datamatrix": "есть"},
+     "label_text": "Состав: мальтит, сукралоза, стевиол гликозиды, E129, лактоза, соевый лецитин (эмульгатор). Содержит подсластители. "
+     "При чрезмерном употреблении может оказывать слабительное действие. Содержит краситель, который может оказывать отрицательное "
+     "влияние на активность и внимание детей. Изготовитель: Хелс Лаб ГмбХ, Германия. Импортёр: ООО «Ромашка», Россия. "
+     "Дата изготовления: 01.2026. Годен до: см. на дне упаковки. Хранить при температуре не выше 25 °C. Содержание в 2 капсулах; по 2 капсулы в день."},
 ]
 
 
 def python_result(c):
     text = fix_ocr_text(c["text"]) if c.get("ocr") else c["text"]
     p = product_from_text(text, units_per_day=c.get("units_per_day", 1), label_text=c.get("label_text"))
+    if c.get("name"):
+        p.name = c["name"]
+    p.facts = c.get("facts")
     r = analyze(p)
     return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],
             "nutrients": [[n.nutrient_id, round(n.daily_amount, 6)] for n in r.nutrients],
-            "messages": sorted(f.message for f in r.findings)}
+            "messages": sorted(f.message for f in r.findings),
+            "label": [[i["id"], i["status"], i["message"], i["fix"]] for i in r.label_checks]}
 
 
 @pytest.mark.skipif(NODE is None, reason="Node.js не установлен")
@@ -84,3 +99,4 @@ def test_js_engine_matches_python():
         assert js_r["nutrients"] == py_r["nutrients"], case["text"][:60]
         assert js_r["verdict"] == py_r["verdict"]
         assert js_r["messages"] == py_r["messages"], case["text"][:60]
+        assert js_r["label"] == py_r["label"], case["text"][:60]

@@ -10,6 +10,7 @@ from pathlib import Path
 from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, pct, round_half_up, times
 from .parser import normalize
 from . import sgr
+from .labelcheck import LabelChecker
 
 log = logging.getLogger("bad_checker.analyzer")
 
@@ -37,7 +38,6 @@ MINERALS_ALL = MINERALS | {"potassium", "sodium", "silicon", "cobalt", "fluorine
 COMPOUND_MARKERS = tuple(_RULES["compound_markers"])
 ELEMENTAL_MARKERS = tuple(_RULES["elemental_markers"])
 # Обязательные элементы маркировки БАД (ТР ТС 022/2011 ст. 4.4, ТР ТС 021/2011 и др.)
-LABEL_REQUIREMENTS = [(r["code"], r["patterns"], r["message"], r["basis"]) for r in _RULES["label_requirements"]]
 # БАД не может позиционироваться как лекарство (ТР ТС 022/2011 ст. 4.4; 38-ФЗ «О рекламе» ст. 25)
 MEDICAL_CLAIMS = _RULES["medical_claims"]
 SPORT_SKIP = {"label_bad_status", "label_not_drug", "label_scope"}   # для СПП — требования ТР ТС 027/2012
@@ -254,7 +254,7 @@ class Analyzer:
 
         self._check_full_text(product, report)
         if product.label_text:
-            self._check_label(product.label_text, report)
+            self._check_label(product.label_text, report, product)
         else:
             report.findings.append(Finding(Level.INFO, "label_missing",
                                            "Текст этикетки не передан — проверка маркировки не выполнялась"))
@@ -647,7 +647,8 @@ class Analyzer:
                 basis=item["basis"]))
 
     # --- маркировка ---------------------------------------------------------
-    def _check_label(self, label: str, report: Report) -> None:
+    def _check_label(self, label: str, report: Report, product: Product | None = None) -> None:
+        product = product or Product(label_text=label)
         text = normalize(label)
         letters = re.findall(r"[^\W\d_]", text)
         if len(letters) >= 40 and sum("а" <= c <= "я" for c in letters) / len(letters) < 0.3:
@@ -657,13 +658,15 @@ class Analyzer:
                 "должна быть на русском языке (допускается наклейка-перевод)",
                 basis=_RULES["label_not_russian_basis"]))
         sport = getattr(self, "_aud", {}).get("kind") == "sport"
-        for code, patterns, message, basis in LABEL_REQUIREMENTS:
-            if sport and code in SPORT_SKIP:
-                continue
-            hit = next((m for p in patterns for m in [re.search(p, text)] if m), None)
-            log.debug("Маркировка %s: %s", code, f"есть («{hit.group(0)}»)" if hit else "НЕ НАЙДЕНО")
-            if not hit:
-                report.findings.append(Finding(Level.WARNING, code, message, basis=basis))
+        # список требований к этикетке (rules.json → label_check): ✓ / ✗ / ? с основанием и исправлением
+        items = _label_checker().check(label, product, getattr(self, "_aud", {"kind": "adult"}), skip=SPORT_SKIP if sport else ())
+        report.label_checks = items
+        for it in items:
+            log.debug("Этикетка %s: %s%s", it["id"], it["status"], f" («{it['evidence']}»)" if it["evidence"] else "")
+            if it["status"] == "fail":
+                report.findings.append(Finding(Level.WARNING, it["id"], it["message"], basis=it["basis"]))
+            elif it["status"] in ("advice", "info"):
+                report.findings.append(Finding(Level.INFO, it["id"], it["message"], basis=it["basis"]))
         # БАД: для биологически активных компонентов — % от суточной потребности
         actives = [n for n in report.nutrients if (find_nutrient(n.ingredient) or {}).get("min_15")]
         if actives:
@@ -711,6 +714,11 @@ class Analyzer:
                     f"СГР {n.raw} ({country}, выдано {n.month:02d}.{n.year}) — формат корректен. "
                     f"Действительность сверьте в Едином реестре ЕАЭС: {sgr.REGISTRY_URL}",
                     basis="ТР ТС 021/2011, ст. 24"))
+
+
+@lru_cache(maxsize=None)
+def _label_checker() -> LabelChecker:
+    return LabelChecker(_RULES, match_nutrient, _TECH_FUNCTION_RE)
 
 
 def analyze(product: Product) -> Report:
