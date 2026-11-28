@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Анализатор БАД</title>
+  <defs><clipPath id="cap"><rect x="152" y="352" width="720" height="320" rx="160"/></clipPath></defs>
+  <rect width="1024" height="1024" rx="230" fill="#0d4a8c"/>
+  <g transform="rotate(-45 512 512)">
+    <g clip-path="url(#cap)"><rect x="152" y="352" width="360" height="320" fill="#fff"/><rect x="512" y="352" width="360" height="320" fill="#7fb4f5"/></g>
+    <path d="M262 517 l60 60 l116 -126" transform="rotate(45 347 512)" fill="none" stroke="#0d4a8c" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
