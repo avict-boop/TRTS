@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.28";
+  const APP_VERSION = "2026-11-28.29";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1612,24 +1612,31 @@
     try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
     catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
   }
+  /** Пункт проверки этикетки: строка (статус, название, суть); исправление, основание и ответственность — по нажатию. */
   function lcItem(it) {
+    const msg = it.status === "ok" ? (it.evidence ? "«" + it.evidence.replace(/\s+/g, " ").slice(0, 90) + "…»" : "") : it.message;
+    const head = [el("span", { class: "lc-dot", "aria-hidden": "true" }),
+      el("span", { class: "lc-head" }, el("p", { class: "lc-title" }, el("span", { class: "sr-only" }, LC_LABEL[it.status] + ": "), it.title),
+        msg ? el("p", { class: "lc-msg" }, msg) : null)];
+    const more = [
+      it.fix ? el("div", { class: "lc-fix" }, el("span", { class: "lc-fix-h" }, "Как исправить"), el("q", {}, it.fix),
+        el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(it.fix, e.currentTarget) }, "Скопировать")) : null,
+      it.basis ? el("p", { class: "lc-basis" }, "Основание: " + it.basis + (it.verify ? " · текст документа ещё не загружен в программу — пункт уточняется" : "")) : null,
+      it.liability ? el("p", { class: "lc-basis lc-liab" }, "Ответственность: " + it.liability) : null].filter(Boolean);
+    // выполненное и «проверьте вручную» без подробностей — просто строка
+    if (!more.length || it.status === "ok") return el("li", { class: "lc-item lc-" + it.status }, el("div", { class: "lc-row lc-static" }, ...head));
     return el("li", { class: "lc-item lc-" + it.status },
-      el("span", { class: "lc-mark", "aria-hidden": "true" }, LC_MARK[it.status]),
-      el("div", { class: "lc-body" },
-        el("p", { class: "lc-title" }, el("span", { class: "sr-only" }, LC_LABEL[it.status] + ": "), it.title),
-        it.message && it.status !== "ok" ? el("p", { class: "lc-msg" }, it.message) : null,
-        it.status === "ok" && it.evidence ? el("p", { class: "lc-ev" }, "«" + it.evidence.replace(/\s+/g, " ").slice(0, 90) + "…»") : null,
-        it.fix ? el("div", { class: "lc-fix" }, el("span", { class: "lc-fix-h" }, "Как исправить"), el("q", {}, it.fix),
-          el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(it.fix, e.currentTarget) }, "Скопировать")) : null,
-        it.basis ? el("p", { class: "lc-basis" }, "Основание: " + it.basis + (it.verify ? " · текст документа ещё не загружен в программу — пункт уточняется" : "")) : null,
-        it.liability ? el("p", { class: "lc-basis lc-liab" }, "Ответственность: " + it.liability) : null));
+      el("details", {},
+        el("summary", { class: "lc-row" }, ...head, el("span", { class: "lc-chev", "aria-hidden": "true" })),
+        el("div", { class: "lc-more" }, ...more)));
   }
   function labelSection(r) {
     const all = (r.label_checks || []).filter((i) => i.status !== "na");
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
-    const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, `${LC_MARK[st]} ${n} ${({ fail: "ошиб.", advice: "реком.", manual: "вручную", ok: "выполнено", info: "справ." })[st]}`) : null;
+    const WORDS = { fail: ["ошибка", "ошибки", "ошибок"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вручную", "вручную", "вручную"], ok: ["выполнено", "выполнено", "выполнено"] };
+    const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
     const nodes = [el("h3", { class: "grp-title", id: "lc-h" }, "Проверка этикетки", " ",
       el("span", { class: "count " + (fails.length ? "c-warning" : "c-ok") }, String(fails.length))),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
