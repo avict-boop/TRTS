@@ -1,0 +1,382 @@
+/* Пакетная проверка: очередь этикеток → распознавание → проверка по нормам и реестру → сводка, Excel, архив PDF.
+   Разбор загруженного — js/intake.js; распознавание и проверка — те же, что у одиночной проверки (APP.batch). */
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const A = () => window.APP.batch;
+  const libs = {
+    fflate: () => load("js/vendor/fflate.min.js").then(() => window.fflate),
+    pdfjs: () => load("js/vendor/pdf.min.js").then(() => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "js/vendor/pdf.worker.min.js";
+      return window.pdfjsLib;
+    }),
+  };
+  const loaded = {};
+  function load(src) {
+    return (loaded[src] ||= new Promise((res, rej) => {
+      const s = document.createElement("script"); s.src = src; s.onload = res;
+      s.onerror = () => { delete loaded[src]; rej(new Error("Не удалось загрузить модуль. Проверьте интернет.")); };
+      document.head.append(s);
+    }));
+  }
+
+  /** Очередь: { id, name, sources, state: wait|work|done|error, status, pct, text, product, report, registry, photo } */
+  let items = [], running = false, stopFlag = false, seq = 0;
+  const KIND_TEXT = { critical: "Не соответствует", warning: "Требует проверки", ok: "Соответствует" };
+  const kindOf = (r) => (r.counts.critical ? "critical" : r.counts.warning ? "warning" : "ok");
+  const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((x) => String(x).padStart(2, "0")).join("-"); };
+
+  // ---------- приём файлов --------------------------------------------------------------
+  async function addFiles(fileList) {
+    const files = [...fileList];
+    if (!files.length) return;
+    setNote(`Разбираю ${A().plural(files.length, "файл", "файла", "файлов")}…`);
+    try {
+      const r = await BadIntake.fromFiles(files, libs);
+      addItems(r.items);
+      const notes = [];
+      if (r.skipped.length) notes.push(`Пропущено: ${r.skipped.slice(0, 6).join("; ")}${r.skipped.length > 6 ? ` и ещё ${r.skipped.length - 6}` : ""}.`);
+      if (r.truncated) notes.push("Взяты первые 300 продуктов.");
+      setNote(notes.join(" "));
+      A().dbg(`Пакет: добавлено ${r.items.length} продуктов из ${files.length} файлов; пропущено ${r.skipped.length}`);
+    } catch (e) {
+      setNote(""); A().showError(e.message || String(e));
+      A().dbg(`Пакет: не удалось разобрать файлы: ${e.stack || e.message}`, "error");
+    }
+  }
+  function setNote(t) { $("batch-skipped").textContent = t; $("batch-skipped").hidden = !t; }
+  function addItems(list) {
+    for (const it of list) items.push({ id: ++seq, name: it.name, sources: it.sources, state: "wait", status: describe(it.sources), pct: 0 });
+    renderAll();
+    if (list.length) $("batch-queue").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  const describe = (src) => {
+    const img = src.filter((s) => s.kind === "image").length, txt = src.length - img;
+    return [img ? A().plural(img, "фото", "фото", "фото") : "", txt ? A().plural(txt, "текст", "текста", "текстов") : ""].filter(Boolean).join(" + ");
+  };
+
+  // ---------- проверка одного продукта ---------------------------------------------------
+  async function processItem(it, mode) {
+    it.state = "work"; it.pct = 0; it.error = null; renderItem(it);
+    const texts = [], images = it.sources.filter((s) => s.kind === "image");
+    let k = 0;
+    for (const src of it.sources) {
+      if (src.kind === "text") { texts.push(src.text); continue; }
+      k++;
+      const label = images.length > 1 ? `Распознаю фото ${k} из ${images.length}` : "Распознаю фото";
+      it.status = label + "…"; renderItem(it);
+      const r = await A().ocrToText(src.file, mode, {
+        status: (t) => { it.status = `${label}: ${String(t).replace(/…$/, "").toLowerCase()}…`; renderItem(it); },
+        progress: (p) => { it.pct = p; renderItem(it); },
+      });
+      texts.push(r.text); it.note = r.note;
+    }
+    it.text = texts.join("\n\n");
+    if ((it.text.match(/\p{L}/gu) || []).length < 15) throw new Error("текст этикетки не найден");
+    it.status = "Проверяю состав…"; renderItem(it);
+    const { product, report, perDay } = await A().analyzeText(it.text, { name: it.name });
+    if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
+    it.product = product; it.report = report; it.perDay = perDay;
+    it.photo = images[0] ? images[0].file : null;
+    if (A().backend()) {
+      it.status = "Проверяю СГР в реестре…"; renderItem(it);
+      try {
+        const reg = await A().registryCheck(product);
+        if (reg) { A().applyRegistry(report, reg); it.registry = { report, ...reg }; }
+      } catch (e) { it.registry = { report, status: "error", error: e.message }; A().dbg(`Пакет: реестр для «${it.name}»: ${e.message}`, "warn"); }
+    } else {
+      const n = BadEngine.findSgr(product.label_text)[0];
+      it.registry = n ? { report, status: "manual", number: n.raw } : null;
+    }
+    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo);
+    it.state = "done"; it.status = ""; renderItem(it);
+  }
+
+  async function start() {
+    if (running) return;
+    const todo = items.filter((i) => i.state === "wait" || i.state === "error");
+    if (!todo.length) return;
+    const mode = $("batch-mode").value;
+    const needOcr = todo.some((i) => i.sources.some((s) => s.kind === "image"));
+    if (needOcr && mode === "ai" && !A().aiKey()) {
+      $("batch-key-wrap").hidden = false; $("batch-key").focus();
+      A().showError("Вставьте ключ OpenRouter или выберите «На устройстве»."); return;
+    }
+    A().showError("");
+    running = true; stopFlag = false; setRunning(true);
+    const t0 = performance.now();
+    A().dbg(`=== Пакет: ${todo.length} продуктов, распознавание: ${mode} ===`);
+    // фото через ИИ — по два одновременно; на устройстве — по одному (один распознаватель)
+    const pool = mode === "local" ? 1 : 2;
+    const queue = [...todo];
+    const worker = async () => {
+      while (queue.length && !stopFlag) {
+        const it = queue.shift();
+        try { await processItem(it, mode); }
+        catch (e) {
+          it.state = "error"; it.error = e.message || String(e); it.status = ""; renderItem(it);
+          A().dbg(`Пакет: «${it.name}» — ошибка: ${e.stack || e.message}`, "error");
+          if (e.needKey) { stopFlag = true; A().showError(e.message); }
+        }
+        renderStats();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(pool, todo.length) }, worker));
+    for (const it of queue) if (it.state === "work") { it.state = "wait"; renderItem(it); }
+    running = false; setRunning(false);
+    A().dbg(`Пакет завершён за ${Math.round((performance.now() - t0) / 1000)} с`);
+    renderAll();
+  }
+  function setRunning(on) {
+    $("batch-start").hidden = on; $("batch-stop").hidden = !on; $("batch-clear").disabled = on;
+    $("batch-files").disabled = on; $("batch-progress").hidden = !on;
+  }
+
+  // ---------- отображение -----------------------------------------------------------------
+  const thumbs = new WeakMap();
+  function thumbFor(it) {
+    const img = it.sources.find((s) => s.kind === "image");
+    if (!img) return null;
+    if (!thumbs.has(img.file)) thumbs.set(img.file, URL.createObjectURL(img.file));
+    return thumbs.get(img.file);
+  }
+  function itemNode(it) {
+    const { el, icon, plural } = A();
+    const t = thumbFor(it);
+    const lead = t ? el("span", { class: "hist-thumb" }, el("img", { src: t, alt: "" }), it.report ? icon(kindOf(it.report)) : null)
+      : it.report ? icon(kindOf(it.report)) : el("span", { class: "b-doc", "aria-hidden": "true" }, "Т");
+    let sub;
+    if (it.state === "done") {
+      const c = it.report.counts, over = it.report.nutrients.filter((n) => n.ratio_upper > 1);
+      sub = [KIND_TEXT[kindOf(it.report)].toLowerCase(),
+        c.critical ? plural(c.critical, "нарушение", "нарушения", "нарушений") : "",
+        c.warning ? plural(c.warning, "замечание", "замечания", "замечаний") : "",
+        over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper)}`).join(", ")}` : ""].filter(Boolean).join(" · ");
+    } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
+    else sub = it.status;
+    const li = el("li", { class: `b-item b-${it.state}${it.report ? " k-" + kindOf(it.report) : ""}`, "data-id": it.id },
+      el("button", { type: "button", class: "hist-open", disabled: it.state === "work" ? "" : null, onclick: () => openItem(it),
+        "aria-label": `${it.name}: ${sub}` }, lead,
+        el("span", { class: "hist-text" }, el("b", {}, it.report ? it.product.name !== "Без названия" ? it.product.name : it.name : it.name),
+          el("small", {}, sub)),
+        it.state === "work" ? el("span", { class: "spinner", "aria-hidden": "true" }) : null),
+      it.state === "work" ? null : el("button", { type: "button", class: "hist-del", title: "Убрать", "aria-label": `Убрать «${it.name}» из очереди`,
+        onclick: () => { items = items.filter((x) => x !== it); renderAll(); } }, "×"));
+    if (it.state === "work" && it.pct) li.style.setProperty("--pct", it.pct + "%");
+    return li;
+  }
+  function renderItem(it) {
+    const old = $("batch-list").querySelector(`[data-id="${it.id}"]`);
+    if (old) old.replaceWith(itemNode(it)); else $("batch-list").append(itemNode(it));
+    renderStats();
+  }
+  function renderAll() {
+    $("batch-queue").hidden = !items.length;
+    $("batch-list").replaceChildren(...items.map(itemNode));
+    renderStats(); renderResult();
+  }
+  function renderStats() {
+    const n = items.length, done = items.filter((i) => i.state === "done").length, err = items.filter((i) => i.state === "error").length;
+    const left = items.filter((i) => i.state === "wait" || i.state === "error").length;
+    $("batch-title").textContent = `Очередь: ${A().plural(n, "продукт", "продукта", "продуктов")}`;
+    $("batch-stats").textContent = running ? `Готово ${done} из ${n}${err ? `, ошибок ${err}` : ""}` : done ? `Проверено ${done} из ${n}${err ? `, ошибок ${err}` : ""}` : "";
+    $("batch-progress").firstElementChild.style.width = n ? `${Math.round((100 * (done + err)) / n)}%` : "0";
+    const imgs = items.filter((i) => i.state === "wait" || i.state === "error").reduce((s, i) => s + i.sources.filter((x) => x.kind === "image").length, 0);
+    $("batch-start").textContent = left ? `Проверить ${left === n ? "все" : "оставшиеся"} (${left})` : "Всё проверено";
+    $("batch-start").disabled = !left;
+    $("batch-start").title = imgs && $("batch-mode").value === "ai" ? `≈ ${A().plural(imgs, "фото", "фото", "фото")} × $0,01–0,03 в OpenRouter` : "";
+    if (!running) renderResult();
+  }
+  function renderResult() {
+    const done = items.filter((i) => i.state === "done");
+    $("batch-result").hidden = !done.length;
+    if (!done.length) return;
+    const { el, plural } = A();
+    const by = (k) => done.filter((i) => kindOf(i.report) === k).length;
+    const err = items.filter((i) => i.state === "error").length;
+    const tile = (cls, n, label) => el("div", { class: "b-tile " + cls }, el("b", {}, String(n)), el("span", {}, label));
+    $("batch-tiles").replaceChildren(
+      tile("t-critical", by("critical"), "не соответствуют"), tile("t-warning", by("warning"), "требуют проверки"),
+      tile("t-ok", by("ok"), "соответствуют"), ...(err ? [tile("t-err", err, plural(err, "ошибка", "ошибки", "ошибок"))] : []));
+  }
+
+  /** Открыть продукт в мастере: текст, фото и результат; после правки — обновить строку пакета. */
+  function openItem(it) {
+    if (it.state === "work") return;
+    const text = it.text || it.sources.filter((s) => s.kind === "text").map((s) => s.text).join("\n\n");
+    const photo = it.sources.find((s) => s.kind === "image");
+    if (!text && photo) {   // ещё не распознано — открыть фото на шаге «Распознать»
+      location.hash = "#check"; window.APP.openPhotoFile(photo.file, "пакет"); return;
+    }
+    A().openEntry({ text, name: it.report ? it.product.name : it.name, perDay: it.perDay, note: `Из пакетной проверки: ${it.name}.`,
+      photoFile: photo ? photo.file : null, historyId: it.histId,
+      onRun: (report, product, reg) => {
+        it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
+        if (reg) it.registry = reg;
+        it.state = "done"; it.error = null; renderItem(it);
+      } });
+  }
+
+  // ---------- выгрузка: Excel и архив PDF ---------------------------------------------------
+  const levelName = { critical: "Нарушение", warning: "Замечание", info: "Справочно", ok: "В норме" };
+  function regText(it) {
+    const st = it.registry;
+    if (!st || st.status === "no_number") {
+      const cands = st && st.candidates && st.candidates.length ? `; по названию в реестре: ${st.candidates.map((c) => c.data.NUMB_DOC).join(", ")}` : "";
+      return ["", `номер СГР на этикетке не найден${cands}`];
+    }
+    if (st.status === "found") { const d = st.record.data; return [d.NUMB_DOC, (d.STATUS && d.STATUS.name) || "статус не указан"]; }
+    if (st.status === "not_found") return [st.number, "не найдено в реестре"];
+    if (st.status === "manual") return [st.number, "не проверялось (нет сервера)"];
+    if (st.status === "error") return [st.number || "", "реестр не ответил"];
+    return [BadEngine.findSgr(it.product.label_text)[0]?.raw || "", ""];
+  }
+  function buildXlsx(fflate) {
+    const done = items.filter((i) => i.state === "done"), groupName = Object.fromEntries(A().groups.map(([k, t]) => [k, t]));
+    const files = (it) => [...new Set(it.sources.map((s) => s.name))].join(", ");
+    const summary = done.map((it, n) => {
+      const r = it.report, k = kindOf(r), [num, regStatus] = regText(it);
+      const over = r.nutrients.filter((x) => x.ratio_upper > 1).map((x) => `${x.name}: ${+x.daily_amount.toPrecision(4)} ${x.unit} — ВДУ превышен ${BadEngine.times(x.ratio_upper)}`);
+      const prohibited = r.findings.filter((f) => /^prohibited/.test(f.code)).map((f) => f.ingredient || f.message.split(" — ")[0]);
+      const crit = r.findings.filter((f) => f.level === "critical").map((f) => "• " + f.message);
+      return [n + 1, it.product.name !== "Без названия" ? it.product.name : it.name, files(it), { v: KIND_TEXT[k], fill: k },
+        r.counts.critical || 0, r.counts.warning || 0, over.join("\n"), prohibited.join("\n"), num, regStatus, crit.join("\n"), it.perDay];
+    });
+    const findings = [];
+    done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
+      it.product.name !== "Без названия" ? it.product.name : it.name, { v: levelName[f.level], fill: f.level === "info" ? null : f.level },
+      f.level === "info" ? "Справочно" : groupName[A().groupOf(f)] || "", f.message, f.basis || ""])));
+    const doses = [];
+    done.forEach((it) => it.report.nutrients.forEach((x) => doses.push([
+      it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient, +x.daily_amount.toPrecision(4), x.unit,
+      x.adequate ?? "", x.upper ?? "", x.upper ? Math.round(x.pct_upper) : "",
+      x.ratio_upper > 1 ? { v: `превышен ${BadEngine.times(x.ratio_upper)}`, fill: "critical" } : x.upper ? "в норме" : "ВДУ не установлен"])));
+    const errors = items.filter((i) => i.state === "error").map((it) => [it.name, files(it), it.error]);
+    const sheets = [
+      { name: "Сводка", rows: summary, columns: [{ title: "№", width: 5, num: true }, { title: "Продукт", width: 28, wrap: true }, { title: "Файлы", width: 24, wrap: true },
+        { title: "Итог", width: 18 }, { title: "Нарушений", width: 11, num: true }, { title: "Замечаний", width: 11, num: true },
+        { title: "Превышение норм", width: 42, wrap: true }, { title: "Запрещённые компоненты", width: 28, wrap: true },
+        { title: "СГР", width: 30 }, { title: "Статус в реестре ЕАЭС", width: 24, wrap: true }, { title: "Нарушения", width: 70, wrap: true },
+        { title: "Приёмов в сутки", width: 10, num: true }] },
+      { name: "Замечания", rows: findings, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Уровень", width: 14 },
+        { title: "Раздел", width: 24, wrap: true }, { title: "Замечание", width: 80, wrap: true }, { title: "Основание", width: 50, wrap: true }] },
+      { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },
+        { title: "В сутки", width: 10, num: true }, { title: "Ед.", width: 7 }, { title: "АУП", width: 9, num: true }, { title: "ВДУ", width: 9, num: true },
+        { title: "% ВДУ", width: 8, num: true }, { title: "Оценка", width: 22 }] },
+    ];
+    if (errors.length) sheets.push({ name: "Не проверены", rows: errors, columns: [{ title: "Продукт", width: 28 }, { title: "Файлы", width: 30, wrap: true }, { title: "Причина", width: 60, wrap: true }] });
+    return BadXlsx.build(sheets, fflate);
+  }
+  const ready = {};
+  async function exportBatch(kind) {
+    const st = $("batch-export-status"), done = items.filter((i) => i.state === "done");
+    if (!done.length) return;
+    const btns = [$("batch-xlsx"), $("batch-zip")];
+    btns.forEach((b) => (b.disabled = true));
+    try {
+      const fflate = await libs.fflate();
+      let bytes, name, type;
+      if (kind === "xlsx") {
+        st.textContent = "Готовлю таблицу…";
+        bytes = buildXlsx(fflate); name = `Пакетная проверка БАД - ${today()}.xlsx`;
+        type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      } else {
+        const files = {}, used = new Set();
+        for (const [n, it] of done.entries()) {
+          st.textContent = `Готовлю отчёты PDF: ${n + 1} из ${done.length}…`;
+          const meta = { product: it.product.name !== "Без названия" ? it.product.name : it.name, summary: A().summaryOf(it.report) + ".",
+            source: it.note || "Пакетная проверка", version: A().version, registry: A().registryFact(it.registry),
+            perDay: it.perDay, perUnit: true, groups: A().groups, groupOf: A().groupOf };
+          const { blob, name: fn } = await BadExport.toPdf(it.report, meta);
+          let file = `${String(n + 1).padStart(3, "0")} ${fn.replace(/^Отчёт БАД - /, "")}`;
+          while (used.has(file)) file = file.replace(/\.pdf$/, " (2).pdf");
+          used.add(file); files[file] = new Uint8Array(await blob.arrayBuffer());
+        }
+        files["Сводка.xlsx"] = buildXlsx(fflate);
+        bytes = fflate.zipSync(files, { level: 0 }); name = `Отчёты БАД - ${today()}.zip`; type = "application/zip";
+      }
+      const file = new File([bytes], name, { type });
+      const out = { file, name, url: URL.createObjectURL(file) };
+      A().dbg(`Пакет: ${name}, ${(bytes.length / 1024).toFixed(0)} КБ`);
+      if (A().IS_IOS || A().STANDALONE) {
+        st.replaceChildren(document.createTextNode("Файл готов. "), A().el("button", { type: "button", class: "btn primary small",
+          onclick: () => A().deliver(kind, out, false, st) }, kind === "xlsx" ? "Сохранить таблицу" : "Сохранить архив"));
+        st.querySelector("button").focus();
+      } else A().deliver(kind, out, false, st);
+    } catch (e) {
+      st.textContent = ""; A().showError(e.message || String(e));
+      A().dbg(`Пакет: выгрузка не удалась: ${e.stack || e.message}`, "error");
+    } finally { btns.forEach((b) => (b.disabled = false)); }
+  }
+
+  // ---------- события ----------------------------------------------------------------------
+  function init() {
+    // папку можно выбрать только на компьютере (на iPhone и iPad выбора папок нет)
+    if (!("webkitdirectory" in document.createElement("input")) || A().IS_IOS || /Android/i.test(navigator.userAgent)) $("batch-folder-label").hidden = true;
+    $("batch-files").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+    $("batch-folder").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+    const dz = $("batch-drop");
+    for (const ev of ["dragenter", "dragover"]) dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("over"); });
+    for (const ev of ["dragleave", "drop"]) dz.addEventListener(ev, () => dz.classList.remove("over"));
+    dz.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      const files = await droppedFiles(e.dataTransfer);
+      addFiles(files);
+    });
+    document.addEventListener("paste", (e) => {
+      if (window.APP.view !== "batch" || e.target === $("batch-text")) return;
+      const files = [...(e.clipboardData?.files || [])];
+      if (files.length) { e.preventDefault(); addFiles(files); }
+    });
+    $("batch-text-add").addEventListener("click", () => {
+      const list = BadIntake.fromText($("batch-text").value);
+      if (!list.length) { A().showError("Вставьте хотя бы один состав (несколько — разделите строкой «---»)"); return; }
+      A().showError(""); addItems(list); $("batch-text").value = "";
+    });
+    $("batch-start").addEventListener("click", start);
+    $("batch-stop").addEventListener("click", () => { stopFlag = true; $("batch-stop").textContent = "Останавливаю…"; setTimeout(() => { $("batch-stop").textContent = "Остановить"; }, 4000); });
+    $("batch-clear").addEventListener("click", () => {
+      if (items.length && !confirm("Очистить очередь и результаты пакетной проверки? Сохранённое в истории останется.")) return;
+      items = []; renderAll();
+    });
+    $("batch-mode").addEventListener("change", () => { syncKeyField(); renderStats(); });
+    $("batch-key").addEventListener("change", () => A().setAiKey($("batch-key").value.trim()));
+    $("batch-xlsx").addEventListener("click", () => exportBatch("xlsx"));
+    $("batch-zip").addEventListener("click", () => exportBatch("zip"));
+  }
+  function syncKeyField() { $("batch-key-wrap").hidden = !($("batch-mode").value === "ai" && !A().aiKey()); }
+  /** Перетаскивание: файлы и папки целиком (с путями «папка/файл», как при выборе папки). */
+  async function droppedFiles(dt) {
+    const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length || !entries.some((e) => e.isDirectory)) return [...dt.files];
+    const out = [];
+    const walk = async (entry, path) => {
+      if (entry.isFile) {
+        const f = await new Promise((res, rej) => entry.file(res, rej));
+        if (path.includes("/")) Object.defineProperty(f, "webkitRelativePath", { value: path });
+        out.push(f);
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        let batch;
+        do {
+          batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          for (const e of batch) await walk(e, `${path}/${e.name}`);
+        } while (batch.length);
+      }
+    };
+    for (const e of entries) await walk(e, e.name);
+    return out;
+  }
+
+  window.BadBatch = {
+    onShow() {
+      const a = A();
+      $("batch-mode").querySelector('[value="server"]').hidden = !a.hasServerVision();
+      if (!running && !items.length) $("batch-mode").value = a.recogMode() === "server" && a.hasServerVision() ? "server" : a.recogMode();
+      if (!$("batch-key").value) $("batch-key").value = a.aiKey();
+      syncKeyField(); renderAll();
+    },
+    _items: () => items,
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();

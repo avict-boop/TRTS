@@ -219,9 +219,9 @@
   // ---------- маршрутизация ----------------------------------------------------------
   function route() {
     const h = decodeURIComponent(location.hash.slice(1));
-    const view = h.startsWith("ref") ? "ref" : h.startsWith("history") ? "history" : "check";
+    const view = h.startsWith("ref") ? "ref" : h.startsWith("history") ? "history" : h.startsWith("batch") ? "batch" : "check";
     const changed = window.APP && window.APP.view !== view;
-    for (const v of ["check", "ref", "history"]) {
+    for (const v of ["check", "batch", "ref", "history"]) {
       $("view-" + v).hidden = v !== view;
       $("tab-" + v).classList.toggle("on", v === view);
       $("tab-" + v).setAttribute("aria-current", v === view ? "page" : "false");

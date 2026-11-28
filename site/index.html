@@ -19,6 +19,7 @@
 <nav class="navbar" aria-label="Разделы">
   <div class="brand"><img src="icons/icon-192.png" alt="" width="32" height="32"><span>Анализатор БАД<small>Проверка по требованиям ЕАЭС</small></span></div>
   <a href="#check" id="tab-check" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6a1 1 0 0 1 1 1v1h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2V3a1 1 0 0 1 1-1zm1 2v2h4V4h-4zm-.7 9.3-1.4 1.4L11 17.8l5.1-5.1-1.4-1.4-3.7 3.7-1.7-1.7z"/></svg><span>Проверка</span></a>
+  <a href="#batch" id="tab-batch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/></svg><span>Пакет</span></a>
   <a href="#ref" id="tab-ref"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm1 3v2h10V5H7zm0 4v2h10V9H7zm0 4v2h7v-2H7z"/></svg><span>Справочник</span></a>
   <a href="#history" id="tab-history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3a9 9 0 1 1-8.95 10h2.02A7 7 0 1 0 8 7.7L10 10H3V3l2.6 2.6A8.97 8.97 0 0 1 13 3zm-1 5h2v4.6l3.2 1.9-1 1.7L12 13.7V8z"/></svg><span>История</span></a>
   <p class="nav-note">Справочный инструмент. Не заменяет экспертизу и государственную регистрацию.</p>
@@ -180,6 +181,71 @@
   <section class="panel ref-main" id="ref-detail" aria-live="polite"></section>
 </div>
 
+<div class="wrap view-batch" id="view-batch" role="region" aria-label="Пакетная проверка" hidden>
+  <section class="panel">
+    <h2 class="step-title" tabindex="-1" id="batch-h">Проверка многих этикеток</h2>
+    <p class="hint batch-intro">Загрузите сразу много этикеток: фото, скриншоты, PDF, документы Word, текстовые файлы или один ZIP-архив.
+      <b>Один файл — один продукт.</b> В архиве или папке <b>одна подпапка — один продукт</b> (например, фото лицевой и оборотной стороны).</p>
+    <div class="dropzone" id="batch-drop">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 10A7.5 7.5 0 0 0 5.3 8 6 6 0 0 0 6 20h13a5 5 0 0 0 .4-10zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
+      <b>Перетащите сюда файлы, папку или архив</b>
+      <span class="hint">или выберите на устройстве</span>
+      <div class="dz-actions">
+        <label class="btn primary" for="batch-files">Выбрать файлы</label>
+        <input type="file" id="batch-files" class="sr-only" multiple accept="image/*,.pdf,.docx,.txt,.md,.csv,.zip,application/zip,application/pdf">
+        <label class="btn ghost" for="batch-folder" id="batch-folder-label">Выбрать папку</label>
+        <input type="file" id="batch-folder" class="sr-only" multiple webkitdirectory>
+      </div>
+    </div>
+    <details class="sec-box" id="batch-text-box">
+      <summary><b>Вставить текст</b> <span class="hint">— несколько составов разделите строкой «---»</span></summary>
+      <label for="batch-text" class="sr-only">Тексты составов</label>
+      <textarea id="batch-text" rows="7" spellcheck="false" placeholder="Состав: Витамин C 80 мг; Цинк 10 мг…&#10;---&#10;Состав: Магний 100 мг…"></textarea>
+      <button class="btn ghost small" type="button" id="batch-text-add">Добавить в очередь</button>
+    </details>
+    <div class="batch-opts">
+      <div class="field">
+        <label for="batch-mode">Распознавание фото</label>
+        <select id="batch-mode">
+          <option value="ai">ИИ через OpenRouter — точнее</option>
+          <option value="local">На устройстве — бесплатно</option>
+          <option value="server" hidden>ИИ на сервере</option>
+        </select>
+      </div>
+      <div class="field" id="batch-key-wrap" hidden>
+        <label for="batch-key">Ключ OpenRouter</label>
+        <input type="password" id="batch-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
+      </div>
+      <label class="check" for="batch-history"><input type="checkbox" id="batch-history" checked> Сохранять в историю вместе с фото</label>
+    </div>
+    <p class="hint" id="batch-skipped" hidden></p>
+  </section>
+
+  <section class="panel" id="batch-queue" hidden>
+    <div class="batch-head">
+      <h3 id="batch-title">Очередь</h3>
+      <div class="batch-stats" id="batch-stats" aria-live="polite"></div>
+    </div>
+    <div class="progress" id="batch-progress" hidden><i></i></div>
+    <ul class="batch-list" id="batch-list"></ul>
+    <div class="actions bar">
+      <button class="btn primary" type="button" id="batch-start">Проверить все</button>
+      <button class="btn ghost" type="button" id="batch-stop" hidden>Остановить</button>
+      <button class="btn ghost" type="button" id="batch-clear">Очистить</button>
+    </div>
+  </section>
+
+  <section class="panel" id="batch-result" hidden>
+    <h3>Итоги проверки</h3>
+    <div class="batch-tiles" id="batch-tiles"></div>
+    <div class="export-btns batch-export">
+      <button class="btn primary" type="button" id="batch-xlsx">Сводка в Excel</button>
+      <button class="btn ghost" type="button" id="batch-zip">Все отчёты PDF (ZIP)</button>
+    </div>
+    <p class="export-status hint" id="batch-export-status" role="status" aria-live="polite"></p>
+  </section>
+</div>
+
 <div class="wrap view-history" id="view-history" role="region" aria-label="История проверок" hidden>
   <section class="panel sync-panel" id="sync-box" aria-live="polite"></section>
   <section class="panel">
@@ -223,8 +289,11 @@
 <script src="js/engine.js"></script>
 <script src="js/registry.js"></script>
 <script src="js/sync.js"></script>
+<script src="js/intake.js"></script>
+<script src="js/xlsx.js"></script>
 <script src="js/export.js"></script>
 <script src="js/app.js"></script>
 <script src="js/ref.js"></script>
+<script src="js/batch.js"></script>
 </body>
 </html>

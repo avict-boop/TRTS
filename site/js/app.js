@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.13";
+  const APP_VERSION = "2026-11-28.14";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -218,73 +218,80 @@
     "initializing api": "Готовлю языки…",
     "recognizing text": "Распознаю текст…",
   };
+  // Куда распознавание сообщает о ходе работы: экран мастера или строка пакетной проверки
+  let ocrUi = { status: () => {}, progress: () => {} };
+  /** Распознать одно фото выбранным способом → { text, note }. Без привязки к экрану. */
+  async function ocrToText(file, mode, ui) {
+    ocrUi = ui;
+    const status = { set textContent(v) { ui.status(v); } };
+    const langs = [...chosen].join("+");
+    const t0 = performance.now();
+    if (mode !== "local") {
+      const r = mode === "ai" ? await recognizeAI(file, status) : await recognizeServer(file, status);
+      dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
+      dbg(`Текст от ИИ:\n${r.text}`);
+      return r;
+    }
+    dbg(`=== Распознавание фото на устройстве: языки ${langs}, режим разметки PSM ${PSM} ===`);
+    await loadScript(TESSERACT_URL);
+    if (!worker || workerLangs !== langs) {
+      if (worker) await worker.terminate();
+      let lastStage = "";
+      worker = await Tesseract.createWorker([...chosen], 1, {
+        logger: (m) => {
+          ocrUi.status(STAGES[m.status] || "Распознаю…");
+          if (typeof m.progress === "number") ocrUi.progress(Math.round(m.progress * 100));
+          if (m.status !== lastStage) { lastStage = m.status; dbg(`Tesseract: ${m.status}`); }
+        },
+        errorHandler: (e) => dbg(`Tesseract ошибка: ${e}`, "error"),
+      });
+      workerLangs = langs;
+      dbg(`Tesseract готов за ${Math.round(performance.now() - t0)} мс`);
+    }
+    await worker.setParameters({ tessedit_pageseg_mode: PSM, preserve_interword_spaces: "1" });
+    const img = await loadBitmap(file);
+    dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
+    const box = findLabelBox(img);
+    // Попытки: обрезка → всё фото → повороты на 90° и 270° (фото боком); останавливаемся, как только текст найден
+    const attempts = [[box, 0], ...(box ? [[null, 0]] : []), [box, 90], [box, 270]];
+    let best = null;
+    for (const [i, [b, rot]] of attempts.entries()) {
+      ui.status(i ? `Текста мало — пробую ${rot ? `повернуть на ${rot}°` : "без обрезки"}…` : "Распознаю текст…");
+      const t1 = performance.now();
+      const { data } = await worker.recognize(prepareCanvas(img, b, rot));
+      const n = letters(data.text || "");
+      dbg(`Попытка ${i + 1}/${attempts.length} (${b ? "обрезка" : "всё фото"}, ${rot}°): ${Math.round(performance.now() - t1)} мс, ` +
+        `${n} букв, уверенность ${Math.round(data.confidence || 0)}%`);
+      if (!best || n * (data.confidence || 1) > best.n * (best.data.confidence || 1)) best = { data, n, rot, b };
+      if (n >= MIN_LETTERS && (data.confidence || 0) >= 50) break;
+    }
+    const data = best.data;
+    const raw = data.text || "";
+    dbg(`Выбран вариант: ${best.b ? "обрезка" : "всё фото"}, поворот ${best.rot}°, ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
+    const weak = (data.words || []).filter((w) => w.confidence < 60).map((w) => `${w.text}(${Math.round(w.confidence)})`);
+    if (weak.length) dbg(`Слова с низкой уверенностью (${weak.length}): ${weak.slice(0, 120).join(" ")}`);
+    dbg(`Сырой текст OCR:\n${raw}`);
+    await dataReady;
+    const text = cleanOcr(raw);
+    dbg(`Текст после исправлений:\n${text}`);
+    if (letters(text) < 15) throw new Error(`Текст на фото не найден (распознано ${letters(text)} букв). Снимите этикетку ближе, ровно и при хорошем свете ` +
+      "или выберите «ИИ через OpenRouter». Подробности — в «Журнале отладки» внизу.");
+    ui.progress(100);
+    return { text, note: `Распознано на устройстве (${Math.round(data.confidence || 0)}% уверенности).` };
+  }
+
+  /** Шаг 2 мастера: распознать выбранное фото и перейти к проверке текста. */
   async function recognize(file) {
     const status = $("ocr-status"), bar = $("ocr-progress"), fill = bar.firstElementChild;
     const btn = $("recognize-btn");
     btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
-    bar.hidden = false; fill.style.width = "0%";
+    const mode = recogMode();
+    bar.hidden = mode !== "local"; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
-    const langs = [...chosen].join("+");
-    const t0 = performance.now();
     try {
-      const mode = recogMode();
-      if (mode !== "local") {
-        bar.hidden = true;
-        const r = mode === "ai" ? await recognizeAI(file, status) : await recognizeServer(file, status);
-        dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
-        dbg(`Текст от ИИ:\n${r.text}`);
-        status.textContent = r.note;
-        toReview(r.text, r.note);
-        return;
-      }
-      dbg(`=== Распознавание фото на устройстве: языки ${langs}, режим разметки PSM ${PSM} ===`);
-      await loadScript(TESSERACT_URL);
-      if (!worker || workerLangs !== langs) {
-        if (worker) await worker.terminate();
-        let lastStage = "";
-        worker = await Tesseract.createWorker([...chosen], 1, {
-          logger: (m) => {
-            status.textContent = STAGES[m.status] || "Распознаю…";
-            if (typeof m.progress === "number") fill.style.width = Math.round(m.progress * 100) + "%";
-            if (m.status !== lastStage) { lastStage = m.status; dbg(`Tesseract: ${m.status}`); }
-          },
-          errorHandler: (e) => dbg(`Tesseract ошибка: ${e}`, "error"),
-        });
-        workerLangs = langs;
-        dbg(`Tesseract готов за ${Math.round(performance.now() - t0)} мс`);
-      }
-      await worker.setParameters({ tessedit_pageseg_mode: PSM, preserve_interword_spaces: "1" });
-      const img = await loadBitmap(file);
-      dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
-      const box = findLabelBox(img);
-      // Попытки: обрезка → всё фото → повороты на 90° и 270° (фото боком); останавливаемся, как только текст найден
-      const attempts = [[box, 0], ...(box ? [[null, 0]] : []), [box, 90], [box, 270]];
-      let best = null;
-      for (const [i, [b, rot]] of attempts.entries()) {
-        status.textContent = i ? `Текста мало — пробую ${rot ? `повернуть на ${rot}°` : "без обрезки"}…` : "Распознаю текст…";
-        const t1 = performance.now();
-        const { data } = await worker.recognize(prepareCanvas(img, b, rot));
-        const n = letters(data.text || "");
-        dbg(`Попытка ${i + 1}/${attempts.length} (${b ? "обрезка" : "всё фото"}, ${rot}°): ${Math.round(performance.now() - t1)} мс, ` +
-          `${n} букв, уверенность ${Math.round(data.confidence || 0)}%`);
-        if (!best || n * (data.confidence || 1) > best.n * (best.data.confidence || 1)) best = { data, n, rot, b };
-        if (n >= MIN_LETTERS && (data.confidence || 0) >= 50) break;
-      }
-      const data = best.data;
-      const raw = data.text || "";
-      dbg(`Выбран вариант: ${best.b ? "обрезка" : "всё фото"}, поворот ${best.rot}°, ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
-      const weak = (data.words || []).filter((w) => w.confidence < 60).map((w) => `${w.text}(${Math.round(w.confidence)})`);
-      if (weak.length) dbg(`Слова с низкой уверенностью (${weak.length}): ${weak.slice(0, 120).join(" ")}`);
-      dbg(`Сырой текст OCR:\n${raw}`);
-      await dataReady;
-      const text = cleanOcr(raw);
-      dbg(`Текст после исправлений:\n${text}`);
-      if (letters(text) < 15) throw new Error(`Текст на фото не найден (распознано ${letters(text)} букв). Снимите этикетку ближе, ровно и при хорошем свете ` +
-        "или выберите «ИИ через OpenRouter». Подробности — в «Журнале отладки» внизу.");
-      const note = `Распознано на устройстве (${Math.round(data.confidence || 0)}% уверенности).`;
-      status.textContent = note;
-      fill.style.width = "100%";
-      toReview(text, note);
+      const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
+      status.textContent = r.note;
+      toReview(r.text, r.note);
     } catch (e) {
       status.textContent = "";
       dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
@@ -481,8 +488,9 @@
     /** Смена раздела (вызывает маршрутизатор в ref.js). */
     onView(view) {
       this.view = view;
-      for (const v of ["check", "ref", "history"]) document.body.classList.toggle("view-" + v, v === view);
+      for (const v of ["check", "batch", "ref", "history"]) document.body.classList.toggle("view-" + v, v === view);
       if (view === "check") showStep(curStep);
+      else if (view === "batch") { this.setBar("Пакетная проверка", null); document.title = "Пакетная проверка — Анализатор БАД"; window.BadBatch && window.BadBatch.onShow(); }
       else if (view === "history") { this.setBar("История", null); renderHistory(); document.title = "История — Анализатор БАД"; }
     },
   };
@@ -550,14 +558,20 @@
   const setHistState = (st) => { store.set(HISTORY_KEY, st.entries); store.set(DELETED_KEY, st.deleted); };
   /** Номер записи — по тексту и приёмам в сутки: повторная проверка того же текста обновляет запись на всех устройствах. */
   const entryId = (text, perDay) => { let h = 2166136261; for (const ch of `${perDay}|${text}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
-  function saveHistory(product) {
-    const c = report.counts, list = history(), id = entryId(product.label_text, product.units_per_day);
+  function saveHistory(product, rep = report, file = currentFile) {
+    const c = rep.counts, list = history(), id = entryId(product.label_text, product.units_per_day);
     const prev = list.find((h) => h.id === id) || {};
     const entry = { id, date: new Date().toISOString(), product: product.name,
-      verdict: report.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
+      verdict: rep.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb };
-    setHistState(BadSync.merge({ entries: [entry, ...list.filter((h) => h.id !== entry.id)], deleted: store.get(DELETED_KEY, {}) }, {}, HISTORY_MAX));
-    const file = currentFile;
+    const deleted = store.get(DELETED_KEY, {});
+    // проверку открыли из истории или пакета и проверили заново — заменить прежнюю запись, а не добавлять вторую
+    if (rep === report && replaceHistory && replaceHistory !== id) {
+      const old = list.find((h) => h.id === replaceHistory);
+      if (old) { deleted[old.id] = Date.now() - 1; if (!entry.photo && !file) { entry.photo = old.photo; entry.thumb = old.thumb; } }
+    }
+    if (rep === report) replaceHistory = id;
+    setHistState(BadSync.merge({ entries: [entry, ...list.filter((h) => h.id !== entry.id)], deleted }, {}, HISTORY_MAX));
     if (file) storePhoto(file).then(({ fid, thumb }) => {
       const st = histState(), e = st.entries.find((h) => h.id === id);
       pendingPhotos.delete(fid);
@@ -566,6 +580,7 @@
       setHistState(st); if (APP.view === "history") renderHistory(); syncSoon(); cleanupPhotos();
     }).catch((e) => dbg(`Фото для истории не подготовлено: ${e.message}`, "warn"));
     syncSoon();
+    return id;
   }
   function deleteHistory(ids) {
     const st = histState(), now = Date.now();
@@ -713,23 +728,31 @@
     const where = syncKey() && backend() ? "на всех ваших устройствах" : "на этом устройстве";
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
-  /** Открыть проверку из истории: текст снова разбирается и проверяется по действующим нормам. */
-  async function openHistory(h) {
+  /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId }) {
     location.hash = "#check";
-    await fromText(h.text, `Из истории: проверка от ${new Date(h.date).toLocaleDateString("ru-RU")}.`);
-    if (h.photo) {
-      const blob = await loadPhoto(h.photo);
-      if (blob) {
-        const file = new File([blob], "этикетка.jpg", { type: "image/jpeg" });
-        photoMeta.set(file, { fid: h.photo, thumb: h.thumb });
-        currentFile = file; photoUrl = URL.createObjectURL(file); $("photo-img").src = photoUrl;
-        $("ocr-status").textContent = "Фото из истории. Можно распознать заново или сразу перейти к тексту.";
-      } else dbg("Фото этой проверки недоступно (нет на устройстве и на сервере)", "warn");
+    await fromText(text, note);
+    let file = photoFile || null;
+    if (!file && photoFid) {
+      const blob = await loadPhoto(photoFid);
+      if (blob) { file = new File([blob], "этикетка.jpg", { type: "image/jpeg" }); photoMeta.set(file, { fid: photoFid, thumb }); }
+      else dbg("Фото этой проверки недоступно (нет на устройстве и на сервере)", "warn");
     }
-    $("pname").value = h.product === "Без названия" ? "" : h.product;
-    $("perday").value = h.perDay; $("perunit").checked = h.perUnit;
+    if (file) {
+      currentFile = file; photoUrl = URL.createObjectURL(file); $("photo-img").src = photoUrl;
+      $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
+    }
+    $("pname").value = !name || name === "Без названия" ? "" : name;
+    if (perDay != null) $("perday").value = perDay;
+    if (perUnit != null) $("perunit").checked = perUnit;
+    runHook = onRun || null;
+    replaceHistory = historyId || null;
     await run();
   }
+  const openHistory = (h) => openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
+    note: `Из истории: проверка от ${new Date(h.date).toLocaleDateString("ru-RU")}.` });
+  let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
+  let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
   /** Шаг доступен, если до него уже дошли: можно вернуться назад и снова вперёд без потери данных. */
@@ -757,7 +780,7 @@
   });
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles(); regState = null;
+    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
@@ -1008,6 +1031,7 @@
     report = engine.analyze(product); stale = false;
     lastProduct = product; regState = null;
     saveHistory(product);
+    if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();
@@ -1047,9 +1071,9 @@
       regState = { report: forReport, ...r };
       dbg(`Реестр ЕАЭС: ${r.status}${r.number ? " " + r.number : ""}, замечаний ${r.findings.length}`);
       // «сверьте в реестре» больше не нужно — реестр уже проверен
-      if (r.status === "found" || r.status === "not_found") report.findings = report.findings.filter((f) => f.code !== "sgr_found");
-      mergeFindings(r.findings.filter((f) => f.level !== "ok"));
+      applyRegistry(report, r);
       saveHistory(product);
+      if (runHook) runHook(report, product, regState);
     } catch (e) {
       if (forReport !== report) return;
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
@@ -1058,12 +1082,17 @@
     render();
   }
   /** Добавить замечания по реестру в результат и пересчитать итог (как engine.buildReport). */
-  function mergeFindings(extra) {
+  function mergeFindings(extra, rep = report) {
     const order = ["critical", "warning", "info", "ok"];
-    report.findings = [...report.findings, ...extra].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
-    report.counts = Object.fromEntries(order.map((l) => [l, report.findings.filter((f) => f.level === l).length]));
-    report.verdict = report.counts.critical ? "НЕ СООТВЕТСТВУЕТ" : report.counts.warning ? "ТРЕБУЕТ ПРОВЕРКИ"
+    rep.findings = [...rep.findings, ...extra].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+    rep.counts = Object.fromEntries(order.map((l) => [l, rep.findings.filter((f) => f.level === l).length]));
+    rep.verdict = rep.counts.critical ? "НЕ СООТВЕТСТВУЕТ" : rep.counts.warning ? "ТРЕБУЕТ ПРОВЕРКИ"
       : "СООТВЕТСТВУЕТ (по проверенным критериям)";
+  }
+  /** Результат проверки по реестру → в отчёт: «сверьте в реестре» больше не нужно, замечания — в итог. */
+  function applyRegistry(rep, r) {
+    if (r.status === "found" || r.status === "not_found") rep.findings = rep.findings.filter((f) => f.code !== "sgr_found");
+    mergeFindings(r.findings.filter((f) => f.level !== "ok"), rep);
   }
   /** Карточка «Реестр ЕАЭС» в результате. */
   function registryCard() {
@@ -1141,15 +1170,20 @@
       f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null, refLink(f.code));
   }
 
-  function render() {
-    const r = report, c = r.counts;
-    const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
-    const over = r.nutrients.filter((n) => n.ratio_upper > 1);
-    const summary = c.critical
+  /** Вывод одной фразой: «2 нарушения, 1 замечание. Норма превышена у 2 веществ». */
+  function summaryOf(r) {
+    const c = r.counts, over = r.nutrients.filter((n) => n.ratio_upper > 1);
+    return c.critical
       ? `${plural(c.critical, "нарушение", "нарушения", "нарушений")}${c.warning ? `, ${plural(c.warning, "замечание", "замечания", "замечаний")}` : ""}` +
         (over.length ? `. Норма превышена у ${plural(over.length, "вещества", "веществ", "веществ")}` : "")
       : c.warning ? `Нарушений нет, но есть ${plural(c.warning, "замечание", "замечания", "замечаний")} — проверьте их`
       : "Нарушений и замечаний по проверенным требованиям нет";
+  }
+  function render() {
+    const r = report, c = r.counts;
+    const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
+    const over = r.nutrients.filter((n) => n.ratio_upper > 1);
+    const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
@@ -1233,8 +1267,7 @@
   }
 
   let lastSource = "", lastSummary = "";
-  const registryFact = () => {
-    const st = regState && regState.report === report ? regState : null;
+  const registryFact = (st = regState && regState.report === report ? regState : null) => {
     if (!st) return null;
     if (st.status === "found") { const d = st.record.data; return `${d.NUMB_DOC} — ${(d.STATUS && d.STATUS.name) || "статус не указан"}${d.DATE_DOC ? `, выдано ${d.DATE_DOC.split("-").reverse().join(".")}` : ""}`; }
     if (st.status === "not_found") return `${st.number} — не найдено в реестре`;
@@ -1271,27 +1304,28 @@
     return entry.promise;
   }
   /** Отдать готовый файл — вызывается прямо в обработчике нажатия, без ожидания. */
-  async function deliver(kind, out, viaShare) {
+  const KIND_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Excel", zip: "архив" };
+  async function deliver(kind, out, viaShare, st = $("export-status")) {
     const canShareFile = navigator.canShare && navigator.share && navigator.canShare({ files: [out.file] });
     if (canShareFile && (viaShare || IS_IOS || STANDALONE)) {
       try {
         await navigator.share({ files: [out.file], title: out.name });
         dbg(`Отчёт ${kind.toUpperCase()} передан через «Поделиться»`);
-        return showExportDone(kind, out, "");
+        return showExportDone(kind, out, "", st);
       } catch (e) {
-        if (e && e.name === "AbortError") return showExportDone(kind, out, "");   // пользователь закрыл меню
+        if (e && e.name === "AbortError") return showExportDone(kind, out, "", st);   // пользователь закрыл меню
         dbg(`«Поделиться» недоступно (${e && e.name}): скачиваю обычным способом`, "warn");
       }
     }
     const a = el("a", { href: out.url, download: out.name });
     document.body.append(a); a.click(); a.remove();
     dbg(`Отчёт ${kind.toUpperCase()}: скачивание ${out.name}`);
-    showExportDone(kind, out, `Сохранено: ${out.name}`);
+    showExportDone(kind, out, `Сохранено: ${out.name}`, st);
   }
   /** Под кнопками — что произошло и запасная ссылка «Открыть», если файл не сохранился. */
-  function showExportDone(kind, out, msg) {
-    const label = kind === "pdf" ? "PDF" : "Word";
-    $("export-status").replaceChildren(...[msg ? el("span", {}, msg + ". ") : null,
+  function showExportDone(kind, out, msg, st = $("export-status")) {
+    const label = KIND_LABEL[kind] || "файл";
+    st.replaceChildren(...[msg ? el("span", {}, msg + ". ") : null,
       el("a", { href: out.url, target: "_blank", rel: "noopener", download: IS_IOS ? null : out.name }, `Открыть ${label}`),
       el("span", {}, IS_IOS ? " — если файл не сохранился: откройте и нажмите «Поделиться» → «Сохранить в Файлы»." : " — если файл не скачался.")].filter(Boolean));
   }
@@ -1336,6 +1370,30 @@
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+
+  // ---------- для пакетной проверки (js/batch.js) -----------------------------------------
+  /** Текст этикетки → продукт и результат проверки (название — из «…» на этикетке или имени файла). */
+  async function analyzeText(text, { name } = {}) {
+    await dataReady;
+    if (!engine) throw new Error("справочники не загрузились");
+    const g = guessPerDay(text), perDay = g ? g.n : 1;
+    const product = engine.productFromText(text, { units_per_day: perDay, label_text: text });
+    const nm = /«([^»\n]{2,60})»/.exec(text);
+    product.name = nm ? `«${nm[1]}»` : name || "Без названия";
+    return { product, report: engine.analyze(product), perDay, perDayFrom: g && g.from };
+  }
+  /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
+  const registryCheck = (product) => registryUrl()
+    ? BadRegistry.check({ engine, text: product.label_text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr })
+    : Promise.resolve(null);
+  APP.openPhotoFile = (file, source) => toTool(file, source);
+  APP.batch = {
+    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
+    dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf,
+    recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
+    aiKey: () => $("ai-key").value.trim(),
+    setAiKey: (k) => { $("ai-key").value = k; store.set("aiKey", k); },
+  };
 
   // ---------- панель журнала ------------------------------------------------------
   $("debug-copy").addEventListener("click", async () => {

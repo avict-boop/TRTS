@@ -1,6 +1,6 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v19";
-const SHELL = ["./", "index.html", "css/app.css", "js/engine.js", "js/registry.js", "js/sync.js", "js/export.js", "js/app.js", "js/ref.js", "manifest.webmanifest",
+const CACHE = "bad-checker-v20";
+const SHELL = ["./", "index.html", "css/app.css", "js/engine.js", "js/registry.js", "js/sync.js", "js/intake.js", "js/xlsx.js", "js/export.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
 self.addEventListener("install", (e) => {
