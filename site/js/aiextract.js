@@ -96,11 +96,15 @@
       else if (g.role === "excipient" && !/\(/.test(name)) name += " (вспомогательное)";
       ingredients.push({ name, amount: null, unit: null, label_pct: null, raw: g.name, role: g.role, source: "ai" });
     }
+    if (data.packaging) log.push(`Упаковка: знак ЕАС — ${data.packaging.eac_mark}, DataMatrix — ${data.packaging.datamatrix}` +
+      `${(data.packaging.claims || []).length ? `; заявления: ${data.packaging.claims.join("; ")}` : ""}`);
     log.push(`Перечень состава: ${(data.ingredients || []).length} (действующих ${(data.ingredients || []).filter((g) => g.role === "active").length}, ` +
       `вспомогательных ${(data.ingredients || []).filter((g) => g.role === "excipient").length})`);
     const p = data.product || {};
     return { name: p.name ? `«${String(p.name).replace(/^[«"\s]+|[»"\s]+$/g, "")}»` : null, ingredients, units_per_day: perDay, amounts_per_unit: perUnit,
-      label_text: data.transcript || "", sections: data.sections || [], basisNote, log };
+      label_text: data.transcript || "", sections: data.sections || [], basisNote, log,
+      // что видно на изображении упаковки — знак ЕАС и код «Честный знак» (для проверки этикетки)
+      facts: data.packaging ? { eac: data.packaging.eac_mark, datamatrix: data.packaging.datamatrix } : null };
   }
 
   /** Сравнение с разбором текста правилами (запасной способ) — для отладки: что нашёл ИИ и чего не нашли правила. */

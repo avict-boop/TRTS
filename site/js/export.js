@@ -24,12 +24,24 @@
         pctUpper: n.upper == null ? "—" : pct(n.pct_upper), over,
         status: over ? `Превышена ${times(n.ratio_upper)}` : n.upper == null ? "ВДУ не установлен" : "В пределах нормы" };
     });
+    const LC = (r.label_checks || []).filter((i) => i.status !== "na");
+    const LC_IDS = new Set(LC.map((i) => i.id));
     const groups = [];
     for (const [key, title] of meta.groups) {
-      const items = r.findings.filter((f) => meta.groupOf(f) === key);
+      const items = r.findings.filter((f) => meta.groupOf(f) === key && !LC_IDS.has(f.code));
       if (items.length) groups.push({ title, items: items.sort((a, b) => (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1)) });
     }
-    const info = r.findings.filter((f) => f.level === "info");  // «в норме» уже видно в таблице доз
+    const info = r.findings.filter((f) => f.level === "info" && !LC_IDS.has(f.code));  // «в норме» уже видно в таблице доз
+    const LC_RES = { fail: "Ошибка", advice: "Рекомендация", info: "Справочно", manual: "Проверить вручную", ok: "Выполнено" };
+    const lcOrder = ["fail", "advice", "info", "manual", "ok"];
+    const label = LC.length ? {
+      summary: [["Ошибок", "fail"], ["Рекомендаций", "advice"], ["Проверить вручную", "manual"], ["Выполнено", "ok"]]
+        .map(([t, st]) => [t, LC.filter((i) => i.status === st).length, st]),
+      rows: [...LC].sort((a, b) => lcOrder.indexOf(a.status) - lcOrder.indexOf(b.status)).map((i) => ({
+        title: i.title, status: i.status, result: LC_RES[i.status],
+        note: i.status === "ok" ? "" : i.message, fix: i.fix || "",
+        basis: (i.basis || "") + (i.verify ? " (текст документа не загружен — пункт уточняется)" : "") })),
+    } : null;
     const withAmount = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
     const date = meta.date || new Date();
     return {
@@ -46,7 +58,7 @@
         ["Состав на этикетке", [listed.length ? `${listed.length} в перечне компонентов` : "",
           withAmount.length ? `${withAmount.length} с указанным количеством` : ""].filter(Boolean).join(", ") || "—"],
       ],
-      doses, groups, info,
+      doses, groups, info, label, fixedText: meta.fixedText || "",
       comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
       compsNoAmount: r.ingredients.filter((i) => i.amount == null).map((i) => i.name),
       disclaimer: r.disclaimer, version: meta.version || "",
@@ -109,6 +121,20 @@
       for (const g of m.groups) content.push({ text: `${g.title} (${g.items.length})`, style: "h3", headlineLevel: 1 }, ...g.items.map(finding));
     } else {
       content.push(h2("Нарушения и замечания"), { text: "По проверенным требованиям нарушений и замечаний нет.", margin: [0, 0, 0, 6] });
+    }
+    if (m.label) {
+      const LCOL = { fail: "warning", advice: "info", info: "info", manual: "muted", ok: "ok" };
+      content.push(h2("Проверка этикетки"), { margin: [0, 0, 0, 6], fontSize: 9.5,
+        text: m.label.summary.flatMap(([t, n], i) => [i ? "     " : "", { text: `${t}: `, color: hex("muted") }, { text: String(n), bold: true }]) });
+      content.push({ table: { headerRows: 1, dontBreakRows: true, widths: [150, 70, "*"],
+        body: [head(["Требование", "Оценка", "Комментарий и как исправить"], () => false),
+          ...m.label.rows.map((x) => [cell(x.title, { bold: x.status === "fail" }),
+            cell(x.result, { bold: true, fontSize: 8.5, color: hex(LCOL[x.status]) }),
+            cell([x.note, x.fix ? { text: (x.note ? "\n" : "") + "Исправление: " + x.fix, italics: true } : "",
+              x.basis ? { text: (x.note || x.fix ? "\n" : "") + x.basis, fontSize: 7.5, color: hex("muted") } : ""], { fontSize: 9 })])] },
+        layout, margin: [0, 0, 0, 6] });
+      if (m.fixedText) content.push({ text: "Исправленный текст этикетки", style: "h3", headlineLevel: 1 },
+        { text: m.fixedText, fontSize: 8.5, margin: [0, 0, 0, 6], color: hex("text") });
     }
     if (m.info.length) content.push(h2(`Справочно (${m.info.length})`), ...m.info.map(finding));
     if (m.comps.length || m.compsNoAmount.length) {
@@ -210,6 +236,20 @@
     children.push(h2("Нарушения и замечания"));
     if (m.groups.length) for (const g of m.groups) children.push(p(run(`${g.title} (${g.items.length})`), { heading: HeadingLevel.HEADING_3 }), ...g.items.flatMap(finding));
     else children.push(p("По проверенным требованиям нарушений и замечаний нет."));
+    if (m.label) {
+      const LCOL = { fail: COLORS.warning, advice: COLORS.info, info: COLORS.info, manual: COLORS.muted, ok: COLORS.ok };
+      children.push(h2("Проверка этикетки"),
+        p(m.label.summary.flatMap(([t, n], i) => [run((i ? "      " : "") + t + ": ", { color: COLORS.muted }), run(String(n), { bold: true })]), { spacing: { after: 120 } }));
+      const W = [30, 15, 55];
+      children.push(table([
+        [th("Требование", W[0]), th("Оценка", W[1]), th("Комментарий и как исправить", W[2])],
+        ...m.label.rows.map((x) => [tc(run(x.title, { bold: x.status === "fail" }), { w: W[0] }),
+          tc(run(x.result, { bold: true, size: 18, color: LCOL[x.status] }), { w: W[1] }),
+          tc([...(x.note ? [p(run(x.note, { size: 19 }))] : []), ...(x.fix ? [p(run("Исправление: " + x.fix, { italics: true, size: 19 }))] : []),
+            ...(x.basis ? [p(run(x.basis, { size: 15, color: COLORS.muted }))] : [])], { w: W[2] })])], W, true));
+      if (m.fixedText) children.push(p(run("Исправленный текст этикетки"), { heading: HeadingLevel.HEADING_3 }),
+        ...m.fixedText.split("\n").map((l) => p(run(l, { size: 18 }))));
+    }
     if (m.info.length) children.push(h2(`Справочно (${m.info.length})`), ...m.info.flatMap(finding));
     if (m.comps.length || m.compsNoAmount.length) {
       children.push(h2("Состав, по которому выполнена проверка"));

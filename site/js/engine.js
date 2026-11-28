@@ -784,7 +784,7 @@
         const hit = firstHit(item.patterns, t);
         if (!hit) {
           const short = firstHit(item.short, t);
-          return short ? { status: "advice", message: item.short_message, evidence: ev(t, short, 40) } : { status: "fail" };
+          return short ? { status: "advice", message: item.short_message, evidence: ev(t, short, 40) } : { status: "fail", missing: true };
         }
         if (item.need) {
           const win = t.slice(hit.index, hit.index + hit[0].length + (item.window ?? 80));
@@ -795,11 +795,11 @@
       composition_head(item, t, comp, p) {
         if (p.ingredients.length < 2) return { status: "na" };
         const hit = firstHit(item.patterns, t);
-        return hit ? { status: "ok", evidence: ev(t, hit, 40) } : { status: "fail" };
+        return hit ? { status: "ok", evidence: ev(t, hit, 40) } : { status: "fail", missing: true };
       },
       manufacturer(item, t, comp, p, ctx) {
         const hit = firstHit(item.patterns, t);
-        if (!hit) return { status: "fail" };
+        if (!hit) return { status: "fail", missing: true };
         const win = t.slice(hit.index, hit.index + (item.window ?? 260));
         let [country, foreign] = findCountry(win);
         if (!country) { const m = R("страна\\w*[^.;\\n]{0,40}").exec(t); if (m) [country, foreign] = findCountry(m[0]); }
@@ -810,7 +810,7 @@
       importer(item, t, comp, p, ctx) {
         if (!ctx.foreign) return { status: "na" };
         const hit = firstHit(item.patterns, t);
-        return hit ? { status: "ok", evidence: ev(t, hit, 90) } : { status: "fail", message: item.message.replace("{country}", ctx.country ? ` (${ctx.country[0].toUpperCase()}${ctx.country.slice(1)})` : "") };
+        return hit ? { status: "ok", evidence: ev(t, hit, 90) } : { status: "fail", missing: true, message: item.message.replace("{country}", ctx.country ? ` (${ctx.country[0].toUpperCase()}${ctx.country.slice(1)})` : "") };
       },
       fact(item, t, comp, p) {
         const v = (p.facts || {})[item.fact];
@@ -837,7 +837,10 @@
             const [n, alias] = matchNutrient(q);
             if (n && alias === q) {
               covered.push(c); named.push(c);
-              if (!have.has(n.id) && !comp.includes(c)) missing.push(c);
+              if (!have.has(n.id) && !comp.includes(c)) {
+                const k = normalize(name).indexOf(c);      // как написано в названии: «B6», а не «b6»
+                missing.push(k >= 0 && name.length === normalize(name).length ? name.slice(k, k + c.length) : c);
+              }
               break;
             }
           }
@@ -866,7 +869,8 @@
           const cut = Math.max(before.lastIndexOf(";"), before.lastIndexOf("."), before.lastIndexOf("\n"));
           let seg = before.slice(cut + 1);
           const c = seg.lastIndexOf(":");
-          seg = c >= 0 ? seg.slice(Math.max(0, c - 60)) : seg.slice(seg.lastIndexOf(",") + 1);
+          // «антислеживающие агенты: E470b, E551» — функция для группы; двоеточие после «Состав» — не заголовок группы
+          seg = c >= 0 && !R("(состав|ингредиент\\w*)\\s*$").test(seg.slice(0, c)) ? seg.slice(Math.max(0, c - 60)) : seg.slice(seg.lastIndexOf(",") + 1);
           const after = t.slice(m.index + m[0].length, m.index + m[0].length + 60).split(/[,;.]/u)[0];
           const code = "E" + m[1] + m[2];
           codes.push(code);
@@ -894,7 +898,7 @@
         const trig = firstHit(item.triggers, comp);
         if (!trig) return { status: "na" };
         const hit = firstHit(item.patterns, t);
-        return hit ? { status: "ok", evidence: ev(t, hit) } : { status: "fail", message: item.message.replace("{match}", wordAt(comp, trig).replace(/^[eе]\s?-?(\d)/u, "E$1")) };
+        return hit ? { status: "ok", evidence: ev(t, hit) } : { status: "fail", missing: true, message: item.message.replace("{match}", wordAt(comp, trig).replace(/^[eе]\s?-?(\d)/u, "E$1")) };
       },
       allergens(item, t, comp) {
         const found = item.triggers.filter(([, rx]) => R(rx).test(comp)).map(([n]) => n);
@@ -902,7 +906,9 @@
       },
       russian_name(item, t, comp, p) {
         const name = p.name || "";
-        if (!name || name === "Без названия" || /[а-яё]/u.test(name.toLowerCase()) || !/[a-z]/u.test(name.toLowerCase())) return { status: "na" };
+        const low = name.toLowerCase();
+        if (!name || name === "Без названия" || /[а-яё]/u.test(low) || !/[a-z]/u.test(low)
+          || /_|\.[\p{L}\p{N}_]{2,4}$|^(img|dsc|photo|scan|screenshot|снимок)/u.test(low)) return { status: "na" };   // имя файла, а не название
         return { status: "advice", message: item.message.replace("{name}", name.replace(/^[«»"\s]+|[«»"\s]+$/gu, "")) };
       },
       forbid(item, t) {
@@ -922,7 +928,8 @@
         if (msg == null && ["fail", "advice", "manual", "info"].includes(res.status)) msg = item.message || "";
         return { id: item.id, group: item.group, title: item.title, status: res.status, message: msg || "", evidence: res.evidence || "",
           basis: item.basis || "", fix: ["fail", "advice"].includes(res.status) ? (item.fix || "").replace("{items}", res.items || "…") : "",
-          where: item.where || "none", verify: !!item.verify };
+          where: item.where || "none", verify: !!item.verify,
+          missing: res.status === "fail" && !!res.missing };   // сведений нет совсем — формулировку можно вставить в текст
       });
     }
 
@@ -1015,7 +1022,19 @@
       out.push("");
     }
     out.push("## Результаты проверки", "");
-    for (const f of r.findings) out.push(`- **${LEVEL_LABEL[f.level]}** — ${f.message}${f.basis ? ` _(${f.basis})_` : ""}`);
+    const lc = (r.label_checks || []).filter((i) => i.status !== "na"), lcIds = new Set(lc.map((i) => i.id));
+    for (const f of r.findings) if (!lcIds.has(f.code)) out.push(`- **${LEVEL_LABEL[f.level]}** — ${f.message}${f.basis ? ` _(${f.basis})_` : ""}`);
+    if (lc.length) {
+      const MARK = { fail: "✗", advice: "!", manual: "?", info: "i" }, NAME = { fail: "ошибка", advice: "рекомендация", manual: "проверить вручную", info: "справочно" };
+      out.push("", "## Проверка этикетки", "");
+      for (const st of ["fail", "advice", "info", "manual"]) for (const i of lc.filter((x) => x.status === st)) {
+        out.push(`- ${MARK[st]} **${i.title}** — ${NAME[st]}: ${i.message}`);
+        if (i.fix) out.push(`  исправление: ${i.fix}`);
+        if (i.basis && st !== "manual") out.push(`  основание: ${i.basis}${i.verify ? " (уточняется)" : ""}`);
+      }
+      const ok = lc.filter((i) => i.status === "ok").map((i) => i.title);
+      if (ok.length) out.push(`- ✓ выполнено (${ok.length}): ${ok.join("; ")}`);
+    }
     out.push("", `> ${r.disclaimer}`);
     return out.join("\n");
   }

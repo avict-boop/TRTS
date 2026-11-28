@@ -83,7 +83,7 @@ def python_result(c):
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],
             "nutrients": [[n.nutrient_id, round(n.daily_amount, 6)] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings),
-            "label": [[i["id"], i["status"], i["message"], i["fix"]] for i in r.label_checks]}
+            "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"]] for i in r.label_checks]}
 
 
 @pytest.mark.skipif(NODE is None, reason="Node.js не установлен")

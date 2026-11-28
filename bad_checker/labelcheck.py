@@ -76,7 +76,9 @@ class LabelChecker:
             out.append({"id": item["id"], "group": item["group"], "title": item["title"], "status": res["status"],
                         "message": msg or "", "evidence": res.get("evidence", ""), "basis": item.get("basis", ""),
                         "fix": (item.get("fix") or "").replace("{items}", res.get("items", "…")) if res["status"] in ("fail", "advice") else "",
-                        "where": item.get("where", "none"), "verify": bool(item.get("verify"))})
+                        "where": item.get("where", "none"), "verify": bool(item.get("verify")),
+                        # сведений нет совсем — готовую формулировку можно вставить в текст этикетки
+                        "missing": res["status"] == "fail" and bool(res.get("missing"))})
         return out
 
     @staticmethod
@@ -90,7 +92,7 @@ class LabelChecker:
             short = _first(item.get("short", []), t)
             if short:
                 return {"status": "advice", "message": item["short_message"], "evidence": self._ev(t, short, 40)}
-            return {"status": "fail"}
+            return {"status": "fail", "missing": True}
         if item.get("need"):
             win = t[hit.start(): hit.end() + item.get("window", 80)]
             if not _first(item["need"], win):
@@ -101,7 +103,7 @@ class LabelChecker:
         if len(product.ingredients) < 2:
             return {"status": "na"}
         hit = _first(item["patterns"], t)
-        return {"status": "ok", "evidence": self._ev(t, hit, 40)} if hit else {"status": "fail"}
+        return {"status": "ok", "evidence": self._ev(t, hit, 40)} if hit else {"status": "fail", "missing": True}
 
     def _find_country(self, text):
         """Страна, названная первой (ближе к слову «Изготовитель»): адрес импортёра идёт после."""
@@ -116,7 +118,7 @@ class LabelChecker:
     def _manufacturer(self, item, t, comp, product, ctx):
         hit = _first(item["patterns"], t)
         if not hit:
-            return {"status": "fail"}
+            return {"status": "fail", "missing": True}
         win = t[hit.start(): hit.start() + item.get("window", 260)]
         country, foreign = self._find_country(win)
         if not country:   # «Страна изготовления: Турция» — в другом месте этикетки
@@ -137,7 +139,7 @@ class LabelChecker:
         hit = _first(item["patterns"], t)
         if hit:
             return {"status": "ok", "evidence": self._ev(t, hit, 90)}
-        return {"status": "fail", "message": item["message"].replace("{country}", f" ({ctx['country'].capitalize()})" if ctx["country"] else "")}
+        return {"status": "fail", "missing": True, "message": item["message"].replace("{country}", f" ({ctx['country'].capitalize()})" if ctx["country"] else "")}
 
     def _fact(self, item, t, comp, product, ctx):
         v = (getattr(product, "facts", None) or {}).get(item["fact"])
@@ -175,7 +177,8 @@ class LabelChecker:
                     covered.add(c)
                     named.append(c)
                     if n["id"] not in have and c not in comp:
-                        missing.append(c)
+                        k = normalize(name).find(c)      # как написано в названии: «B6», а не «b6»
+                        missing.append(name[k:k + len(c)] if k >= 0 and len(name) == len(normalize(name)) else c)
                     break
         if not named:
             return {"status": "na"}
@@ -208,7 +211,11 @@ class LabelChecker:
             cut = max(before.rfind(";"), before.rfind("."), before.rfind("\n"))
             seg = before[cut + 1:]
             c = seg.rfind(":")
-            seg = seg[max(0, c - 60):] if c >= 0 else seg[seg.rfind(",") + 1:]
+            # «антислеживающие агенты: E470b, E551» — функция для группы; двоеточие после «Состав» — не заголовок группы
+            if c >= 0 and not re.search(r"(состав|ингредиент\w*)\s*$", seg[:c]):
+                seg = seg[max(0, c - 60):]
+            else:
+                seg = seg[seg.rfind(",") + 1:]
             after = re.split(r"[,;.]", t[m.end(): m.end() + 60])[0]
             code = "E" + m.group(1) + m.group(2)
             codes.append(code)
@@ -250,7 +257,7 @@ class LabelChecker:
         hit = _first(item["patterns"], t)
         if hit:
             return {"status": "ok", "evidence": self._ev(t, hit)}
-        return {"status": "fail", "message": item["message"].replace("{match}", _ecode(_word(comp, trig)))}
+        return {"status": "fail", "missing": True, "message": item["message"].replace("{match}", _ecode(_word(comp, trig)))}
 
     def _allergens(self, item, t, comp, product, ctx):
         found = [name for name, rx in item["triggers"] if re.search(rx, comp)]
@@ -260,7 +267,9 @@ class LabelChecker:
 
     def _russian_name(self, item, t, comp, product, ctx):
         name = product.name or ""
-        if not name or name == "Без названия" or re.search(r"[а-яё]", name.lower()) or not re.search(r"[a-z]", name.lower()):
+        low = name.lower()
+        if (not name or name == "Без названия" or re.search(r"[а-яё]", low) or not re.search(r"[a-z]", low)
+                or re.search(r"_|\.\w{2,4}$|^(img|dsc|photo|scan|screenshot|снимок)", low)):   # имя файла, а не название
             return {"status": "na"}
         return {"status": "advice", "message": item["message"].replace("{name}", name.strip("«»\" "))}
 

@@ -34,6 +34,8 @@ def test_registry_compare_cases():
             "\nСодержит сахар", "\nСодержание в 1 саше-пакете: витамин B12 – 9 мкг.\nСодержит сахар")}},           # 5 доза
         {"text": LABEL, "patch": {"FIRMMADE_NAME": "Solgar Vitamin and Herb", "NAME_PROD": "БАД «Другой продукт»"}},   # 6
         {"text": "Состав: цинк 10 мг", "name": "«Просеив Ф»"},                                    # 7 без номера, поиск по названию
+        {"text": LABEL + "\nДетям с 3 лет по 1/2 саше-пакета в день."},                          # 8 дети — не по СГР
+        {"text": LABEL, "patch": {"DOC_USEAREA": "Для реализации населению в качестве БАД для детей с 3 лет"}},  # 9 по СГР — детям
     ]
     r = run_js(cases)
     assert r[0]["status"] == "found"
@@ -45,6 +47,9 @@ def test_registry_compare_cases():
     assert "warning:sgr_registry_dose:vit_b12" in r[5]["codes"], r[5]
     assert {"warning:sgr_registry_maker", "warning:sgr_registry_name"} <= set(r[6]["codes"])
     assert r[7]["status"] == "no_number" and r[7]["codes"] == ["info:sgr_registry_by_name"]
+    assert "warning:sgr_registry_scope" in r[8]["codes"], r[8]
+    assert "warning:sgr_registry_scope" in r[9]["codes"], r[9]
+    assert "warning:sgr_registry_scope" not in r[0]["codes"]
     # сахар и технологические добавки (носители, эмульгаторы) — не повод для расхождения
     assert not [c for c in r[0]["codes"] if "sucrose" in c or "calcium" in c]
 

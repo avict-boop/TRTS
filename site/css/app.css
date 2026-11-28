@@ -588,3 +588,42 @@ details.comp-more[open] > summary::after, details.sec-box[open] > summary::after
 /* «Графит»: ссылки того же цвета, что текст — подчёркиваем, чтобы их было видно */
 :root[data-palette="graphite"] main a:not(.btn):not(.ref-item):not(.appbar-act) { text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 520px) { .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; } .seg span { padding: 9px 6px; font-size: 14.5px; } }
+
+/* ---------- проверка этикетки ---------- */
+.lc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.lc-chip { display: inline-flex; align-items: center; min-height: 28px; padding: 3px 10px; border-radius: 999px; font-size: 13.5px; font-weight: 650; border: 1px solid var(--line); background: var(--surface); }
+.lc-chip.lc-fail { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.lc-chip.lc-advice { color: var(--info); background: var(--info-bg); border-color: transparent; }
+.lc-chip.lc-ok { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.lc-chip.lc-manual { color: var(--muted); }
+.count.c-ok { background: var(--ok-bg); color: var(--ok); }
+.lc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.lc-item { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.lc-item.lc-fail { box-shadow: inset 4px 0 0 var(--warn); }
+.lc-item.lc-advice, .lc-item.lc-info { box-shadow: inset 4px 0 0 var(--info); }
+.lc-mark { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 14px; background: var(--surface-2); color: var(--muted); }
+.lc-fail .lc-mark { background: var(--warn-bg); color: var(--warn); }
+.lc-advice .lc-mark, .lc-info .lc-mark { background: var(--info-bg); color: var(--info); }
+.lc-ok .lc-mark { background: var(--ok-bg); color: var(--ok); }
+.lc-body { min-width: 0; overflow-wrap: anywhere; }
+.lc-title { margin: 2px 0 0; font-weight: 650; font-size: 15px; line-height: 1.35; }
+.lc-title small { font-weight: 400; color: var(--muted); }
+.lc-msg { margin: 4px 0 0; font-size: 14.5px; }
+.lc-ev { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+.lc-basis { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+.lc-fix { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px dashed var(--line-strong); display: grid; gap: 6px; justify-items: start; }
+.lc-fix-h { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.lc-fix q { quotes: none; font-size: 14.5px; }
+.lc-fix .btn { margin: 0; }
+.info-box .lc-list { margin: 2px 0 4px; }
+/* исправленный текст */
+.lf-text { white-space: pre-wrap; font-size: 14.5px; line-height: 1.55; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2);
+  max-height: 60vh; overflow: auto; overflow-wrap: anywhere; }
+.lf-text ins, .lf-ai ins { text-decoration: none; background: var(--ok-bg); color: var(--ok); font-weight: 600; border-radius: 4px; padding: 0 2px; }
+.lf-text del, .lf-ai del { color: var(--crit); text-decoration-thickness: 1.5px; }
+.lf-text:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.lf-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.lf-actions .btn { margin: 0; }
+.lf-manual, .lf-ai { margin-top: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.lf-manual ul, .lf-ai ul { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; }
+.lf-ai b { display: block; margin-top: 8px; font-size: 14px; }

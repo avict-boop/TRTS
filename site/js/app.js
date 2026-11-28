@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.23";
+  const APP_VERSION = "2026-11-28.25";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -592,8 +592,31 @@
       if (!f) return;
       showError("");
       if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) fromText(await f.text(), `Текст из файла «${f.name}».`);
+      else if (/\.(pdf|docx)$/i.test(f.name || "") || /pdf|officedocument\.wordprocessing/.test(f.type)) await fromLayout(f);
       else toTool(f, id === "camera" ? "камера" : "файл");
     });
+  }
+
+  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); PDF-скан — как фото. */
+  async function fromLayout(f) {
+    try {
+      const r = await BadIntake.fromFiles([f], window.BadBatch.libs);
+      const src = r.items.flatMap((i) => i.sources);
+      const texts = src.filter((x) => x.kind === "text").map((x) => x.text), image = src.find((x) => x.kind === "image");
+      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.join("").length} символов), изображений ${src.length - texts.length}${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
+      if (texts.length) {
+        const all = texts.join("\n\n");
+        await fromText(all, `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`);
+        // в макете название обычно — первая строка (без кавычек); нужно для проверки «компоненты из названия есть в составе»
+        const first = (all.split("\n").map((l) => l.trim()).find(Boolean) || "");
+        if (!$("pname").value.trim() && first.length <= 60 && !/[:;]|^(бад|биологически|состав)/iu.test(first)) $("pname").value = toReview.autoName = first;
+      }
+      else if (image) toTool(image.file, "макет (PDF без текстового слоя)");
+      else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
+    } catch (e) {
+      dbg(`Макет не прочитан: ${e.stack || e.message}`, "error");
+      showError(`Не удалось прочитать «${f.name}»: ${e.message}`);
+    }
   }
 
   // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
@@ -1160,6 +1183,7 @@
     const secs = splitSections(text, block === text ? "" : block);
     $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
+    reviewSecs.init = secsNow().join("\n"); reviewSecs.block = block === text ? "" : block;
     const d = BadTextPrep.dosing(text);
     $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
     $("perday-hint").textContent = d.note ? `${d.note}. Проверьте.`
@@ -1182,6 +1206,7 @@
     $("comp-more").open = !$("comp-list").children.length;
     countComps(); annotateList();
     if (p.sections.length) $("sec-list").replaceChildren(...p.sections.map((x) => secRow({ title: x.title, body: x.text })));
+    reviewSecs.init = secsNow().join("\n");
     if (p.name) $("pname").value = toReview.autoName = p.name;
     $("perday").value = p.units_per_day; $("perunit").checked = p.amounts_per_unit;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
@@ -1212,6 +1237,12 @@
     return a.length ? ["Процент суточной потребности на этикетке: " + a.map((x) => `${x.name_ru || x.name} — ${x.percent}% от ${x.percent_basis}`).join("; ")] : [];
   }
   /** Собрать продукт из отредактированных полей (а не из сырого текста). */
+  // разделы текста на шаге «Текст»: какими были после разбора (чтобы понять, правил ли их пользователь)
+  const reviewSecs = { init: null, block: "" };
+  const secsNow = () => [...$("sec-list").children].map((r) => {
+    const t = r.querySelector(".s-title").value.trim(), b = r.querySelector("textarea").value.trim();
+    return t ? `${t}: ${b}` : b;
+  }).filter(Boolean);
   function productFromReview() {
     const ingredients = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => {
       const name = r.querySelector(".c-name").value.trim(), amount = num(r.querySelector(".c-amount").value);
@@ -1221,14 +1252,17 @@
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
-    const secs = [...$("sec-list").children].map((r) => {
-      const t = r.querySelector(".s-title").value.trim(), b = r.querySelector("textarea").value.trim();
-      return t ? `${t}: ${b}` : b;
-    }).filter(Boolean);
+    const secs = secsNow();
     const perDay = num($("perday").value);
+    // текст для проверки этикетки — исходный (там видно, есть ли надпись «Состав», рядом ли функция у E-кода);
+    // если разделы на шаге «Текст» исправлены — разделы + исходный состав
+    const base = BadTextPrep.stripWebNoise($("raw-text").value).text.trim();
+    const labelText = !base ? [...secs, comp] : secs.join("\n") !== reviewSecs.init ? [...secs, reviewSecs.block || comp] : [base];
     return { name: $("pname").value.trim() || "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
       // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
-      label_text: [...(currentAI ? [currentAI.data.transcript || ""] : []), ...secs, comp, ...aiPercentLines()].join("\n") };
+      label_text: [...labelText, ...aiPercentLines()].join("\n"),
+      // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
+      facts: currentAI && currentAI.data.packaging ? { eac: currentAI.data.packaging.eac_mark, datamatrix: currentAI.data.packaging.datamatrix } : null };
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------
@@ -1240,7 +1274,7 @@
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = engine.analyze(product); stale = false;
+    report = engine.analyze(product); stale = false; labelTypos = []; aiText = null;
     lastProduct = product; regState = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
@@ -1405,7 +1439,7 @@
   const GROUPS = [
     ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|amount_check|no_ingredients|bad_dose)/],
     ["claims", "Заявления на этикетке", /^medical_claim/],
-    ["label", "Маркировка", /^label_/],
+    ["label", "Этикетка", /^(label_|composition_head|name_components|bav_amounts|tech_function|basis_dosing|warn_|allergens|rf_|manual_)/],
     ["sgr", "Государственная регистрация (СГР)", /^sgr_/],
   ];
   const groupOf = (f) => (f.level === "info" || f.level === "ok") ? "info" : (GROUPS.find(([, , re]) => re.test(f.code)) || ["composition"])[0];
@@ -1415,6 +1449,131 @@
     return el("li", { class: "finding f-" + f.level },
       el("span", { class: "tag" }, BadEngine.LEVEL_LABEL[f.level]), " ", f.message,
       f.basis ? el("div", { class: "basis" }, "Основание: " + f.basis) : null, refLink(f.code));
+  }
+
+  // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
+  let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
+  const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
+  const LC_LABEL = { fail: "Ошибка", advice: "Рекомендация", manual: "Проверьте вручную", info: "Справочно", ok: "Выполнено" };
+  async function copyText(text, btn) {
+    try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
+    catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
+  }
+  function lcItem(it) {
+    return el("li", { class: "lc-item lc-" + it.status },
+      el("span", { class: "lc-mark", "aria-hidden": "true" }, LC_MARK[it.status]),
+      el("div", { class: "lc-body" },
+        el("p", { class: "lc-title" }, el("span", { class: "sr-only" }, LC_LABEL[it.status] + ": "), it.title),
+        it.message && it.status !== "ok" ? el("p", { class: "lc-msg" }, it.message) : null,
+        it.status === "ok" && it.evidence ? el("p", { class: "lc-ev" }, "«" + it.evidence.replace(/\s+/g, " ").slice(0, 90) + "…»") : null,
+        it.fix ? el("div", { class: "lc-fix" }, el("span", { class: "lc-fix-h" }, "Как исправить"), el("q", {}, it.fix),
+          el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(it.fix, e.currentTarget) }, "Скопировать")) : null,
+        it.basis ? el("p", { class: "lc-basis" }, "Основание: " + it.basis + (it.verify ? " · текст документа ещё не загружен в программу — пункт уточняется" : "")) : null));
+  }
+  function labelSection(r) {
+    const all = (r.label_checks || []).filter((i) => i.status !== "na");
+    if (!all.length) return [];
+    const of = (st) => all.filter((i) => i.status === st);
+    const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
+    const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, `${LC_MARK[st]} ${n} ${({ fail: "ошиб.", advice: "реком.", manual: "вручную", ok: "выполнено", info: "справ." })[st]}`) : null;
+    const nodes = [el("h3", { class: "grp-title", id: "lc-h" }, "Проверка этикетки", " ",
+      el("span", { class: "count " + (fails.length ? "c-warning" : "c-ok") }, String(fails.length))),
+      el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
+    const main = [...fails, ...advice, ...info];
+    if (main.length) nodes.push(el("ul", { class: "lc-list" }, ...main.map(lcItem)));
+    else nodes.push(el("p", { class: "hint" }, "Все требования, которые можно проверить по тексту, выполнены."));
+    if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверьте вручную (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
+    if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Выполнено (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
+    nodes.push(fixedLabelBox(r));
+    return nodes;
+  }
+  // ---------- проверка текста ИИ (rules.json → ai_textcheck): опечатки, перевод, неясные формулировки ----------
+  let aiText = null;                         // { busy, data, error, cost, model }
+  async function runAITextCheck() {
+    const text = lastProduct ? lastProduct.label_text : "";
+    const key = $("ai-key").value.trim();
+    if (!key) { showError("Для проверки текста нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
+    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    aiText = { busy: true }; refreshFixedBox();
+    const body = (strict) => ({ model, temperature: 0, max_tokens: cfg.max_tokens,
+      messages: [{ role: "user", content: cfg.prompt + (strict ? "" : "\n\nОтветь ТОЛЬКО JSON-объектом по схеме:\n" + JSON.stringify(cfg.schema)) + "\n\nТекст этикетки:\n" + text }],
+      ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "label_text_check", strict: true, schema: cfg.schema } } } : {}) });
+    dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
+    try {
+      let r = await postAI(key, body(true));
+      if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
+        dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
+        r = await postAI(key, body(false));
+      }
+      if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
+        : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
+      const content = (r.data.choices && r.data.choices[0] && r.data.choices[0].message && r.data.choices[0].message.content) || "";
+      const parsed = BadAIExtract.parseReply(content);
+      const cost = r.data.usage ? r.data.usage.cost : null;
+      dbg(`Проверка текста: HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 2000)}`);
+      if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
+      const d = parsed.data;
+      d.translation = d.translation || []; d.unclear = d.unclear || [];
+      // опечатку можно исправить в тексте, только если её фрагмент действительно есть в тексте
+      d.typos = (d.typos || []).filter((t) => t && t.wrong && t.right && t.wrong !== t.right).map((t) => ({ ...t, found: text.includes(t.wrong) }));
+      labelTypos = d.typos.filter((t) => t.found);
+      aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
+    } catch (e) {
+      dbg(`Проверка текста ИИ: ${e.message}`, "error");
+      aiText = { error: e.message };
+    }
+    refreshFixedBox();
+  }
+  function refreshFixedBox() {
+    const old = document.querySelector(".lf-box");
+    if (old && report) { const n = fixedLabelBox(report); n.open = true; old.replaceWith(n); }
+    if (aiText && aiText.data) resetFiles();     // отчёт PDF/Word — с учётом найденных опечаток
+  }
+  function aiTextCheckButton() {
+    if (aiText && aiText.busy) return el("span", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ проверяет текст…");
+    return el("button", { type: "button", class: "btn ghost small", onclick: runAITextCheck,
+      title: "Опечатки, перевод с иностранного текста, неясные формулировки (OpenRouter, около $0,01–0,03)" },
+    aiText && aiText.data ? "Проверить текст ИИ ещё раз" : "Проверить текст ИИ: опечатки, перевод");
+  }
+  function aiTextResult() {
+    if (!aiText) return null;
+    if (aiText.error) return el("p", { class: "error" }, "Проверка текста ИИ не выполнена: " + aiText.error);
+    if (!aiText.data) return null;
+    const d = aiText.data, n = d.typos.length + d.translation.length + d.unclear.length;
+    return el("div", { class: "lf-ai" },
+      el("p", { class: "lc-title" }, `ИИ: проверка текста — ${n ? `замечаний ${n}` : "замечаний нет"}`,
+        el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
+      d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
+        t.reason ? ` — ${t.reason}` : "", t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
+      d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x)))) : null,
+      d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
+      el("p", { class: "hint" }, "Замечания ИИ — подсказка: проверьте их сами."));
+  }
+
+  /** «Исправленный текст этикетки»: вставки подсвечены, удалённое зачёркнуто; копирование и файл .txt. */
+  function fixedLabelBox(r) {
+    const src = lastProduct ? lastProduct.label_text : "";
+    const fx = BadLabelFix.build(src, r.label_checks, { ingredients: lastProduct ? lastProduct.ingredients : [], typos: labelTypos });
+    const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Исправленный текст этикетки" },
+      ...fx.segments.map((g) => g.t === "ins" ? el("ins", {}, g.s) : g.t === "del" ? el("del", {}, g.s) : document.createTextNode(g.s)));
+    // первая правка сразу видна: текст этикетки длинный, вставка может быть внизу
+    const showFirst = () => { const ins = text.querySelector("ins"); if (ins && text.isConnected) text.scrollTop = Math.max(0, ins.offsetTop - text.offsetTop - 60); };
+    requestAnimationFrame(showFirst);
+    const box = el("details", { class: "info-box lf-box", open: fx.edits ? "" : null, ontoggle: showFirst },
+      el("summary", {}, `Исправленный текст этикетки${fx.edits ? ` (правок: ${fx.edits})` : ""}`),
+      el("p", { class: "hint" }, fx.edits ? "Вставленное выделено цветом, удалённое — зачёркнуто. Значения в [квадратных скобках] замените своими." :
+        "Вставлять в текст нечего."),
+      fx.edits ? text : null,
+      fx.manual.length ? el("div", { class: "lf-manual" }, el("p", { class: "lc-title" }, `Исправить вручную (${fx.manual.length})`),
+        el("ul", {}, ...fx.manual.map((m) => el("li", {}, el("b", {}, m.title + ": "), m.message)))) : null,
+      el("div", { class: "lf-actions" },
+        fx.edits ? el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(fx.plain, e.currentTarget) }, "Скопировать текст") : null,
+        fx.edits ? el("button", { type: "button", class: "btn ghost small", onclick: () => saveBlob(new Blob([fx.plain], { type: "text/plain;charset=utf-8" }),
+          `Исправленная этикетка - ${(r.product || "БАД").replace(/[\\/:*?"<>|«»]+/g, " ").trim().slice(0, 50)}.txt`) }, "Скачать .txt") : null,
+        aiTextCheckButton()),
+      aiTextResult());
+    return box;
   }
 
   /** Вывод одной фразой: «2 нарушения, 1 замечание. Норма превышена у 2 веществ». */
@@ -1468,12 +1627,13 @@
       const head = el("h3", { class: "grp-title" }, title, " ",
         el("span", { class: "count " + (nCrit ? "c-critical" : "c-warning") }, String(items.length)));
       if (key === "label") {
-        nodes.push(head, el("ul", { class: "label-list" }, ...items.map((f) => el("li", { class: "f-" + f.level },
+        if (!(r.label_checks || []).length) nodes.push(head, el("ul", { class: "label-list" }, ...items.map((f) => el("li", { class: "f-" + f.level },
           el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message, el("small", {}, f.basis || ""))))));
       } else {
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
+    nodes.push(...labelSection(r));
     const reg = registryCard();
     if (reg) nodes.push(...reg);
     if (currentAI) nodes.push(aiCard(currentAI));
@@ -1482,9 +1642,11 @@
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
         el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
     }
-    if (by.info.some((f) => f.level === "info")) {
-      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочно (${by.info.filter((f) => f.level === "info").length})`),
-        el("ul", { class: "findings" }, ...by.info.filter((f) => f.level === "info").map(findingCard))));
+    const LABEL_IDS = new Set((r.label_checks || []).map((i) => i.id));
+    const infoList = by.info.filter((f) => f.level === "info" && !LABEL_IDS.has(f.code));
+    if (infoList.length) {
+      nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Справочно (${infoList.length})`),
+        el("ul", { class: "findings" }, ...infoList.map(findingCard))));
     }
     const withAmt = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
     if (withAmt.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Количества на приём (${withAmt.length})`),
@@ -1524,7 +1686,13 @@
     return null;
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(),
-    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf });
+    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixedText: fixedTextFor(report, lastProduct, labelTypos) });
+  /** Исправленный текст этикетки для отчёта (если есть что исправить). */
+  function fixedTextFor(r, product, typos = []) {
+    if (!r || !product || !window.BadLabelFix) return "";
+    const fx = BadLabelFix.build(product.label_text, r.label_checks, { ingredients: product.ingredients, typos });
+    return fx.edits ? fx.plain : "";
+  }
   // ---------- отчёт: PDF / Word ---------------------------------------------------------
   // iPhone (особенно сайт, установленный на экран «Домой») не даёт скачать файл, если между нажатием
   // и сохранением прошло время. Поэтому файлы готовятся заранее, сразу после проверки, а по нажатию
@@ -1642,7 +1810,7 @@
     extractWithAI, productFromAI, aiCard,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
-    dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf,
+    dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey: () => $("ai-key").value.trim(),
     setAiKey: (k) => { $("ai-key").value = k; store.set("aiKey", k); },

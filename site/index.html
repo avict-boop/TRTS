@@ -62,9 +62,9 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
         <input type="file" id="camera" class="sr-only" accept="image/*" capture="environment">
         <label class="tile" for="gallery">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
-          <b>Из галереи</b><small>фото или файл .txt</small>
+          <b>Из галереи</b><small>фото, макет PDF или Word</small>
         </label>
-        <input type="file" id="gallery" class="sr-only" accept="image/*,.txt,text/plain">
+        <input type="file" id="gallery" class="sr-only" accept="image/*,.txt,text/plain,.pdf,application/pdf,.docx">
         <button class="tile" type="button" id="paste-btn">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h-1.2A3 3 0 0 0 12 1a3 3 0 0 0-2.8 2H8a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 17H8V5h1v2h6V5h1v15z"/></svg>
           <b>Вставить</b><small>из буфера обмена</small>
@@ -336,6 +336,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
 <script src="js/aiextract.js"></script>
 <script src="js/intake.js"></script>
 <script src="js/xlsx.js"></script>
+<script src="js/labelfix.js"></script>
 <script src="js/export.js"></script>
 <script src="js/app.js"></script>
 <script src="js/ref.js"></script>

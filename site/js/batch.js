@@ -66,7 +66,7 @@
         const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts: it.sources.filter((s) => s.kind === "text").map((s) => s.text) }, ui);
         const p = A().productFromAI(ex);
         if (!p.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
-        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text };
+        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text, facts: p.facts };
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product);
         Object.assign(it, { ai: ex, note: ex.note, text: p.label_text, product, report, perDay: p.units_per_day, perUnit: p.amounts_per_unit, doseNote: p.basisNote,
@@ -290,6 +290,12 @@
       it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient, +x.daily_amount.toPrecision(4), x.unit,
       x.adequate ?? "", x.upper ?? "", x.upper ? Math.round(x.pct_upper) : "",
       x.ratio_upper > 1 ? { v: `превышен ${BadEngine.times(x.ratio_upper)}`, fill: "critical" } : x.upper ? "в норме" : "ВДУ не установлен"])));
+    // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями
+    const LC_RES = { fail: "Ошибка", advice: "Рекомендация", info: "Справочно", manual: "Проверить вручную" };
+    const labelRows = [];
+    done.forEach((it) => (it.report.label_checks || []).filter((x) => LC_RES[x.status]).forEach((x) => labelRows.push([
+      it.product.name !== "Без названия" ? it.product.name : it.name, x.title,
+      { v: LC_RES[x.status], fill: x.status === "fail" ? "warning" : null }, x.message, x.fix || "", x.basis + (x.verify ? " (уточняется)" : "")])));
     const errors = items.filter((i) => i.state === "error").map((it) => [it.name, files(it), it.error]);
     const sheets = [
       { name: "Сводка", rows: summary, columns: [{ title: "№", width: 5, num: true }, { title: "Продукт", width: 28, wrap: true }, { title: "Файлы", width: 24, wrap: true },
@@ -302,6 +308,8 @@
       { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },
         { title: "В сутки", width: 10, num: true }, { title: "Ед.", width: 7 }, { title: "АУП", width: 9, num: true }, { title: "ВДУ", width: 9, num: true },
         { title: "% ВДУ", width: 8, num: true }, { title: "Оценка", width: 22 }] },
+      { name: "Этикетка", rows: labelRows, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Требование", width: 34, wrap: true },
+        { title: "Оценка", width: 16 }, { title: "Комментарий", width: 60, wrap: true }, { title: "Как исправить", width: 60, wrap: true }, { title: "Основание", width: 44, wrap: true }] },
     ];
     if (errors.length) sheets.push({ name: "Не проверены", rows: errors, columns: [{ title: "Продукт", width: 28 }, { title: "Файлы", width: 30, wrap: true }, { title: "Причина", width: 60, wrap: true }] });
     return BadXlsx.build(sheets, fflate);
@@ -325,7 +333,7 @@
           st.textContent = `Готовлю отчёты PDF: ${n + 1} из ${done.length}…`;
           const meta = { product: it.product.name !== "Без названия" ? it.product.name : it.name, summary: A().summaryOf(it.report) + ".",
             source: it.note || "Пакетная проверка", version: A().version, registry: A().registryFact(it.registry),
-            perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf };
+            perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf, fixedText: A().fixedTextFor(it.report, it.product) };
           const { blob, name: fn } = await BadExport.toPdf(it.report, meta);
           let file = `${String(n + 1).padStart(3, "0")} ${fn.replace(/^Отчёт БАД - /, "")}`;
           while (used.has(file)) file = file.replace(/\.pdf$/, " (2).pdf");
@@ -417,6 +425,7 @@
       syncKeyField(); renderAll();
     },
     _items: () => items,
+    libs,                                     // PDF и Word — для загрузки макета в обычной проверке
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
