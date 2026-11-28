@@ -11,7 +11,11 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/palettes.css">
 <link rel="stylesheet" href="css/app.css">
+<script>/* схема и тема из «Настроек» — до отрисовки, чтобы страница не мигала другим цветом */
+try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiPalette") || "null"), t = JSON.parse(localStorage.getItem("uiTheme") || "null");
+  if (p && p !== "navy") d.setAttribute("data-palette", p); if (t === "light" || t === "dark") d.setAttribute("data-theme", t); } catch (e) {}</script>
 </head>
 <body>
 <a class="skip" href="#main">К содержимому</a>
@@ -22,6 +26,7 @@
   <a href="#batch" id="tab-batch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/></svg><span>Пакет</span></a>
   <a href="#ref" id="tab-ref"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm1 3v2h10V5H7zm0 4v2h10V9H7zm0 4v2h7v-2H7z"/></svg><span>Справочник</span></a>
   <a href="#history" id="tab-history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3a9 9 0 1 1-8.95 10h2.02A7 7 0 1 0 8 7.7L10 10H3V3l2.6 2.6A8.97 8.97 0 0 1 13 3zm-1 5h2v4.6l3.2 1.9-1 1.7L12 13.7V8z"/></svg><span>История</span></a>
+  <a href="#settings" id="tab-settings" class="nav-desk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg><span>Настройки</span></a>
   <p class="nav-note">Справочный инструмент. Не заменяет экспертизу и государственную регистрацию.</p>
 </nav>
 
@@ -29,6 +34,7 @@
 <header class="appbar">
   <button type="button" class="appbar-back" id="nav-back" aria-label="Назад" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
   <h1 id="appbar-title">Анализатор БАД</h1>
+  <a href="#settings" class="appbar-act" id="bar-settings" aria-label="Настройки" title="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg></a>
 </header>
 
 <main id="main" tabindex="-1">
@@ -247,6 +253,39 @@
       <button class="btn ghost" type="button" id="batch-zip">Все отчёты PDF (ZIP)</button>
     </div>
     <p class="export-status hint" id="batch-export-status" role="status" aria-live="polite"></p>
+  </section>
+</div>
+
+<div class="wrap view-settings" id="view-settings" role="region" aria-label="Настройки" hidden>
+  <section class="panel">
+    <h2 class="step-title" tabindex="-1" id="settings-h">Оформление</h2>
+    <fieldset class="set-group">
+      <legend>Цветовая схема</legend>
+      <div class="pal-grid">
+        <label class="pal-opt"><input type="radio" name="ui-palette" value="navy">
+          <span class="pal-swatch" data-p="navy" aria-hidden="true"><i class="sw-bar"></i><i class="sw-btn"></i><i class="sw-dots"><b class="c"></b><b class="w"></b><b class="o"></b></i></span>
+          <span class="pal-name">Морской синий<small>строгий, «официальный» — по умолчанию</small></span></label>
+        <label class="pal-opt"><input type="radio" name="ui-palette" value="indigo">
+          <span class="pal-swatch" data-p="indigo" aria-hidden="true"><i class="sw-bar"></i><i class="sw-btn"></i><i class="sw-dots"><b class="c"></b><b class="w"></b><b class="o"></b></i></span>
+          <span class="pal-name">Индиго<small>современный, яркий</small></span></label>
+        <label class="pal-opt"><input type="radio" name="ui-palette" value="graphite">
+          <span class="pal-swatch" data-p="graphite" aria-hidden="true"><i class="sw-bar"></i><i class="sw-btn"></i><i class="sw-dots"><b class="c"></b><b class="w"></b><b class="o"></b></i></span>
+          <span class="pal-name">Графит<small>минимализм: цвет только у статусов</small></span></label>
+        <label class="pal-opt"><input type="radio" name="ui-palette" value="green">
+          <span class="pal-swatch" data-p="green" aria-hidden="true"><i class="sw-bar"></i><i class="sw-btn"></i><i class="sw-dots"><b class="c"></b><b class="w"></b><b class="o"></b></i></span>
+          <span class="pal-name">Зелёный<small>прежнее оформление</small></span></label>
+      </div>
+      <p class="hint">Цвета статусов — нарушение, замечание, «в норме» — одинаковые во всех схемах.</p>
+    </fieldset>
+    <fieldset class="set-group">
+      <legend>Тема</legend>
+      <div class="seg" role="radiogroup">
+        <label><input type="radio" name="ui-theme" value="auto"><span>Системная</span></label>
+        <label><input type="radio" name="ui-theme" value="light"><span>Светлая</span></label>
+        <label><input type="radio" name="ui-theme" value="dark"><span>Тёмная</span></label>
+      </div>
+    </fieldset>
+    <p class="hint">Настройки хранятся в этом браузере.</p>
   </section>
 </div>
 

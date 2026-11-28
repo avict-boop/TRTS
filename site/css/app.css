@@ -4,28 +4,12 @@
 
 /* ---------- токены ---------- */
 :root {
-  --bg: #f2f5f9; --surface: #ffffff; --surface-2: #f6f8fb; --text: #121a26; --muted: #556172; --line: #dfe5ee; --line-strong: #c8d1dd; --ctl-line: #84909f;
-  --accent: #0d4a8c; --accent-hover: #0a3b70; --accent-ink: #ffffff; --accent-soft: #e5eef8;
-  --crit: #c42b2b; --crit-bg: #fdeded; --warn: #935f00; --warn-bg: #fff4dc;
-  --info: #5b4fb0; --info-bg: #efedfa; --ok: #157347; --ok-bg: #e5f4ec;
-  --shadow: 0 1px 2px rgba(16, 26, 40, .06), 0 6px 20px rgba(16, 26, 40, .05);
-  --shadow-up: 0 -1px 0 var(--line), 0 -6px 20px rgba(16, 26, 40, .05);
+  /* цвета — в css/palettes.css (схема и тема выбираются в «Настройках») */
   --r-card: 18px; --r-ctl: 12px; --r-sm: 10px;
   --nav-h: 64px; --bar-h: 56px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0c1119; --surface: #151c27; --surface-2: #1b2431; --text: #e4e9f0; --muted: #98a4b5; --line: #263142; --line-strong: #364357; --ctl-line: #677589;
-    --accent: #7fb4f5; --accent-hover: #9cc6f8; --accent-ink: #081a33; --accent-soft: #1a2c47;
-    --crit: #ff8a85; --crit-bg: #3b1b1c; --warn: #f2c15f; --warn-bg: #33280f;
-    --info: #b3a9f5; --info-bg: #221d3d; --ok: #6fd39c; --ok-bg: #12281c;
-    --shadow: 0 0 0 1px var(--line); --shadow-up: 0 -1px 0 var(--line);
-    color-scheme: dark;
-  }
 }
 
 /* ---------- основа ---------- */
@@ -565,3 +549,42 @@ details.comp-more[open] > summary::after, details.sec-box[open] > summary::after
 .v-critical { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--crit) 30%, transparent); }
 .v-warning { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 30%, transparent); }
 .comp-row input, .comp-row select { border-color: var(--ctl-line); }
+
+/* ---------- настройки: цветовая схема и тема ---------- */
+.appbar-act { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 50%; color: var(--muted); -webkit-tap-highlight-color: transparent; }
+.appbar-act svg { width: 24px; height: 24px; fill: currentColor; }
+.appbar-act:hover { background: var(--surface-2); color: var(--text); }
+.appbar-act.on { color: var(--accent); background: var(--accent-soft); }
+.navbar a.nav-desk { display: none; }
+@media (min-width: 900px) { .appbar-act { display: none; } .navbar a.nav-desk { display: flex; } }
+
+.view-settings .panel { max-width: 760px; }
+.set-group { border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
+.set-group legend { font-weight: 700; font-size: 16px; padding: 0; margin-bottom: 10px; }
+.pal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.pal-opt { position: relative; display: grid; gap: 8px; align-content: start; margin: 0; font-weight: 400; padding: 10px; border: 1px solid var(--line-strong); border-radius: 14px; cursor: pointer; background: var(--surface); }
+.pal-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.pal-opt:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.pal-opt:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.pal-opt:has(input:checked)::after { content: "✓"; position: absolute; top: 6px; right: 8px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 700; }
+.pal-name { font-weight: 650; font-size: 15px; line-height: 1.25; }
+.pal-name small { display: block; font-weight: 400; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+/* миниатюра экрана в цветах схемы */
+.pal-swatch { display: grid; gap: 6px; padding: 8px; height: 74px; border-radius: 10px; background: var(--sw-bg); border: 1px solid var(--sw-line); align-content: start; }
+.pal-swatch .sw-bar { height: 10px; width: 60%; border-radius: 3px; background: var(--sw-text); opacity: .85; }
+.pal-swatch .sw-btn { height: 18px; border-radius: 6px; background: var(--sw-accent); }
+.pal-swatch .sw-dots { display: flex; gap: 5px; }
+.pal-swatch .sw-dots b { width: 12px; height: 12px; border-radius: 50%; }
+.pal-swatch .c { background: var(--sw-crit); } .pal-swatch .w { background: var(--sw-warn); } .pal-swatch .o { background: var(--sw-ok); }
+/* переключатель темы */
+.seg { display: inline-grid; grid-template-columns: repeat(3, auto); gap: 4px; max-width: 100%; padding: 4px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); }
+.seg label { position: relative; cursor: pointer; display: block; margin: 0; min-width: 0; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: block; min-height: 40px; padding: 9px 14px; text-align: center; white-space: nowrap; border-radius: 10px; font-size: 15px; font-weight: 600; color: var(--muted); }
+.seg input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 1px var(--line); }
+.seg input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 1px; }
+
+/* «Графит»: ссылки того же цвета, что текст — подчёркиваем, чтобы их было видно */
+:root[data-palette="graphite"] main a:not(.btn):not(.ref-item):not(.appbar-act) { text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 520px) { .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; } .seg span { padding: 9px 6px; font-size: 14.5px; } }

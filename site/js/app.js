@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.22";
+  const APP_VERSION = "2026-11-28.23";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -597,6 +597,33 @@
   }
 
   // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
+  // ---------- оформление: цветовая схема и тема (css/palettes.css) -----------------------------
+  const PALETTES = ["navy", "indigo", "graphite", "green"];
+  const darkMq = matchMedia("(prefers-color-scheme: dark)");
+  function applyLook() {
+    const d = document.documentElement, p = store.get("uiPalette", "navy"), t = store.get("uiTheme", "auto");
+    if (PALETTES.includes(p) && p !== "navy") d.dataset.palette = p; else delete d.dataset.palette;
+    if (t === "light" || t === "dark") d.dataset.theme = t; else delete d.dataset.theme;
+    // цвет системной панели телефона — по фону выбранной схемы и темы
+    const bg = getComputedStyle(d).getPropertyValue("--bg").trim();
+    let metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (metas.length !== 1) { metas.forEach((m) => m.remove()); const m = document.createElement("meta"); m.name = "theme-color"; document.head.append(m); metas = [m]; }
+    if (bg) metas[0].content = bg;
+  }
+  function renderSettings() {
+    const p = store.get("uiPalette", "navy"), t = store.get("uiTheme", "auto");
+    for (const r of document.querySelectorAll('input[name="ui-palette"]')) r.checked = r.value === (PALETTES.includes(p) ? p : "navy");
+    for (const r of document.querySelectorAll('input[name="ui-theme"]')) r.checked = r.value === t;
+  }
+  $("view-settings").addEventListener("change", (e) => {
+    if (e.target.name === "ui-palette") store.set("uiPalette", e.target.value);
+    else if (e.target.name === "ui-theme") store.set("uiTheme", e.target.value);
+    else return;
+    applyLook(); dbg(`Оформление: схема ${store.get("uiPalette", "navy")}, тема ${store.get("uiTheme", "auto")}`);
+  });
+  darkMq.addEventListener?.("change", applyLook);
+  applyLook();
+
   // ---------- каркас приложения: верхняя панель, разделы, история ---------------------------
   const EMPTY_RESULT = $("result").innerHTML;
   const APP = window.APP = {
@@ -610,10 +637,12 @@
     /** Смена раздела (вызывает маршрутизатор в ref.js). */
     onView(view) {
       this.view = view;
-      for (const v of ["check", "batch", "ref", "history"]) document.body.classList.toggle("view-" + v, v === view);
+      for (const v of ["check", "batch", "ref", "history", "settings"]) document.body.classList.toggle("view-" + v, v === view);
+      $("bar-settings").classList.toggle("on", view === "settings");
       if (view === "check") showStep(curStep);
       else if (view === "batch") { this.setBar("Пакетная проверка", null); document.title = "Пакетная проверка — Анализатор БАД"; window.BadBatch && window.BadBatch.onShow(); }
       else if (view === "history") { this.setBar("История", null); renderHistory(); document.title = "История — Анализатор БАД"; }
+      else if (view === "settings") { this.setBar("Настройки", null); renderSettings(); document.title = "Настройки — Анализатор БАД"; }
     },
   };
   $("nav-back").addEventListener("click", () => APP.back && APP.back());
