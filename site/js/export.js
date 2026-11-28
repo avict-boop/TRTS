@@ -3,8 +3,8 @@
 (function (root) {
   "use strict";
 
-  const COLORS = { accent: "2F6B4F", text: "1B231E", muted: "5A6760", line: "D5DCD6", head: "EEF3EF",
-    critical: "B3261E", criticalBg: "FBECEB", warning: "855700", warningBg: "FDF2DC", ok: "2F6B4F", okBg: "E7F2EB",
+  const COLORS = { accent: "1D5C6A", text: "1B231E", muted: "5A6760", line: "D5DCD6", head: "EEF3EF",
+    critical: "B3261E", criticalBg: "FBECEB", warning: "8A5200", warningBg: "FFF3D6", ok: "1C7043", okBg: "E2F3E8",
     info: "2B5C8A", infoBg: "E9F1F9" };
   const LEVEL = { critical: "Нарушение", warning: "Замечание", info: "Справочно", ok: "В норме" };
 

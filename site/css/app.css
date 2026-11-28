@@ -4,10 +4,10 @@
 
 /* ---------- токены ---------- */
 :root {
-  --bg: #f1f4f1; --surface: #ffffff; --surface-2: #f6f8f6; --text: #17201b; --muted: #5b6861; --line: #e0e6e1; --line-strong: #cbd4cd;
-  --accent: #2e6b4e; --accent-hover: #255a41; --accent-ink: #ffffff; --accent-soft: #e2efe7;
-  --crit: #b3261e; --crit-bg: #fcebea; --warn: #855700; --warn-bg: #fdf2dc;
-  --info: #2b5c8a; --info-bg: #e8f0f9; --ok: #2e6b4e; --ok-bg: #e4f1e9;
+  --bg: #e9edeb; --surface: #ffffff; --surface-2: #f5f7f6; --text: #16201d; --muted: #56635d; --line: #dbe2de; --line-strong: #c3ccc7; --ctl-line: #858f89;
+  --accent: #1d5c6a; --accent-hover: #164a56; --accent-ink: #ffffff; --accent-soft: #dfedf0;
+  --crit: #b3261e; --crit-bg: #fcebea; --warn: #8a5200; --warn-bg: #fff3d6;
+  --info: #2b5c8a; --info-bg: #e8f0f9; --ok: #1c7043; --ok-bg: #e2f3e8;
   --shadow: 0 1px 2px rgba(18, 32, 24, .06), 0 6px 20px rgba(18, 32, 24, .05);
   --shadow-up: 0 -1px 0 var(--line), 0 -6px 20px rgba(18, 32, 24, .05);
   --r-card: 18px; --r-ctl: 12px; --r-sm: 10px;
@@ -19,8 +19,8 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f1411; --surface: #18201b; --surface-2: #1f2822; --text: #e5ece7; --muted: #9aa79f; --line: #29332d; --line-strong: #3a463f;
-    --accent: #74c49a; --accent-hover: #8fd3ae; --accent-ink: #0b1a12; --accent-soft: #1c3226;
+    --bg: #0f1411; --surface: #18201b; --surface-2: #1f2822; --text: #e5ece7; --muted: #9aa79f; --line: #29332d; --line-strong: #3a463f; --ctl-line: #69766e;
+    --accent: #6fc1cf; --accent-hover: #8dd0dc; --accent-ink: #04181c; --accent-soft: #16303a;
     --crit: #ff8f86; --crit-bg: #3a1c1a; --warn: #f0c063; --warn-bg: #33280f;
     --info: #8dbdf0; --info-bg: #15263a; --ok: #82d3a6; --ok-bg: #15291e;
     --shadow: 0 0 0 1px var(--line); --shadow-up: 0 -1px 0 var(--line);
@@ -114,7 +114,7 @@ main { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 24px); }
 label, legend { display: block; font-weight: 600; margin: 16px 0 6px; font-size: 15px; }
 input, select, textarea { font: inherit; font-size: 16px; color: var(--text); }
 textarea, input[type=number], input[type=text], input[type=password], input[type=search], select {
-  width: 100%; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 11px 12px; min-height: 46px;
+  width: 100%; background: var(--surface-2); border: 1px solid var(--ctl-line); border-radius: var(--r-ctl); padding: 11px 12px; min-height: 46px;
   transition: border-color .15s, box-shadow .15s; }
 textarea { line-height: 1.45; resize: vertical; }
 textarea:focus, input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -387,7 +387,7 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, 0); 
 .pd-bar { display: flex; align-items: center; gap: 6px; padding: calc(8px + var(--safe-t)) 10px 8px 16px; background: #171a18; }
 .pd-bar h2 { flex: 1; margin: 0; font-size: 17px; }
 .pd-btn { min-width: 44px; min-height: 44px; border: 0; border-radius: 50%; background: #262a27; color: #fff; font-size: 20px; cursor: pointer; }
-.pd-btn:focus-visible { outline: 3px solid #74c49a; outline-offset: 1px; }
+.pd-btn:focus-visible { outline: 3px solid #6fc1cf; outline-offset: 1px; }
 .pd-view { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; }
 .pd-view img { display: block; width: 100%; height: auto; max-width: none; margin: 0 auto; }
 .pd-hint { margin: 0; padding: 10px 16px calc(10px + var(--safe-b)); font-size: 13px; color: #b9c2bc; background: #171a18; }
@@ -551,3 +551,17 @@ details.comp-more[open] > summary::after, details.sec-box[open] > summary::after
 .batch-intro { margin-bottom: 6px; }
 .batch-rules { margin: 0 0 16px; padding-left: 20px; display: grid; gap: 4px; font-size: 14.5px; color: var(--muted); }
 .batch-rules b { color: var(--text); }
+
+/* ---------- цвет: статус отдельно от бренда, меньше красного, чёткие границы ---------- */
+/* карточки отделены от фона рамкой, а не только тенью — видно и на ярком солнце */
+.panel { border: 1px solid var(--line); }
+/* превышение и нарушения: нейтральная карточка с красной полосой слева; красным остаются вердикт, плашка кратности и шкала */
+.dose.is-over { border-color: var(--line); box-shadow: inset 4px 0 0 var(--crit); }
+.f-critical { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--crit); }
+.f-warning { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--warn); }
+.f-info { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--info); }
+/* «соответствует» — свой зелёный с рамкой, не похожий на кнопки */
+.v-ok { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent); }
+.v-critical { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--crit) 30%, transparent); }
+.v-warning { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 30%, transparent); }
+.comp-row input, .comp-row select { border-color: var(--ctl-line); }
