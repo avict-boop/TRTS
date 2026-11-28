@@ -63,10 +63,12 @@
       // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету
       try {
         const ui = { set textContent(t) { it.status = t; renderItem(it); } };
-        const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts: it.sources.filter((s) => s.kind === "text").map((s) => s.text) }, ui);
+        const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts: it.sources.filter((s) => s.kind === "text").map((s) => s.text),
+          sides: images.length > 1 && !it.joined ? images.map((s) => s.name) : null }, ui);   // фото из одной папки — стороны упаковки
+        if (images.length > 1 && !it.joined) ex.pkg = { sides: images.map((s) => s.name), photos: images.length };
         const p = A().productFromAI(ex);
         if (!p.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
-        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text, facts: p.facts };
+        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text, facts: A().factsFromAI(ex) };
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product);
         Object.assign(it, { ai: ex, note: ex.note, text: p.label_text, product, report, perDay: p.units_per_day, perUnit: p.amounts_per_unit, doseNote: p.basisNote,
@@ -198,7 +200,8 @@
     if (i < 1) return;
     const prev = items[i - 1];
     prev.sources = [...prev.sources, ...it.sources];
-    Object.assign(prev, { state: "wait", status: describe(prev.sources), text: null, report: null, product: null, registry: null, error: null, pct: 0 });
+    Object.assign(prev, { state: "wait", status: describe(prev.sources), text: null, report: null, product: null, registry: null, error: null, pct: 0,
+      joined: true });                             // склеенные скриншоты карточки товара — не стороны упаковки
     items.splice(i, 1);
     A().dbg(`Пакет: «${it.name}» объединён с «${prev.name}» (${prev.sources.length} источника)`);
     renderAll();

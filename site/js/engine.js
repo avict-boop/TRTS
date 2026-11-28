@@ -779,6 +779,7 @@
       return best ? [best[1], best[2]] : [null, false];
     }
     const wordAt = (text, m) => (m[0] + /^[а-яa-z0-9]*/u.exec(text.slice(m.index + m[0].length))[0]).trim();
+    const pkgFacts = (p) => (p.facts && p.facts.mode === "package" ? p.facts : null);
     const LT = {
       require(item, t) {
         const hit = firstHit(item.patterns, t);
@@ -932,6 +933,43 @@
       claims(item, t) {
         const hits = [...new Set(item.patterns.map((q) => R(q).exec(t)).filter(Boolean).map((m) => m[0]))];
         return hits.length ? { status: "advice", message: item.message.replace("{match}", hits.join("», «")) } : { status: "na" };
+      },
+      // ---------- проверка упаковки (фото всех сторон; факты — от ИИ) ----------
+      pkg_fact(item, t, comp, p) {
+        const f = pkgFacts(p);
+        if (!f) return { status: "na" };
+        const v = f[item.fact];
+        if (v === "есть") return { status: "ok", evidence: "видно на фото упаковки (ИИ)" };
+        if (v === "нет") return { status: "fail" };
+        return { status: "manual", message: item.manual_message };
+      },
+      pkg_images(item, t, comp, p) {
+        const f = pkgFacts(p);
+        if (!f || !(f.images || []).length) return { status: "na" };
+        const missing = [];
+        for (const img of f.images) {
+          const words = (normalize(String(img)).match(/[а-яa-z]+/gu) || []).filter((w) => w.length >= 4);
+          if (words.length && !words.some((w) => { const st = w.slice(0, Math.max(4, w.length - 2)); return t.includes(st) || comp.includes(st); })) missing.push(String(img));
+        }
+        if (missing.length) return { status: "advice", message: item.message.replace("{items}", fmtList(missing)), items: fmtList(missing) };
+        return { status: "ok", evidence: fmtList(f.images.map(String)) };
+      },
+      pkg_list(item, t, comp, p) {
+        const f = pkgFacts(p);
+        if (!f) return { status: "na" };
+        const vals = [...new Set((f[item.fact] || []).map(String).filter((x) => x.trim()))];
+        return vals.length ? { status: "fail", message: item.message.replace("{items}", vals.join("; ")) } : { status: "ok" };
+      },
+      pkg_names(item, t, comp, p) {
+        const f = pkgFacts(p);
+        if (!f) return { status: "na" };
+        const names = new Map();
+        for (const n of f.names || []) {
+          const k = (normalize(String(n)).match(/[а-я0-9a-z]+/gu) || []).join(" ");
+          if (k && /[а-я]/u.test(k) && !names.has(k)) names.set(k, String(n).replace(/^[«»"\s]+|[«»"\s]+$/gu, ""));
+        }
+        if (names.size > 1) return { status: "advice", message: item.message.replace("{items}", "«" + [...names.values()].join("», «") + "»") };
+        return names.size ? { status: "ok", evidence: [...names.values()][0] } : { status: "na" };
       },
       foreign_text(item, t) {
         const lat = (t.match(/[a-z]/gu) || []).length, cyr = (t.match(/[а-я]/gu) || []).length;

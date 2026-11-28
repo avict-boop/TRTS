@@ -309,6 +309,58 @@ class LabelChecker:
             return {"status": "na"}
         return {"status": "advice", "message": item["message"].replace("{match}", "», «".join(dict.fromkeys(hits)))}
 
+    # ---------- проверка упаковки (фото всех сторон; факты — от ИИ) ----------
+    @staticmethod
+    def _pkg(product):
+        f = getattr(product, "facts", None) or {}
+        return f if f.get("mode") == "package" else None
+
+    def _pkg_fact(self, item, t, comp, product, ctx):
+        f = self._pkg(product)
+        if f is None:
+            return {"status": "na"}
+        v = f.get(item["fact"])
+        if v == "есть":
+            return {"status": "ok", "evidence": "видно на фото упаковки (ИИ)"}
+        if v == "нет":
+            return {"status": "fail"}
+        return {"status": "manual", "message": item["manual_message"]}
+
+    def _pkg_images(self, item, t, comp, product, ctx):
+        f = self._pkg(product)
+        if f is None or not f.get("images"):
+            return {"status": "na"}
+        missing = []
+        for img in f["images"]:
+            words = [w for w in re.findall(r"[а-яa-z]+", normalize(str(img))) if len(w) >= 4]
+            if words and not any(w[:max(4, len(w) - 2)] in t or w[:max(4, len(w) - 2)] in comp for w in words):
+                missing.append(str(img))
+        if missing:
+            return {"status": "advice", "message": item["message"].replace("{items}", _fmt_list(missing)), "items": _fmt_list(missing)}
+        return {"status": "ok", "evidence": _fmt_list([str(x) for x in f["images"]])}
+
+    def _pkg_list(self, item, t, comp, product, ctx):
+        f = self._pkg(product)
+        if f is None:
+            return {"status": "na"}
+        vals = [str(x) for x in (f.get(item["fact"]) or []) if str(x).strip()]
+        if vals:
+            return {"status": "fail", "message": item["message"].replace("{items}", "; ".join(dict.fromkeys(vals)))}
+        return {"status": "ok"}
+
+    def _pkg_names(self, item, t, comp, product, ctx):
+        f = self._pkg(product)
+        if f is None:
+            return {"status": "na"}
+        names = {}
+        for n in f.get("names") or []:
+            k = " ".join(re.findall(r"[а-я0-9a-z]+", normalize(str(n))))
+            if k and re.search(r"[а-я]", k):
+                names.setdefault(k, str(n).strip("«»\" "))
+        if len(names) > 1:
+            return {"status": "advice", "message": item["message"].replace("{items}", "«" + "», «".join(names.values()) + "»")}
+        return {"status": "ok", "evidence": next(iter(names.values()))} if names else {"status": "na"}
+
     def _foreign_text(self, item, t, comp, product, ctx):
         lat = len(re.findall(r"[a-z]", t))
         cyr = len(re.findall(r"[а-я]", t))

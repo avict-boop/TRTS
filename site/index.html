@@ -70,6 +70,10 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
           <b>Вставить</b><small>из буфера обмена</small>
         </button>
       </div>
+      <button class="tile tile-pkg" type="button" id="pkg-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6.5v11L12 22l9-4.5v-11L12 2zm0 2.2 6.5 3.3L12 10.8 5.5 7.5 12 4.2zM5 9.1l6 3v7.6l-6-3V9.1zm8 10.6v-7.6l6-3v7.6l-6 3z"/></svg>
+        <b>Проверить упаковку</b><small>фото всех сторон: знак ЕАС, «Честный знак», даты, изображения, читаемость</small>
+      </button>
       <div class="text-card">
         <label for="paste-zone">Или введите текст состава <span class="hint">— можно вставить долгим нажатием</span></label>
         <textarea id="paste-zone" rows="3" spellcheck="false" placeholder="Состав: Витамин C – 80 мг; Цинк – 10 мг…"></textarea>
@@ -80,7 +84,18 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
 
     <!-- Шаг 2: чем распознавать -->
     <div class="step" id="step-2" hidden>
-      <h3 class="step-title" tabindex="-1">Чем распознать фото</h3>
+      <h3 class="step-title" tabindex="-1" id="step2-title">Чем распознать фото</h3>
+      <div id="pkg-box" class="pkg-box" hidden>
+        <p class="hint">Сфотографируйте каждую сторону упаковки целиком, чтобы текст читался. Обязательны лицевая и оборотная стороны;
+          дно или крышку — обязательно, если там дата изготовления, срок годности или код «Честный знак».</p>
+        <ul class="pkg-slots" id="pkg-slots"></ul>
+        <div class="pkg-actions">
+          <button type="button" class="btn ghost small" id="pkg-all">Добавить сразу несколько фото</button>
+          <span class="hint" id="pkg-count" role="status" aria-live="polite"></span>
+        </div>
+        <input type="file" id="pkg-camera" class="sr-only" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+        <input type="file" id="pkg-gallery" class="sr-only" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+      </div>
       <div id="photo" class="photo">
         <img id="photo-img" alt="Выбранное фото этикетки">
       </div>

@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.26";
+  const APP_VERSION = "2026-11-28.27";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -502,7 +502,7 @@
   const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
     `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;
   /** Фото и тексты одного продукта → анкета. → { data, checks, log }. Журнал log — всё, что было отправлено и получено. */
-  async function extractWithAI({ files = [], texts = [] }, status) {
+  async function extractWithAI({ files = [], texts = [], sides = null }, status) {
     await dataReady;
     if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
     const key = $("ai-key").value.trim();
@@ -511,13 +511,17 @@
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
     const images = [];
     status.textContent = "Готовлю фото для ИИ…";
-    for (const f of files) {
+    const sideNotes = [];
+    for (const [fi, f] of files.entries()) {
       const img = await prepareImageForAI(f), urls = [].concat(img.url);
+      if (sides) sideNotes.push(`Изображение ${images.length + 1}${urls.length > 1 ? `–${images.length + urls.length}` : ""} — ${sides[fi] || "сторона упаковки"}`);
       images.push(...urls);
       log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
         sent_kb: Math.round(urls.reduce((s, u) => s + u.length, 0) * 3 / 4 / 1024) });
     }
-    const tilesNote = images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
+    const tilesNote = sides ? `${cfg.package_note}\n${sideNotes.join("\n")}`
+      : images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
+    if (sides) log.request.package_sides = sideNotes;
     dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
     status.textContent = "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
     let body = BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, true);
@@ -931,7 +935,7 @@
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
   /** Шаг доступен, если до него уже дошли: можно вернуться назад и снова вперёд без потери данных. */
-  const stepReady = (k) => k === 1 || (k === 2 && !!currentFile) || (k === 3 && hasReview) || (k === 4 && !!report);
+  const stepReady = (k) => k === 1 || (k === 2 && (!!currentFile || pkg.active)) || (k === 3 && hasReview) || (k === 4 && !!report);
   let curStep = 1;
   const STEP_TITLES = { 1: "Анализатор БАД", 2: "Распознавание", 3: "Проверка текста", 4: "Результат" };
   function showStep(n) {
@@ -973,13 +977,20 @@
     const v = $("pd-view"), img = $("pd-img");
     const fx = (v.scrollLeft + v.clientWidth * cx) / (img.offsetWidth || 1), fy = (v.scrollTop + v.clientHeight * cy) / (img.offsetHeight || 1);
     zoom = Math.max(1, Math.min(5, z));
-    img.style.width = zoom * 100 + "%";
+    for (const im of v.querySelectorAll("img")) im.style.width = zoom * 100 + "%";
     v.scrollLeft = fx * img.offsetWidth - v.clientWidth * cx;
     v.scrollTop = fy * img.offsetHeight - v.clientHeight * cy;
   }
   function openPhoto() {
     if (!photoUrl) return;
-    $("pd-img").src = photoUrl;
+    const multi = pkgPhotos.length > 1 && currentAI && currentAI.pkg;
+    $("pd-img").src = multi ? pkgPhotos[0].url : photoUrl;
+    for (const x of $("pd-view").querySelectorAll(".pd-extra")) x.remove();
+    if (multi) {
+      $("pd-view").prepend(el("p", { class: "pd-extra pd-cap" }, pkgPhotos[0].title));
+      for (const ph of pkgPhotos.slice(1)) $("pd-view").append(el("p", { class: "pd-extra pd-cap" }, ph.title), el("img", { class: "pd-extra", src: ph.url, alt: ph.title }));
+    }
+    $("photo-dlg-title").textContent = multi ? `Фото упаковки (${pkgPhotos.length})` : "Фото этикетки";
     $("photo-dlg").showModal();
     setZoom(1);
     dbg("Открыт просмотр фото");
@@ -1001,8 +1012,111 @@
     h.focus({ preventScroll: true });
   }
 
+  // ---------- проверка упаковки: фото всех сторон — одна анкета ИИ, проверки по всей упаковке ----------
+  const PKG_SLOTS = [
+    ["front", "Лицевая сторона", "название, количество, знак ЕАС", true],
+    ["back", "Оборотная сторона", "состав, таблица, рекомендации", true],
+    ["side1", "Боковая сторона", "изготовитель, СГР, хранение", false],
+    ["side2", "Другая боковая сторона", "", false],
+    ["bottom", "Дно или крышка", "дата изготовления, срок годности, «Честный знак»", false],
+    ["insert", "Вкладыш или другое фото", "если есть", false],
+  ];
+  const pkg = { active: false, files: {}, target: null, urls: new Map() };
+  let pkgPhotos = [];                            // [{ url, title }] — для просмотра «Сверить с фото»
+  const pkgUrl = (f) => { if (!pkg.urls.has(f)) pkg.urls.set(f, URL.createObjectURL(f)); return pkg.urls.get(f); };
+  const pkgList = () => PKG_SLOTS.flatMap(([id, title]) => (pkg.files[id] || []).map((f) => ({ f, id, title })));
+  function setPkgMode(on) {
+    pkg.active = on;
+    $("pkg-box").hidden = !on; $("photo").hidden = on;
+    $("step2-title").textContent = on ? "Фото упаковки со всех сторон" : "Чем распознать фото";
+    $("back-1").textContent = on ? "Назад" : "Другое фото";
+    // упаковку читает только ИИ: нужна одна анкета по всем сторонам (знак ЕАС, коды, изображения)
+    $("recog-local").closest("label").hidden = on;
+    if (on && recogMode() === "local") { $("recog-ai").checked = true; applyRecogMode(); }
+    if (!on) pkgPhotos = [];
+  }
+  function startPackage() {
+    currentAI = null; currentFile = null;
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = null; hasReview = false; dropReport();
+    for (const u of pkg.urls.values()) URL.revokeObjectURL(u);
+    pkg.files = {}; pkg.urls = new Map();
+    setPkgMode(true); renderPkg(); showError(""); $("ocr-status").textContent = "";
+    showStep(2); focusStep(2);
+    dbg("Проверка упаковки: добавьте фото сторон");
+  }
+  function renderPkg() {
+    $("pkg-slots").replaceChildren(...PKG_SLOTS.map(([id, title, hint, req]) => {
+      const files = pkg.files[id] || [];
+      return el("li", { class: "pkg-slot" + (files.length ? " has" : "") },
+        el("div", { class: "pkg-thumbs" }, ...(files.length ? files.map((f, i) => el("span", { class: "pkg-thumb" },
+          el("img", { src: pkgUrl(f), alt: `${title}, фото ${i + 1}` }),
+          el("button", { type: "button", class: "pkg-del", "aria-label": `Убрать фото «${title}»`, onclick: () => { pkg.files[id].splice(i, 1); renderPkg(); } }, "×")))
+          : [el("span", { class: "pkg-empty", "aria-hidden": "true" }, "+")])),
+        el("div", { class: "pkg-info" }, el("b", {}, title, req ? el("span", { class: "pkg-req" }, " · обязательно") : null),
+          hint ? el("small", {}, hint) : null,
+          el("div", { class: "pkg-btns" },
+            el("button", { type: "button", class: "btn ghost small", onclick: () => { pkg.target = id; $("pkg-camera").click(); } }, "Снять"),
+            el("button", { type: "button", class: "btn ghost small", onclick: () => { pkg.target = id; $("pkg-gallery").click(); } }, files.length ? "Ещё фото" : "Выбрать"))));
+    }));
+    const n = pkgList().length, miss = PKG_SLOTS.filter(([id, , , req]) => req && !(pkg.files[id] || []).length).map(([, t]) => t.toLowerCase());
+    $("pkg-count").textContent = `Фото: ${n}.` + (miss.length ? ` Нужно ещё: ${miss.join(", ")}.` : " Можно распознавать.");
+  }
+  function addPkgFiles(files, target) {
+    files = [...files].filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name || ""));
+    if (!files.length) return;
+    if (target) (pkg.files[target] ||= []).push(...files);
+    else for (const f of files) {                 // «сразу несколько»: по порядку в пустые места, остальное — в последнее
+      const free = PKG_SLOTS.find(([id]) => !(pkg.files[id] || []).length);
+      (pkg.files[free ? free[0] : "insert"] ||= []).push(f);
+    }
+    dbg(`Упаковка: добавлено фото ${files.length} (${target || "по порядку"}), всего ${pkgList().length}`);
+    showError("");
+    renderPkg();
+  }
+  $("pkg-btn").addEventListener("click", startPackage);
+  $("pkg-all").addEventListener("click", () => { pkg.target = null; $("pkg-gallery").click(); });
+  for (const id of ["pkg-camera", "pkg-gallery"]) $(id).addEventListener("change", (e) => {
+    const files = [...(e.target.files || [])]; e.target.value = "";
+    addPkgFiles(files, pkg.target); pkg.target = null;
+  });
+  async function recognizePackage() {
+    const list = pkgList();
+    const miss = PKG_SLOTS.filter(([id, , , req]) => req && !(pkg.files[id] || []).length).map(([, t]) => t.toLowerCase());
+    if (miss.length) { showError(`Добавьте фото: ${miss.join(", ")}`); return; }
+    const status = $("ocr-status"), btn = $("recognize-btn");
+    btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
+    try {
+      const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title) }, status);
+      const sides = [...new Set(list.map((x) => x.title.toLowerCase()))];
+      ex.pkg = { sides, photos: list.length };
+      ex.note = `Проверка упаковки: ${list.length} фото (${sides.join(", ")}). ${ex.note}`;
+      ex.log.package = { photos: list.map((x) => ({ side: x.title, file: x.f.name || "фото", size_kb: Math.round(x.f.size / 1024) })) };
+      pkgPhotos = list.map((x) => ({ url: pkgUrl(x.f), title: x.title }));
+      currentFile = list[0].f;
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = URL.createObjectURL(currentFile);
+      status.textContent = ex.note;
+      await toReviewAI(ex);
+    } catch (e) {
+      status.textContent = "";
+      dbg(`Проверка упаковки: распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
+      showError(e.parse ? "ИИ не вернул анкету по упаковке. Попробуйте ещё раз или другую модель." : (e.message || String(e)));
+      if (e.needKey) { $("ai-key").scrollIntoView({ block: "center" }); $("ai-key").focus({ preventScroll: true }); }
+    } finally { btn.disabled = false; btn.textContent = "Распознать"; }
+  }
+  /** Что ИИ увидел на упаковке → факты для проверки этикетки (mode: package — фото всех сторон). */
+  function factsFromAI(ex) {
+    const pk = ex && ex.data && ex.data.packaging;
+    if (!pk) return null;
+    const f = { eac: pk.eac_mark, datamatrix: pk.datamatrix, pack: pk.pack_marks };
+    if (ex.pkg) Object.assign(f, { mode: "package", date_printed: pk.date_printed, images: pk.images || [], legibility: pk.legibility || [], names: pk.names || [] });
+    return f;
+  }
+
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   function toTool(file, source) {
+    setPkgMode(false);
     currentAI = null;
     currentFile = file;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -1014,7 +1128,7 @@
     showStep(2);
     focusStep(2);
   }
-  $("recognize-btn").addEventListener("click", () => { if (currentFile) recognize(currentFile); });
+  $("recognize-btn").addEventListener("click", () => { if (pkg.active) recognizePackage(); else if (currentFile) recognize(currentFile); });
   $("back-1").addEventListener("click", () => showStep(1));
 
   // ---------- буфер обмена: картинка или текст ------------------------------------------
@@ -1152,6 +1266,7 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note) {
+    setPkgMode(false);
     currentAI = null;
     currentFile = null;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -1262,7 +1377,7 @@
       // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
       label_text: [...labelText, ...aiPercentLines()].join("\n"),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
-      facts: currentAI && currentAI.data.packaging ? { eac: currentAI.data.packaging.eac_mark, datamatrix: currentAI.data.packaging.datamatrix, pack: currentAI.data.packaging.pack_marks } : null };
+      facts: currentAI ? factsFromAI(currentAI) : null };
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------
@@ -1809,7 +1924,7 @@
     : Promise.resolve(null);
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
-    extractWithAI, productFromAI, aiCard,
+    extractWithAI, productFromAI, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor,
