@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.15";
+  const APP_VERSION = "2026-11-28.16";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -372,19 +372,40 @@
   }
 
   /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
+  /** Фото для ИИ: обрезка по этикетке и уменьшение до max_image_side. Длинный скриншот (страница сайта) сжимать нельзя —
+      мелкий текст станет нечитаемым; его режем на части по высоте с перекрытием и отправляем все части одним запросом. */
   async function prepareImageForAI(file, useCrop = true) {
     const img = await loadBitmap(file);
     dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
     const found = useCrop ? findLabelBox(img) : null;
     const box = found || [0, 0, imgW(img), imgH(img)];
     const cw = box[2] - box[0], ch = box[3] - box[1];
-    const side = RULES.ai_ocr.max_image_side, k = Math.min(1, side / Math.max(cw, ch));
-    const c = el("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
-    const ctx = c.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, box[0], box[1], cw, ch, 0, 0, c.width, c.height);
-    const url = c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality);
-    dbg(`Для ИИ: ${found ? "обрезка" : "всё фото"}, ${c.width}×${c.height}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
+    const side = RULES.ai_ocr.max_image_side, cfg = RULES.ai_ocr.tiles;
+    const render = (sx, sy, sw, sh, k) => {
+      const c = el("canvas"); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, box[0] + sx, box[1] + sy, sw, sh, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality);
+    };
+    if (!found && ch / cw > cfg.min_ratio) {
+      // масштаб: ширина части до cfg.width; если частей нужно больше cfg.max — уменьшаем ровно до покрытия всей высоты
+      const fit = side * ((cfg.max - 1) * (1 - cfg.overlap) + 1) / ch;
+      const k = Math.min(1, cfg.width / cw, fit), tileH = Math.floor(side / k), step = Math.floor(tileH * (1 - cfg.overlap));
+      const n = Math.max(1, Math.ceil((ch - tileH) / step) + 1);
+      if (n > 1) {
+        const urls = [];
+        for (let i = 0; i < n; i++) {
+          const y = Math.min(i * step, ch - tileH);
+          urls.push(render(0, y, cw, tileH, k));
+        }
+        dbg(`Для ИИ: длинный скриншот ${cw}×${ch} — ${n} частей ${Math.round(cw * k)}×${Math.round(tileH * k)}, перекрытие ${Math.round(cfg.overlap * 100)}%, ` +
+          `${Math.round(urls.reduce((sum, u) => sum + u.length, 0) * 3 / 4 / 1024)} КБ`);
+        return { url: urls, cropped: false };
+      }
+    }
+    const k = Math.min(1, side / Math.max(cw, ch));
+    const url = render(0, 0, cw, ch, k);
+    dbg(`Для ИИ: ${found ? "обрезка" : "всё фото"}, ${Math.round(cw * k)}×${Math.round(ch * k)}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
     return { url, cropped: !!found };
   }
 
@@ -427,7 +448,8 @@
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
           "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" },
         body: JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
-          { type: "text", text: RULES.ai_ocr.prompt }, { type: "image_url", image_url: { url: image } }] }] }),
+          { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
+          ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }),
       });
     } catch (e) {
       throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет или выберите «На устройстве».`);
@@ -915,16 +937,6 @@
   }
 
   /** Приёмов в сутки по тексту: «по 2 капсулы 2 раза в день» → 4. */
-  function guessPerDay(text) {
-    for (const sent of String(text).split(/[.;\n]/)) {
-      const s = sent.toLowerCase();
-      if (!/(в день|в сутки|ежедневно|daily|per day|günde)/.test(s)) continue;
-      const m = s.match(/(?:по|take)\s*(\d+)\s*(таблет|капсул|саше|пакет|драже|порци|пастил|мерн|tablet|capsule|softgel|serving)/);
-      const k = s.match(/(\d+)\s*(раз|раза|times|kez)/);
-      if (m) return { n: (+m[1]) * (k ? +k[1] : 1), from: sent.trim() };
-    }
-    return null;
-  }
 
   function compRow(c = {}) {
     const unit = el("select", { "aria-label": "Единица" }, el("option", { value: "" }, "ед."),
@@ -968,6 +980,10 @@
     if (!engine) return;
     $("raw-text").value = text;
     lastSource = note || "";
+    // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
+    const prep = BadTextPrep.stripWebNoise(text);
+    if (prep.removed.length) dbg(`Убраны блоки сайта: ${prep.removed.join(", ")}`);
+    text = prep.text;
     const nm = /«([^»\n]{2,60})»/.exec(text);
     if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = nm ? `«${nm[1]}»` : "";
     const block = engine.extractComposition(text);
@@ -981,10 +997,12 @@
     const secs = splitSections(text, block === text ? "" : block);
     $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
-    const g = guessPerDay(text);
-    if (g) { $("perday").value = g.n; $("perday-hint").textContent = `Определено по тексту: «${g.from.slice(0, 90)}». Проверьте.`; }
-    else { $("perday").value = 1; $("perday-hint").textContent = "Укажите, сколько таблеток/капсул/порций принимается в сутки."; }
-    $("review-note").textContent = `${note || ""} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
+    const d = BadTextPrep.dosing(text);
+    $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
+    $("perday-hint").textContent = d.note ? `${d.note}. Проверьте.`
+      : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
+    const cleaned = prep.removed.length ? ` Убраны блоки сайта с другими товарами: ${prep.removed.join(", ")}.` : "";
+    $("review-note").textContent = `${note || ""}${cleaned} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
     hasReview = true; dropReport();
     showStep(3);
@@ -1376,11 +1394,13 @@
   async function analyzeText(text, { name } = {}) {
     await dataReady;
     if (!engine) throw new Error("справочники не загрузились");
-    const g = guessPerDay(text), perDay = g ? g.n : 1;
-    const product = engine.productFromText(text, { units_per_day: perDay, label_text: text });
+    const prep = BadTextPrep.stripWebNoise(text);
+    if (prep.removed.length) { dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`); text = prep.text; }
+    const d = BadTextPrep.dosing(text), perDay = d.perDay;
+    const product = engine.productFromText(text, { units_per_day: perDay, amounts_per_unit: d.perUnit, label_text: text });
     const nm = /«([^»\n]{2,60})»/.exec(text);
     product.name = nm ? `«${nm[1]}»` : name || "Без названия";
-    return { product, report: engine.analyze(product), perDay, perDayFrom: g && g.from };
+    return { product, report: engine.analyze(product), perDay, perUnit: d.perUnit, doseNote: d.note, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
   const registryCheck = (product) => registryUrl()

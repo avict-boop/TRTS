@@ -74,7 +74,8 @@
     it.text = texts.join("\n\n");
     if ((it.text.match(/\p{L}/gu) || []).length < 15) throw new Error("текст этикетки не найден");
     it.status = "Проверяю состав…"; renderItem(it);
-    const { product, report, perDay } = await A().analyzeText(it.text, { name: it.name });
+    const { product, report, perDay, perUnit, doseNote, removed } = await A().analyzeText(it.text, { name: it.name });
+    it.perUnit = perUnit; it.doseNote = doseNote; it.removed = removed;
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
@@ -160,10 +161,23 @@
         el("span", { class: "hist-text" }, el("b", {}, it.report ? it.product.name !== "Без названия" ? it.product.name : it.name : it.name),
           el("small", {}, sub)),
         it.state === "work" ? el("span", { class: "spinner", "aria-hidden": "true" }) : null),
+      it.state === "work" || running || items.indexOf(it) === 0 ? null : el("button", { type: "button", class: "b-join", title: "Объединить с предыдущим",
+        "aria-label": `Объединить «${it.name}» с предыдущим продуктом (несколько скриншотов одного товара)`, onclick: () => joinPrev(it) }),
       it.state === "work" ? null : el("button", { type: "button", class: "hist-del", title: "Убрать", "aria-label": `Убрать «${it.name}» из очереди`,
         onclick: () => { items = items.filter((x) => x !== it); renderAll(); } }, "×"));
     if (it.state === "work" && it.pct) li.style.setProperty("--pct", it.pct + "%");
     return li;
+  }
+  /** Несколько скриншотов одного товара → один продукт: источники объединяются, проверка — заново. */
+  function joinPrev(it) {
+    const i = items.indexOf(it);
+    if (i < 1) return;
+    const prev = items[i - 1];
+    prev.sources = [...prev.sources, ...it.sources];
+    Object.assign(prev, { state: "wait", status: describe(prev.sources), text: null, report: null, product: null, registry: null, error: null, pct: 0 });
+    items.splice(i, 1);
+    A().dbg(`Пакет: «${it.name}» объединён с «${prev.name}» (${prev.sources.length} источника)`);
+    renderAll();
   }
   function renderItem(it) {
     const old = $("batch-list").querySelector(`[data-id="${it.id}"]`);
@@ -208,7 +222,7 @@
     if (!text && photo) {   // ещё не распознано — открыть фото на шаге «Распознать»
       location.hash = "#check"; window.APP.openPhotoFile(photo.file, "пакет"); return;
     }
-    A().openEntry({ text, name: it.report ? it.product.name : it.name, perDay: it.perDay, note: `Из пакетной проверки: ${it.name}.`,
+    A().openEntry({ text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.`,
       photoFile: photo ? photo.file : null, historyId: it.histId,
       onRun: (report, product, reg) => {
         it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
@@ -286,7 +300,7 @@
           st.textContent = `Готовлю отчёты PDF: ${n + 1} из ${done.length}…`;
           const meta = { product: it.product.name !== "Без названия" ? it.product.name : it.name, summary: A().summaryOf(it.report) + ".",
             source: it.note || "Пакетная проверка", version: A().version, registry: A().registryFact(it.registry),
-            perDay: it.perDay, perUnit: true, groups: A().groups, groupOf: A().groupOf };
+            perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf };
           const { blob, name: fn } = await BadExport.toPdf(it.report, meta);
           let file = `${String(n + 1).padStart(3, "0")} ${fn.replace(/^Отчёт БАД - /, "")}`;
           while (used.has(file)) file = file.replace(/\.pdf$/, " (2).pdf");
