@@ -30,6 +30,8 @@ def _label_lines(report: Report, md: bool = False) -> list[str]:
                 out.append(f"{'  ' if md else '      '}исправление: {i['fix']}")
             if i["basis"] and st != "manual":
                 out.append(f"{'  ' if md else '      '}основание: {i['basis']}{' (уточняется)' if i['verify'] else ''}")
+            if i.get("liability"):
+                out.append(f"{'  ' if md else '      '}ответственность: {i['liability']}")
     ok = [i["title"] for i in items if i["status"] == "ok"]
     if ok:
         out.append(f"{'- ' if md else '  '}✓ выполнено ({len(ok)}): " + "; ".join(ok))

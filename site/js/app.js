@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.25";
+  const APP_VERSION = "2026-11-28.26";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1262,7 +1262,7 @@
       // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
       label_text: [...labelText, ...aiPercentLines()].join("\n"),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
-      facts: currentAI && currentAI.data.packaging ? { eac: currentAI.data.packaging.eac_mark, datamatrix: currentAI.data.packaging.datamatrix } : null };
+      facts: currentAI && currentAI.data.packaging ? { eac: currentAI.data.packaging.eac_mark, datamatrix: currentAI.data.packaging.datamatrix, pack: currentAI.data.packaging.pack_marks } : null };
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------
@@ -1468,7 +1468,8 @@
         it.status === "ok" && it.evidence ? el("p", { class: "lc-ev" }, "«" + it.evidence.replace(/\s+/g, " ").slice(0, 90) + "…»") : null,
         it.fix ? el("div", { class: "lc-fix" }, el("span", { class: "lc-fix-h" }, "Как исправить"), el("q", {}, it.fix),
           el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(it.fix, e.currentTarget) }, "Скопировать")) : null,
-        it.basis ? el("p", { class: "lc-basis" }, "Основание: " + it.basis + (it.verify ? " · текст документа ещё не загружен в программу — пункт уточняется" : "")) : null));
+        it.basis ? el("p", { class: "lc-basis" }, "Основание: " + it.basis + (it.verify ? " · текст документа ещё не загружен в программу — пункт уточняется" : "")) : null,
+        it.liability ? el("p", { class: "lc-basis lc-liab" }, "Ответственность: " + it.liability) : null));
   }
   function labelSection(r) {
     const all = (r.label_checks || []).filter((i) => i.status !== "na");
@@ -1546,7 +1547,8 @@
         el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
       d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
         t.reason ? ` — ${t.reason}` : "", t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
-      d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x)))) : null,
+      d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x))),
+        el("p", { class: "lc-basis" }, "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2)")) : null,
       d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
       el("p", { class: "hint" }, "Замечания ИИ — подсказка: проверьте их сами."));
   }

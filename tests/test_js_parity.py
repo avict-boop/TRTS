@@ -69,6 +69,11 @@ CASES = [
      "При чрезмерном употреблении может оказывать слабительное действие. Содержит краситель, который может оказывать отрицательное "
      "влияние на активность и внимание детей. Изготовитель: Хелс Лаб ГмбХ, Германия. Импортёр: ООО «Ромашка», Россия. "
      "Дата изготовления: 01.2026. Годен до: см. на дне упаковки. Хранить при температуре не выше 25 °C. Содержание в 2 капсулах; по 2 капсулы в день."},
+    # единицы величин, добровольные заявления, маркировка упаковки, иностранный текст, запреты ст. 25 38-ФЗ
+    {"text": "Состав: Витамин D3 1000 МЕ; Цинк 10мг; Магний 50 мг. в таблетке",
+     "label_text": "Состав: Витамин D3 1000 МЕ; Цинк 10мг; Магний 50 мг. в таблетке. Без ГМО, натуральный продукт. PP 05. "
+     "Ingredients: vitamin D3, zinc citrate, magnesium oxide, microcrystalline cellulose. Мне помогло избавиться от усталости, "
+     "исследования доказали эффект. Не является лекарством."},
 ]
 
 
@@ -83,7 +88,7 @@ def python_result(c):
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],
             "nutrients": [[n.nutrient_id, round(n.daily_amount, 6)] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings),
-            "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"]] for i in r.label_checks]}
+            "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"], i["liability"]] for i in r.label_checks]}
 
 
 @pytest.mark.skipif(NODE is None, reason="Node.js не установлен")

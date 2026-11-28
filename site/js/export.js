@@ -40,7 +40,7 @@
       rows: [...LC].sort((a, b) => lcOrder.indexOf(a.status) - lcOrder.indexOf(b.status)).map((i) => ({
         title: i.title, status: i.status, result: LC_RES[i.status],
         note: i.status === "ok" ? "" : i.message, fix: i.fix || "",
-        basis: (i.basis || "") + (i.verify ? " (текст документа не загружен — пункт уточняется)" : "") })),
+        basis: (i.basis || "") + (i.verify ? " (текст документа не загружен — пункт уточняется)" : "") + (i.liability ? `. Ответственность: ${i.liability}` : "") })),
     } : null;
     const withAmount = r.ingredients.filter((i) => i.amount != null), listed = r.ingredients.filter((i) => i.amount == null);
     const date = meta.date || new Date();

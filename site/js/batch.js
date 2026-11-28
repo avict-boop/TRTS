@@ -295,7 +295,7 @@
     const labelRows = [];
     done.forEach((it) => (it.report.label_checks || []).filter((x) => LC_RES[x.status]).forEach((x) => labelRows.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.title,
-      { v: LC_RES[x.status], fill: x.status === "fail" ? "warning" : null }, x.message, x.fix || "", x.basis + (x.verify ? " (уточняется)" : "")])));
+      { v: LC_RES[x.status], fill: x.status === "fail" ? "warning" : null }, x.message, x.fix || "", x.basis + (x.verify ? " (уточняется)" : ""), x.liability || ""])));
     const errors = items.filter((i) => i.state === "error").map((it) => [it.name, files(it), it.error]);
     const sheets = [
       { name: "Сводка", rows: summary, columns: [{ title: "№", width: 5, num: true }, { title: "Продукт", width: 28, wrap: true }, { title: "Файлы", width: 24, wrap: true },
@@ -309,7 +309,7 @@
         { title: "В сутки", width: 10, num: true }, { title: "Ед.", width: 7 }, { title: "АУП", width: 9, num: true }, { title: "ВДУ", width: 9, num: true },
         { title: "% ВДУ", width: 8, num: true }, { title: "Оценка", width: 22 }] },
       { name: "Этикетка", rows: labelRows, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Требование", width: 34, wrap: true },
-        { title: "Оценка", width: 16 }, { title: "Комментарий", width: 60, wrap: true }, { title: "Как исправить", width: 60, wrap: true }, { title: "Основание", width: 44, wrap: true }] },
+        { title: "Оценка", width: 16 }, { title: "Комментарий", width: 60, wrap: true }, { title: "Как исправить", width: 60, wrap: true }, { title: "Основание", width: 44, wrap: true }, { title: "Ответственность", width: 44, wrap: true }] },
     ];
     if (errors.length) sheets.push({ name: "Не проверены", rows: errors, columns: [{ title: "Продукт", width: 28 }, { title: "Файлы", width: 30, wrap: true }, { title: "Причина", width: 60, wrap: true }] });
     return BadXlsx.build(sheets, fflate);

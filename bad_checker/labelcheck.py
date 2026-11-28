@@ -65,6 +65,7 @@ class LabelChecker:
     # ------------------------------------------------------------------
     def check(self, label: str, product, aud: dict, skip=()) -> list[dict]:
         t = normalize(label)
+        self._raw = label or ""                  # с регистром — для правил записи единиц («мг.» перед строчной буквой)
         comp = normalize(" ; ".join(i.raw or i.name for i in product.ingredients)) if product.ingredients else t
         ctx = {"country": None, "foreign": False}
         out = []
@@ -77,6 +78,9 @@ class LabelChecker:
                         "message": msg or "", "evidence": res.get("evidence", ""), "basis": item.get("basis", ""),
                         "fix": (item.get("fix") or "").replace("{items}", res.get("items", "…")) if res["status"] in ("fail", "advice") else "",
                         "where": item.get("where", "none"), "verify": bool(item.get("verify")),
+                        # ответственность (КоАП РФ) — для ошибок и рекомендаций
+                        "liability": (item["liability"] if "liability" in item else self.cfg.get("liability_default", "") if item["group"] != "manual" else "")
+                        if res["status"] in ("fail", "advice") else "",
                         # сведений нет совсем — готовую формулировку можно вставить в текст этикетки
                         "missing": res["status"] == "fail" and bool(res.get("missing"))})
         return out
@@ -281,3 +285,31 @@ class LabelChecker:
 
     def _manual(self, item, t, comp, product, ctx):
         return {"status": "manual"}
+
+    def _units(self, item, t, comp, product, ctx):
+        """Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ."""
+        raw = self._raw
+        nospace = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг)(?![а-яА-ЯёЁa-zA-Z])", raw)))[:3]
+        dots = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])", raw)))[:3]
+        iu = [i.name for i in product.ingredients if i.unit == "МЕ" and i.amount is not None]
+        parts = []
+        if nospace:
+            parts.append("нет пробела между числом и единицей: «" + "», «".join(nospace) + "»")
+        if dots:
+            parts.append("точка после обозначения единицы: «" + "», «".join(dots) + "»")
+        if iu:
+            parts.append("количество только в МЕ (нужно в мкг или мг, МЕ — дополнительно): " + _fmt_list(iu))
+        if parts:
+            return {"status": "advice", "message": item["message"].replace("{items}", "; ".join(parts))}
+        return {"status": "ok"} if re.search(r"\d\s?(мг|мкг|мл|г)(?![а-я])", t) else {"status": "na"}
+
+    def _claims(self, item, t, comp, product, ctx):
+        hits = [m.group(0) for p in item["patterns"] for m in [re.search(p, t)] if m]
+        if not hits:
+            return {"status": "na"}
+        return {"status": "advice", "message": item["message"].replace("{match}", "», «".join(dict.fromkeys(hits)))}
+
+    def _foreign_text(self, item, t, comp, product, ctx):
+        lat = len(re.findall(r"[a-z]", t))
+        cyr = len(re.findall(r"[а-я]", t))
+        return {"status": "manual"} if lat >= 40 and cyr >= 40 else {"status": "na"}

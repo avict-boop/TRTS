@@ -916,12 +916,33 @@
         return hits.length ? { status: "fail", message: item.message.replace("{match}", hits.join("», «")) } : { status: "ok" };
       },
       manual: () => ({ status: "manual" }),
+      // Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ
+      units(item, t, comp, p, ctx) {
+        const raw = ctx.raw, uniq = (a) => [...new Set(a)].slice(0, 3);
+        const nospace = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг)(?![а-яА-ЯёЁa-zA-Z])/gu)].map((m) => m[0]));
+        const dots = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])/gu)].map((m) => m[0]));
+        const iu = p.ingredients.filter((i) => i.unit === "МЕ" && i.amount != null).map((i) => i.name);
+        const parts = [];
+        if (nospace.length) parts.push("нет пробела между числом и единицей: «" + nospace.join("», «") + "»");
+        if (dots.length) parts.push("точка после обозначения единицы: «" + dots.join("», «") + "»");
+        if (iu.length) parts.push("количество только в МЕ (нужно в мкг или мг, МЕ — дополнительно): " + fmtList(iu));
+        if (parts.length) return { status: "advice", message: item.message.replace("{items}", parts.join("; ")) };
+        return R("\\d\\s?(мг|мкг|мл|г)(?![а-я])").test(t) ? { status: "ok" } : { status: "na" };
+      },
+      claims(item, t) {
+        const hits = [...new Set(item.patterns.map((q) => R(q).exec(t)).filter(Boolean).map((m) => m[0]))];
+        return hits.length ? { status: "advice", message: item.message.replace("{match}", hits.join("», «")) } : { status: "na" };
+      },
+      foreign_text(item, t) {
+        const lat = (t.match(/[a-z]/gu) || []).length, cyr = (t.match(/[а-я]/gu) || []).length;
+        return lat >= 40 && cyr >= 40 ? { status: "manual" } : { status: "na" };
+      },
     };
     /** Этикетка → список требований со статусами ok / fail / advice / manual / info / na. */
     function checkLabelItems(label, p, skip = new Set()) {
       const t = normalize(label);
       const comp = p.ingredients.length ? normalize(p.ingredients.map((i) => i.raw || i.name).join(" ; ")) : t;
-      const ctx = { country: null, foreign: false };
+      const ctx = { country: null, foreign: false, raw: String(label || "") };
       return LC.items.map((item) => {
         const res = skip.has(item.id) ? { status: "na" } : LT[item.type](item, t, comp, p, ctx);
         let msg = res.message;
@@ -929,6 +950,8 @@
         return { id: item.id, group: item.group, title: item.title, status: res.status, message: msg || "", evidence: res.evidence || "",
           basis: item.basis || "", fix: ["fail", "advice"].includes(res.status) ? (item.fix || "").replace("{items}", res.items || "…") : "",
           where: item.where || "none", verify: !!item.verify,
+          // ответственность (КоАП РФ) — для ошибок и рекомендаций
+          liability: ["fail", "advice"].includes(res.status) ? ("liability" in item ? item.liability : item.group !== "manual" ? LC.liability_default || "" : "") : "",
           missing: res.status === "fail" && !!res.missing };   // сведений нет совсем — формулировку можно вставить в текст
       });
     }
@@ -1031,6 +1054,7 @@
         out.push(`- ${MARK[st]} **${i.title}** — ${NAME[st]}: ${i.message}`);
         if (i.fix) out.push(`  исправление: ${i.fix}`);
         if (i.basis && st !== "manual") out.push(`  основание: ${i.basis}${i.verify ? " (уточняется)" : ""}`);
+        if (i.liability) out.push(`  ответственность: ${i.liability}`);
       }
       const ok = lc.filter((i) => i.status === "ok").map((i) => i.title);
       if (ok.length) out.push(`- ✓ выполнено (${ok.length}): ${ok.join("; ")}`);

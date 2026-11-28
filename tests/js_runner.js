@@ -19,6 +19,6 @@ const out = cases.map((c) => {
     ingredients: p.ingredients.map((i) => [i.name, i.amount, i.unit, i.label_pct ?? null]),
     nutrients: r.nutrients.map((n) => [n.nutrient_id, +n.daily_amount.toFixed(6)]),
     messages: r.findings.map((f) => f.message).sort(),
-    label: r.label_checks.map((i) => [i.id, i.status, i.message, i.fix, i.missing]) };
+    label: r.label_checks.map((i) => [i.id, i.status, i.message, i.fix, i.missing, i.liability]) };
 });
 process.stdout.write(JSON.stringify(out));
