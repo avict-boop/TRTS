@@ -18,7 +18,7 @@ from pathlib import Path
 from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
-from .. import registry, vision
+from .. import registry, sync_store, vision
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
@@ -108,7 +108,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._json(200, {"ok": True, "ocr": ocr_status(),
                                      "vision": {"available": vision.is_configured(), "model": vision.default_model()},
-                                     "registry": {"available": True}})
+                                     "registry": {"available": True}, "sync": {"available": True}})
+        if path.startswith("/api/sync/"):
+            try:
+                cur = sync_store.get(path[len("/api/sync/"):])
+            except sync_store.SyncError as e:
+                return self._json(400, {"error": str(e)})
+            return self._json(200, cur) if cur else self._json(404, {"error": "нет данных"})
         if path == "/api/registry":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             try:
@@ -126,6 +132,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "Не найдено"})
         ctype = TYPES.get(target.suffix, "application/octet-stream")
         self._send(200, target.read_bytes(), ctype)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        if not self.path.startswith("/api/sync/"):
+            return self._json(404, {"error": "Не найдено"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > sync_store.MAX_BYTES + 1000:
+            return self._json(413 if length else 400, {"error": "пустой запрос или больше 1 МБ"})
+        try:
+            status, body = sync_store.put(self.path[len("/api/sync/"):], json.loads(self.rfile.read(length)))
+            self._json(status, body)
+        except (sync_store.SyncError, ValueError) as e:
+            self._json(400, {"error": str(e)})
 
     def do_POST(self) -> None:  # noqa: N802
         if self.path != "/api/analyze":

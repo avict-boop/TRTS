@@ -452,9 +452,9 @@
     "min_relative": 0.05,
     "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, прил. 5"
   },
-  "registry": {
-    "_comment": "Проверка СГР по Единому реестру ЕАЭС (nsi.eaeunion.org, справочник 1995). Из браузера реестр недоступен — нужен свой сервер (/api/registry) или прокси, например deploy/registry-proxy (Cloudflare Worker). Адрес прокси — в proxy_url.",
-    "proxy_url": "",
-    "portal_url": "https://nsi.eaeunion.org/portal/1995"
+  "backend": {
+    "_comment": "Серверная часть для GitHub Pages: проверка СГР по реестру ЕАЭС (/registry) и синхронизация истории (/sync/<id>). На своём сервере (python -m bad_checker.web) не нужна — сайт сам использует /api. Для GitHub Pages — адрес Cloudflare Worker из deploy/worker, например https://bad-checker.<имя>.workers.dev",
+    "url": "",
+    "registry_portal": "https://nsi.eaeunion.org/portal/1995"
   }
 }

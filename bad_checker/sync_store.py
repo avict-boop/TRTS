@@ -1,0 +1,62 @@
+"""Хранилище синхронизации истории между устройствами (сервер /api/sync/<id>).
+
+Сервер хранит только зашифрованные на устройстве данные (AES-GCM, ключ знает пользователь)
+и номер версии; расшифровать историю он не может. Номер хранилища — SHA-256 от ключа (64 hex).
+Запись — только при совпадении версии (иначе 409 и текущая версия: устройство объединит и повторит).
+
+Каталог — переменная окружения BAD_SYNC_DIR (по умолчанию ./sync-data).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+ID_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_BYTES = 1_000_000
+_lock = threading.Lock()
+
+
+class SyncError(ValueError):
+    pass
+
+
+def _dir() -> Path:
+    d = Path(os.environ.get("BAD_SYNC_DIR", "sync-data"))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _path(sync_id: str) -> Path:
+    if not ID_RE.match(sync_id or ""):
+        raise SyncError("некорректный номер хранилища")
+    return _dir() / f"{sync_id}.json"
+
+
+def get(sync_id: str) -> dict | None:
+    p = _path(sync_id)
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+def put(sync_id: str, body: dict) -> tuple[int, dict]:
+    """→ (HTTP-статус, ответ). body = {"rev": ожидаемая версия, "data": {"v", "iv", "ct"}}."""
+    p = _path(sync_id)
+    data = body.get("data")
+    if not isinstance(data, dict) or not {"iv", "ct"} <= set(data) or not isinstance(body.get("rev"), int):
+        raise SyncError("ожидается {rev, data: {iv, ct}}")
+    raw = json.dumps(data, ensure_ascii=False)
+    if len(raw) > MAX_BYTES:
+        raise SyncError("история больше 1 МБ")
+    with _lock:
+        cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+        cur_rev = cur["rev"] if cur else 0
+        if body["rev"] != cur_rev:
+            return 409, cur or {"rev": 0}
+        new = {"rev": cur_rev + 1, "updated": int(time.time()), "data": data}
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    return 200, {"rev": new["rev"]}

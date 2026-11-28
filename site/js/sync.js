@@ -1,0 +1,76 @@
+/* Синхронизация истории проверок между устройствами.
+   Ключ синхронизации (128 бит, случайный) знает только пользователь. Из него выводятся:
+   — номер хранилища: SHA-256("bad-sync-id:" + ключ) — по нему сервер находит запись;
+   — ключ шифрования AES-GCM: SHA-256("bad-sync-enc:" + ключ).
+   История шифруется на устройстве, сервер хранит только шифротекст и номер версии.
+   Устройства объединяют записи (по id), удаления передаются «надгробиями». */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.BadSync = api;
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+  const subtle = () => globalThis.crypto.subtle;
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const KEY_RE = /^[A-Za-z0-9_-]{22}$/;
+  const TOMBSTONE_DAYS = 120;
+
+  const newKey = () => b64u(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  const validKey = (k) => KEY_RE.test(String(k || "").trim());
+  const idFor = async (key) => hex(await subtle().digest("SHA-256", enc.encode("bad-sync-id:" + key)));
+  const aesKey = async (key) => subtle().importKey("raw", await subtle().digest("SHA-256", enc.encode("bad-sync-enc:" + key)),
+    { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+
+  async function encrypt(key, obj) {
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ct = await subtle().encrypt({ name: "AES-GCM", iv }, await aesKey(key), enc.encode(JSON.stringify(obj)));
+    return { v: 1, iv: b64u(iv), ct: b64u(new Uint8Array(ct)) };
+  }
+  async function decrypt(key, blob) {
+    const pt = await subtle().decrypt({ name: "AES-GCM", iv: unb64u(blob.iv) }, await aesKey(key), unb64u(blob.ct));
+    return JSON.parse(dec.decode(pt));
+  }
+
+  /** Объединить два состояния { entries, deleted }: записи по id (новее — по date), удалённые — нигде. */
+  function merge(a, b, max = 50, now = Date.now()) {
+    const deleted = { ...(a.deleted || {}), ...(b.deleted || {}) };
+    for (const [id, ts] of Object.entries(deleted)) if (now - ts > TOMBSTONE_DAYS * 864e5) delete deleted[id];
+    const byId = new Map();
+    for (const e of [...(a.entries || []), ...(b.entries || [])]) {
+      if (deleted[e.id] && deleted[e.id] >= Date.parse(e.date)) continue;   // удалено позже, чем проверено
+      const cur = byId.get(e.id);
+      if (!cur || String(e.date) > String(cur.date)) byId.set(e.id, e);
+    }
+    const entries = [...byId.values()].sort((x, y) => String(y.date).localeCompare(String(x.date))).slice(0, max);
+    return { entries, deleted };
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  /** Получить состояние с сервера, объединить с локальным, при изменениях — записать. Возвращает итог. */
+  async function syncNow({ base, key, local, fetchFn = fetch, max = 50 }) {
+    const url = `${base.replace(/\/$/, "")}/sync/${await idFor(key)}`;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await fetchFn(url, { cache: "no-store" });
+      let rev = 0, remote = { entries: [], deleted: {} };
+      if (res.status === 200) {
+        const body = await res.json();
+        rev = body.rev;
+        try { remote = await decrypt(key, body.data); }
+        catch { throw new Error("Не удалось расшифровать историю — проверьте ключ синхронизации"); }
+      } else if (res.status !== 404) throw new Error(`сервер синхронизации ответил ${res.status}`);
+      const merged = merge(local, remote, max);
+      if (res.status === 200 && same(merged, merge(remote, { entries: [], deleted: {} }, max))) return { state: merged, rev, pushed: false };
+      const put = await fetchFn(url, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rev, data: await encrypt(key, merged) }) });
+      if (put.status === 409) { local = merged; continue; }      // кто-то записал раньше — объединить ещё раз
+      if (!put.ok) throw new Error(`сервер синхронизации ответил ${put.status}`);
+      return { state: merged, rev: (await put.json()).rev, pushed: true };
+    }
+    throw new Error("не удалось записать историю: слишком много одновременных изменений");
+  }
+
+  return { newKey, validKey, idFor, encrypt, decrypt, merge, syncNow };
+});

@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.11";
+  const APP_VERSION = "2026-11-28.12";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -331,7 +331,7 @@
   }
   // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
   fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
-    if (h && h.registry && h.registry.available) { registryBase = "api/registry"; dbg("Сервер проверяет СГР по реестру ЕАЭС"); }
+    if (h && h.registry && h.registry.available) { serverApi = "api"; dbg("Сервер приложения: реестр СГР и синхронизация истории доступны"); syncSoon(); if (APP.view === "history") renderHistory(); }
     if (h && h.vision && h.vision.available) {
       serverVision = h.vision;
       $("recog-server-wrap").hidden = false;
@@ -489,22 +489,124 @@
   $("nav-back").addEventListener("click", () => APP.back && APP.back());
   addEventListener("scroll", () => document.querySelector(".appbar").classList.toggle("scrolled", scrollY > 4), { passive: true });
 
-  const HISTORY_KEY = "history", HISTORY_MAX = 30;
+  // ---------- история: на устройстве + синхронизация между устройствами -------------------
+  const HISTORY_KEY = "history", DELETED_KEY = "historyDeleted", SYNC_KEY = "syncKey", HISTORY_MAX = 50;
   const history = () => store.get(HISTORY_KEY, []);
+  const histState = () => ({ entries: history(), deleted: store.get(DELETED_KEY, {}) });
+  const setHistState = (st) => { store.set(HISTORY_KEY, st.entries); store.set(DELETED_KEY, st.deleted); };
+  /** Номер записи — по тексту и приёмам в сутки: повторная проверка того же текста обновляет запись на всех устройствах. */
+  const entryId = (text, perDay) => { let h = 2166136261; for (const ch of `${perDay}|${text}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
   function saveHistory(product) {
     const c = report.counts, list = history();
-    const entry = { id: Date.now(), date: new Date().toISOString(), product: product.name, verdict: report.verdict,
-      kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
+    const entry = { id: entryId(product.label_text, product.units_per_day), date: new Date().toISOString(), product: product.name,
+      verdict: report.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit };
-    // повторная проверка того же текста — обновить запись, а не плодить копии
-    const same = list.findIndex((h) => h.text === entry.text);
-    if (same >= 0) list.splice(same, 1);
-    list.unshift(entry);
-    store.set(HISTORY_KEY, list.slice(0, HISTORY_MAX));
+    setHistState(BadSync.merge({ entries: [entry, ...list.filter((h) => h.id !== entry.id)], deleted: store.get(DELETED_KEY, {}) }, {}, HISTORY_MAX));
+    syncSoon();
   }
+  function deleteHistory(ids) {
+    const st = histState(), now = Date.now();
+    for (const id of ids) st.deleted[id] = now;
+    setHistState(BadSync.merge(st, {}, HISTORY_MAX));
+    renderHistory(); syncSoon();
+  }
+
+  // синхронизация: свой сервер (/api) или Cloudflare Worker (rules.json → backend.url)
+  let serverApi = null, syncTimer = 0, syncBusy = false, syncInfo = { state: "off" };
+  const backend = () => serverApi || (window.BAD.data && window.BAD.data.rules.backend && window.BAD.data.rules.backend.url) || null;
+  const syncKey = () => store.get(SYNC_KEY, null);
+  const syncLink = (key) => `${location.origin}${location.pathname}#sync=${key}`;
+  function syncSoon(delay = 600) {
+    clearTimeout(syncTimer);
+    if (syncKey() && backend()) syncTimer = setTimeout(syncNow, delay);
+  }
+  async function syncNow() {
+    const key = syncKey();
+    if (!key || !backend() || syncBusy) return;
+    syncBusy = true; syncInfo = { state: "busy" }; if (APP.view === "history") renderSync();
+    const t = performance.now();
+    try {
+      const r = await BadSync.syncNow({ base: backend(), key, local: histState(), max: HISTORY_MAX });
+      setHistState(r.state);
+      syncInfo = { state: "ok", at: new Date() };
+      dbg(`Синхронизация истории: ${r.state.entries.length} записей, версия ${r.rev}${r.pushed ? ", отправлено" : ""}, ${Math.round(performance.now() - t)} мс`);
+    } catch (e) {
+      syncInfo = { state: "error", error: e.message };
+      dbg(`Синхронизация истории не удалась: ${e.message}`, "warn");
+    } finally {
+      syncBusy = false;
+      if (APP.view === "history") renderHistory();
+    }
+  }
+  function enableSync(key) {
+    store.set(SYNC_KEY, key);
+    dbg("Синхронизация истории включена на этом устройстве");
+    syncNow();
+  }
+  // ссылка «…#sync=КЛЮЧ» с другого устройства — подключить его историю (ключ сразу убирается из адреса)
+  {
+    const m = /^#sync=([A-Za-z0-9_-]{22})$/.exec(location.hash);
+    if (m) {
+      history_replace("#history");
+      if (syncKey() === m[1]) { /* уже подключено */ }
+      else if (confirm("Подключить общую историю проверок на этом устройстве? Проверки с других устройств появятся здесь, а здешние — там.")) enableSync(m[1]);
+    }
+  }
+  function history_replace(hash) { try { window.history.replaceState(null, "", location.pathname + location.search + hash); } catch { location.hash = hash; } }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncSoon(200); });
+  dataReady.then(() => syncSoon(300));        // при открытии: забрать проверки с других устройств
+  addEventListener("online", () => syncSoon(200));
+
+  function renderSync() {
+    const box = $("sync-box"), key = syncKey();
+    const fmtTime = (d) => d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    if (!backend()) {
+      box.replaceChildren(el("p", { class: "sync-title" }, "Только на этом устройстве"),
+        el("p", { class: "hint" }, "Синхронизация между телефоном и компьютером заработает после подключения серверной части приложения."));
+      return;
+    }
+    if (!key) {
+      const input = el("input", { type: "text", id: "sync-join", placeholder: "Ключ или ссылка с другого устройства", autocomplete: "off", spellcheck: "false" });
+      box.replaceChildren(el("p", { class: "sync-title" }, "История только на этом устройстве"),
+        el("p", { class: "hint" }, "Включите синхронизацию, чтобы видеть одни и те же проверки на телефоне, компьютере и планшете. История шифруется на устройстве — сервер не может её прочитать."),
+        el("div", { class: "sync-actions" }, el("button", { type: "button", class: "btn primary small", onclick: () => enableSync(BadSync.newKey()) }, "Включить синхронизацию")),
+        el("details", { class: "sync-join" }, el("summary", {}, "Уже включена на другом устройстве?"),
+          el("label", { for: "sync-join" }, "Вставьте ссылку или ключ синхронизации"), input,
+          el("button", { type: "button", class: "btn ghost small", onclick: () => {
+            const v = (input.value.match(/[A-Za-z0-9_-]{22}$/) || [""])[0];
+            if (!BadSync.validKey(v)) { showError("Это не похоже на ключ синхронизации: нужна ссылка вида …#sync=… или ключ из 22 символов"); return; }
+            showError(""); enableSync(v);
+          } }, "Подключить")));
+      return;
+    }
+    const status = syncInfo.state === "busy" ? "Синхронизирую…" : syncInfo.state === "error" ? `Не удалось синхронизировать: ${syncInfo.error}`
+      : syncInfo.state === "ok" ? `Синхронизировано в ${fmtTime(syncInfo.at)}` : "Синхронизация включена";
+    const link = syncLink(key);
+    const share = el("details", { class: "sync-join" }, el("summary", {}, "Подключить другое устройство"),
+      el("p", { class: "hint" }, "Откройте эту ссылку на другом устройстве или вставьте её в разделе «История» → «Уже включена на другом устройстве?». " +
+        "Не публикуйте ссылку: по ней можно открыть вашу историю."),
+      el("input", { type: "text", readonly: "", value: link, "aria-label": "Ссылка для подключения", onfocus: (e) => e.target.select() }),
+      el("div", { class: "sync-actions" },
+        el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+          try { await navigator.clipboard.writeText(link); e.target.textContent = "Скопировано"; } catch { /* нет доступа */ } } }, "Скопировать ссылку"),
+        navigator.share ? el("button", { type: "button", class: "btn ghost small", onclick: () => navigator.share({ title: "Анализатор БАД — история", url: link }).catch(() => {}) }, "Отправить") : null));
+    box.replaceChildren(
+      el("p", { class: "sync-title" + (syncInfo.state === "error" ? " sync-err" : "") }, el("span", { class: "sync-dot " + syncInfo.state, "aria-hidden": "true" }), status),
+      el("div", { class: "sync-actions" },
+        el("button", { type: "button", class: "btn ghost small", disabled: syncBusy ? "" : null, onclick: syncNow }, "Обновить"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => {
+          if (!confirm("Отключить синхронизацию на этом устройстве? История здесь сохранится, но перестанет обновляться.")) return;
+          store.set(SYNC_KEY, null); syncInfo = { state: "off" }; renderHistory();
+        } }, "Отключить здесь")),
+      share);
+  }
+
   function renderHistory() {
+    renderSync();
     const list = history();
     $("hist-clear").hidden = !list.length;
+    $("hist-note").textContent = syncKey() && backend() ? "Последние проверки на всех ваших устройствах. Фото не сохраняются."
+      : "Последние проверки. Фото не сохраняются.";
     if (!list.length) {
       $("hist-list").replaceChildren(el("li", { class: "hist-empty" }, el("div", {}, el("b", {}, "Пока пусто"),
         "Здесь появятся проверенные этикетки — их можно открыть снова и скачать отчёт.")));
@@ -519,10 +621,13 @@
         el("button", { type: "button", class: "hist-open", onclick: () => openHistory(h) }, ico,
           el("span", { class: "hist-text" }, el("b", {}, h.product), el("small", {}, `${h.verdict.toLowerCase()} · ${what} · ${fmtDate(h.date)}`))),
         el("button", { type: "button", class: "hist-del", "aria-label": `Удалить «${h.product}» из истории`, title: "Удалить",
-          onclick: () => { store.set(HISTORY_KEY, history().filter((x) => x.id !== h.id)); renderHistory(); } }, "×"));
+          onclick: () => deleteHistory([h.id]) }, "×"));
     }));
   }
-  $("hist-clear").addEventListener("click", () => { if (confirm("Удалить всю историю проверок на этом устройстве?")) { store.set(HISTORY_KEY, []); renderHistory(); } });
+  $("hist-clear").addEventListener("click", () => {
+    const where = syncKey() && backend() ? "на всех ваших устройствах" : "на этом устройстве";
+    if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
+  });
   /** Открыть проверку из истории: текст снова разбирается и проверяется по действующим нормам. */
   async function openHistory(h) {
     location.hash = "#check";
@@ -823,8 +928,8 @@
   // ---------- СГР: Единый реестр ЕАЭС ------------------------------------------------------
   // Реестр (nsi.eaeunion.org) не отвечает на запросы из браузера с чужого сайта, поэтому запрос идёт через
   // свой сервер (/api/registry) или прокси (rules.json → registry.proxy_url). Без них — ссылка для ручной проверки.
-  let registryBase = null, regState = null, lastProduct = null;
-  const registryUrl = () => registryBase || (window.BAD.data && window.BAD.data.rules.registry && window.BAD.data.rules.registry.proxy_url) || null;
+  let regState = null, lastProduct = null;
+  const registryUrl = () => (backend() ? backend() + "/registry" : null);
   async function registryFetch(field, value, limit) {
     const base = registryUrl(), sep = base.includes("?") ? "&" : "?";
     const t = performance.now();

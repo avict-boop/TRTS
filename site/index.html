@@ -181,9 +181,10 @@
 </div>
 
 <div class="wrap view-history" id="view-history" role="region" aria-label="История проверок" hidden>
+  <section class="panel sync-panel" id="sync-box" aria-live="polite"></section>
   <section class="panel">
     <div class="hist-head">
-      <p class="hint">Последние проверки. Хранятся только на этом устройстве; фото не сохраняются.</p>
+      <p class="hint" id="hist-note">Последние проверки. Фото не сохраняются.</p>
       <button class="btn ghost small" type="button" id="hist-clear">Очистить</button>
     </div>
     <ul class="hist-list" id="hist-list"></ul>
@@ -221,6 +222,7 @@
 </dialog>
 <script src="js/engine.js"></script>
 <script src="js/registry.js"></script>
+<script src="js/sync.js"></script>
 <script src="js/export.js"></script>
 <script src="js/app.js"></script>
 <script src="js/ref.js"></script>

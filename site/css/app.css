@@ -432,3 +432,18 @@ body:not(.view-check) .debug { display: none; }
 .label-list .lv-info .dot { background: var(--info); }
 .label-list .lv-critical .dot { background: var(--crit); }
 @media (max-width: 520px) { .reg-row { grid-template-columns: 1fr; gap: 0; } .reg-row + .reg-row { margin-top: 6px; } .reg-row dt { font-size: 13px; } }
+
+/* ---------- синхронизация истории ---------- */
+.view-history .panel + .panel { margin-top: 14px; }
+.sync-title { margin: 0 0 4px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.sync-title.sync-err { color: var(--crit); }
+.sync-panel > .hint { margin: 0 0 4px; }
+.sync-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+.sync-dot.ok { background: var(--ok); } .sync-dot.busy { background: var(--warn); animation: pulse 1s ease-in-out infinite; } .sync-dot.error { background: var(--crit); }
+@keyframes pulse { 50% { opacity: .35; } }
+.sync-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sync-actions .btn { margin: 0; }
+.sync-join { margin-top: 12px; }
+.sync-join > summary { cursor: pointer; color: var(--accent); font-weight: 600; min-height: 40px; display: flex; align-items: center; }
+.sync-join input { margin: 6px 0 4px; font-size: 14px; }
+.sync-join label { margin-top: 6px; font-size: 14px; }

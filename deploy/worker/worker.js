@@ -1,8 +1,10 @@
-// Прокси к Единому реестру СГР ЕАЭС для сайта на GitHub Pages (Cloudflare Worker).
-// Реестр (nsi.eaeunion.org) отвечает 403 на запросы из браузера с чужого сайта, поэтому сайт
-// обращается сюда, а воркер — к реестру. Тот же контракт, что у /api/registry в bad_checker/web/server.py:
-//   GET /?field=NUMB_DOC|NAME_PROD&value=…&limit=1..50  →  { elements: [...] }
-// Переменная окружения ALLOWED_ORIGINS — адреса сайта через запятую.
+// Серверная часть Анализатора БАД для сайта на GitHub Pages (Cloudflare Worker). Тот же контракт, что у
+// bad_checker/web/server.py (там — под /api):
+//   GET  /registry?field=NUMB_DOC|NAME_PROD&value=…&limit=1..50 → { elements: [...] }  — реестр СГР ЕАЭС
+//        (nsi.eaeunion.org отвечает 403 на запросы из браузера с чужого сайта, поэтому — через воркер);
+//   GET  /sync/<64 hex>  → { rev, data } | 404       — синхронизация истории: данные зашифрованы
+//   PUT  /sync/<64 hex>  { rev, data } → { rev } | 409 { rev, data }   на устройстве, воркер их не читает.
+// Настройки: ALLOWED_ORIGINS — адреса сайта через запятую; привязка KV-хранилища с именем SYNC.
 
 const BASE = "https://nsi.eaeunion.org/api/v1/dictionaries/1995/elements";
 const FIELDS = new Set(["NUMB_DOC", "NAME_PROD"]);
@@ -17,11 +19,15 @@ export default {
     const json = (status, data, extra = {}) => new Response(JSON.stringify(data), {
       status, headers: { "Content-Type": "application/json; charset=utf-8", ...cors, ...extra } });
     if (request.method === "OPTIONS")
-      return new Response(null, { headers: { ...cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "86400" } });
-    if (request.method !== "GET") return json(405, { error: "только GET" });
+      return new Response(null, { headers: { ...cors, "Access-Control-Allow-Methods": "GET, PUT",
+        "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" } });
     if (origin && !allowed.includes(origin)) return json(403, { error: "сайт не разрешён" });
 
     const u = new URL(request.url);
+    const sync = /^\/sync\/([0-9a-f]{64})$/.exec(u.pathname);
+    if (sync) return syncHandler(request, env, sync[1], json);
+    if (u.pathname !== "/registry" && u.pathname !== "/") return json(404, { error: "не найдено" });
+    if (request.method !== "GET") return json(405, { error: "только GET" });
     const field = u.searchParams.get("field") || "NUMB_DOC";
     const value = (u.searchParams.get("value") || "").replace(/\s+/g, " ").trim();
     const limit = Math.max(1, Math.min(50, parseInt(u.searchParams.get("limit") || "20", 10) || 20));
@@ -51,3 +57,22 @@ export default {
     return json(200, out, { "X-Cache": "MISS" });
   },
 };
+
+// Синхронизация истории: хранится только шифротекст и номер версии; запись — при совпадении версии.
+async function syncHandler(request, env, id, json) {
+  if (!env.SYNC) return json(503, { error: "хранилище SYNC не подключено к воркеру" });
+  const cur = await env.SYNC.get(id, "json");
+  if (request.method === "GET") return cur ? json(200, cur, { "Cache-Control": "no-store" }) : json(404, { error: "нет данных" });
+  if (request.method !== "PUT") return json(405, { error: "только GET и PUT" });
+  const text = await request.text();
+  if (text.length > 1_000_000) return json(413, { error: "история больше 1 МБ" });
+  let body;
+  try { body = JSON.parse(text); } catch { return json(400, { error: "некорректный JSON" }); }
+  if (!Number.isInteger(body.rev) || !body.data || typeof body.data.iv !== "string" || typeof body.data.ct !== "string")
+    return json(400, { error: "ожидается {rev, data: {iv, ct}}" });
+  const curRev = cur ? cur.rev : 0;
+  if (body.rev !== curRev) return json(409, cur || { rev: 0 });
+  const next = { rev: curRev + 1, updated: Math.floor(Date.now() / 1000), data: body.data };
+  await env.SYNC.put(id, JSON.stringify(next));
+  return json(200, { rev: next.rev });
+}
