@@ -710,13 +710,13 @@
  "plants_children": [
   {
    "ru": "Анис обыкновенный",
-   "latin": "Anisum vulgare Gaerth",
-   "parts": "плоды аниса (Anisi fructus)"
+   "latin": "Anisum vulgare Gaertn.",
+   "parts": "Плоды аниса (Anisi fructus)"
   },
   {
    "ru": "Алтей лекарственный",
    "latin": "Althaea officinalis",
-   "parts": "корни алтея (Althaeae radix)"
+   "parts": "Корни алтея (Althaeae radix)"
   },
   {
    "ru": "Бузина черная",
@@ -731,7 +731,7 @@
   {
    "ru": "Береза повислая",
    "latin": "Betula pendula",
-   "parts": "то же"
+   "parts": "Листья березы (Betulae folium)"
   },
   {
    "ru": "Гибискус",
@@ -741,7 +741,7 @@
   {
    "ru": "Красная мальва",
    "latin": "Hibiscus sabdariffa L.",
-   "parts": "то же"
+   "parts": "Цветки Гибискуса (Hibisci flos)"
   },
   {
    "ru": "Душица обыкновенная",
@@ -766,27 +766,27 @@
   {
    "ru": "Лаванда узколистная",
    "latin": "Lavandula angustifolia Mill.",
-   "parts": "Цветки лаванды (Lavadulae flos)"
+   "parts": "Цветки лаванды (Lavandulae flos)"
   },
   {
    "ru": "Липа сердцевидная",
-   "latin": "Tilia cordata Mill",
+   "latin": "Tilia cordata Mill.",
    "parts": "Цветки липы (Tiliae flos)"
   },
   {
    "ru": "Малина обыкновенная",
-   "latin": "Rubus ideaus L.",
+   "latin": "Rubus idaeus L.",
    "parts": "Листья малины (Rubi idaei folium)"
   },
   {
    "ru": "Просвирник лесной",
-   "latin": "Malva sylvestris L. (cyn. Malva Mauritiana)",
+   "latin": "Malva sylvestris L. (син. Malva mauritiana)",
    "parts": "Цветки мальвы (Malvae flos)"
   },
   {
    "ru": "Мальва лесная",
-   "latin": "Malva sylvestris L. (cyn. Malva Mauritiana)",
-   "parts": "то же"
+   "latin": "Malva sylvestris L. (син. Malva mauritiana)",
+   "parts": "Цветки мальвы (Malvae flos)"
   },
   {
    "ru": "Мелисса",
@@ -796,7 +796,7 @@
   {
    "ru": "Мята лимонная",
    "latin": "Melissa officinalis",
-   "parts": "то же"
+   "parts": "Листья мелиссы (Melissae folium)"
   },
   {
    "ru": "Мята перечная",
@@ -806,22 +806,22 @@
   {
    "ru": "Облепиха",
    "latin": "Hippophae rhamnoides L.",
-   "parts": "Листья облепихи (Hyppophaes folium)"
+   "parts": "Листья облепихи (Hippophaes folium)"
   },
   {
    "ru": "Подорожник большой",
    "latin": "Plantago major L.",
-   "parts": "Листья подорожника (Plantaginis herba)"
+   "parts": "Листья подорожника (Plantaginis folium)"
   },
   {
    "ru": "Подорожник средний",
    "latin": "Plantago media L.",
-   "parts": "то же"
+   "parts": "Листья подорожника (Plantaginis folium)"
   },
   {
    "ru": "Подорожник ланцетовидный",
-   "latin": "Plantago lanceolate L.",
-   "parts": "то же"
+   "latin": "Plantago lanceolata L.",
+   "parts": "Листья подорожника (Plantaginis folium)"
   },
   {
    "ru": "Подорожник блошный",
@@ -841,7 +841,7 @@
   {
    "ru": "Черная смородина",
    "latin": "Ribes nigrum L.",
-   "parts": "Листья смородины (Ribi nigri folium)"
+   "parts": "Листья смородины (Ribis nigri folium)"
   },
   {
    "ru": "Тимьян душистый",
@@ -851,16 +851,16 @@
   {
    "ru": "Чабрец",
    "latin": "Thymus serpyllum",
-   "parts": "то же"
+   "parts": "Трава тимьяна (Thymi herba)"
   },
   {
    "ru": "Тимьян ползучий",
-   "latin": "то же",
-   "parts": ""
+   "latin": "Thymus serpyllum",
+   "parts": "Трава тимьяна (Thymi herba)"
   },
   {
    "ru": "Тмин обыкновенный",
-   "latin": "Carum carvi,",
+   "latin": "Carum carvi",
    "parts": "Плоды тмина (Cari carvi fructus)"
   },
   {
@@ -871,7 +871,7 @@
   {
    "ru": "Укроп аптечный",
    "latin": "Foeniculum vulgare Mill",
-   "parts": "то же"
+   "parts": "Плоды фенхеля (Foeniculi fructus)"
   },
   {
    "ru": "Черника",
@@ -1213,8 +1213,6 @@
   "Макроэлементы",
   "Микроэлементы",
   "Пищевые волокна",
-  "В т.ч. растворимые",
-  "В т.ч. нерастворимые",
   "Микроорганизмы"
  ],
  "child_allowed_ids": [

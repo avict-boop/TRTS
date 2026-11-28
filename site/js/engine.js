@@ -538,6 +538,13 @@
         const num = m[1], letter = m[2] || "", code = `E${num}${letter}`;
         if (seen.has(code)) continue;
         seen.add(code);
+        const excluded = (additives.excluded || {})[code];
+        if (excluded) {                    // исключена из перечня разрешённых (Решение Совета ЕЭК № 84)
+          log(`  пищевая добавка ${code}: ИСКЛЮЧЕНА (${excluded.basis})`);
+          add("critical", `additive:${code}`, `Пищевая добавка ${code} (${excluded.name}) ${excluded.basis} — применение не допускается`,
+            { ingredient: ing.name, basis });
+          continue;
+        }
         const ok = code in permitted || (!letter && Object.keys(permitted).some((k) => k.slice(1).replace(/[a-z]+$/, "") === num)) ||
           (letter && `E${num}` in permitted);
         log(`  пищевая добавка ${code}: ${ok ? `разрешена (${(permitted[code] || permitted["E" + num] || "").slice(0, 50)})` : "НЕТ В ПЕРЕЧНЕ"}`);

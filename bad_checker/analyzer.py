@@ -336,6 +336,14 @@ class Analyzer:
             if code in seen:
                 continue
             seen.add(code)
+            excluded = db.get("excluded", {}).get(code)
+            if excluded:                      # исключена из перечня разрешённых (Решение Совета ЕЭК № 84)
+                log.debug("  пищевая добавка %s: ИСКЛЮЧЕНА (%s)", code, excluded["basis"])
+                report.findings.append(Finding(
+                    Level.CRITICAL, f"additive:{code}",
+                    f"Пищевая добавка {code} ({excluded['name']}) {excluded['basis']} — применение не допускается",
+                    ingredient=ing.name, basis=basis))
+                continue
             ok = code in permitted or (not letter and any(k[1:].rstrip("abcdefghijklmnopqrstuvwxyz") == num for k in permitted)) \
                 or (letter and f"E{num}" in permitted)
             log.debug("  пищевая добавка %s: %s", code, f"разрешена ({permitted.get(code) or permitted.get('E' + num, '')[:50]})" if ok else "НЕТ В ПЕРЕЧНЕ")

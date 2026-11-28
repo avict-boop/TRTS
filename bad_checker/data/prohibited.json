@@ -584,9 +584,10 @@
     "балиоспермум горный"
    ],
    "latin": [
-    "baliospermum montana"
+    "baliospermum montana",
+    "baliospermum montanum"
    ],
-   "latin_source": "Baliospermum Montana Muell. Arg",
+   "latin_source": "Baliospermum montanum (Willd.) Müll. Arg.",
    "parts": "Корень, корневище",
    "category": "растение",
    "section": "1.1",
@@ -613,8 +614,9 @@
   {
    "id": "p34",
    "names": [
-    "баранец обыкновенный",
-    "плаун - баранец"
+    "плаун-баранец",
+    "плаун баранец",
+    "баранец обыкновенный"
    ],
    "latin": [
     "huperzia selago"
@@ -996,7 +998,7 @@
     "sambucus edulus"
    ],
    "latin_source": "Sambucus edulus L.",
-   "parts": "- \" -",
+   "parts": "Все части",
    "category": "растение",
    "section": "1.1",
    "basis": "ТР ТС 021/2011, прил. 7, п. 1.1",
@@ -1512,7 +1514,7 @@
     "vicia angustifolia",
     "vicia sativa"
    ],
-   "latin_source": "Vicia Angustifolia, V. sativa",
+   "latin_source": "Vicia angustifolia, V. sativa",
    "parts": "Все части растения",
    "category": "растение",
    "section": "1.1",
@@ -1594,7 +1596,7 @@
    "latin": [
     "inula britannica"
    ],
-   "latin_source": "Inula Britannica L.",
+   "latin_source": "Inula britannica L.",
    "parts": "Цветы, надземная часть",
    "category": "растение",
    "section": "1.1",
@@ -2169,7 +2171,7 @@
     "caladium"
    ],
    "latin_source": "Caladium L.",
-   "parts": "Все виды, все части, кроме Каладиума съедобного C.esculentum (корневище)",
+   "parts": "Все виды, все части, кроме Каладиума съедобного C. esculentum (корневище)",
    "category": "растение",
    "section": "1.1",
    "basis": "ТР ТС 021/2011, прил. 7, п. 1.1",
@@ -2337,7 +2339,7 @@
     "oxalis acetosella"
    ],
    "latin_source": "Oxalis acetosella L.",
-   "parts": "- \" -",
+   "parts": "Все виды, все части",
    "category": "растение",
    "section": "1.1",
    "basis": "ТР ТС 021/2011, прил. 7, п. 1.1",
@@ -2450,7 +2452,7 @@
    "latin": [
     "aethusa cynapium"
    ],
-   "latin_source": "Aethusa Cynapium L.",
+   "latin_source": "Aethusa cynapium L.",
    "parts": "Все части",
    "category": "растение",
    "section": "1.1",
@@ -3138,7 +3140,7 @@
    "latin": [
     "nymphaea caerulea"
    ],
-   "latin_source": "Nymphaea Caerulea",
+   "latin_source": "Nymphaea caerulea",
    "parts": "Листья, лепестки",
    "category": "растение",
    "section": "1.1",
@@ -4545,7 +4547,7 @@
     "argyreia nervosa",
     "hawaiian baby woodrose"
    ],
-   "latin_source": "Argyreia nervosa;\nHawaiian Baby Woodrose",
+   "latin_source": "Argyreia nervosa (Hawaiian Baby Woodrose)",
    "parts": "Все части",
    "category": "растение",
    "section": "1.1",
@@ -5241,9 +5243,10 @@
     "тростник южный"
    ],
    "latin": [
-    "phragmites australia"
+    "phragmites australia",
+    "phragmites australis"
    ],
-   "latin_source": "Phragmites Australia Trin. ex Steud.",
+   "latin_source": "Phragmites australis Trin. ex Steud.",
    "parts": "Корневище",
    "category": "растение",
    "section": "1.1",
@@ -5325,7 +5328,7 @@
    "latin": [
     "ungernia sewertzowii"
    ],
-   "latin_source": "Ungernia. Sewertzowii (Regel) B.Fedtsch.",
+   "latin_source": "Ungernia sewertzowii (Regel) B.Fedtsch.",
    "parts": "Все части",
    "category": "растение",
    "section": "1.1",
@@ -5965,9 +5968,11 @@
    ],
    "latin": [
     "arali elata",
-    "arali mandshurica"
+    "arali mandshurica",
+    "aralia elata",
+    "aralia mandshurica"
    ],
-   "latin_source": "Arali elata (Miq.) Seem. = Arali mandshurica Rupr. et Maxim.",
+   "latin_source": "Aralia elata (Miq.) Seem. = Aralia mandshurica Rupr. et Maxim.",
    "parts": "Все части",
    "category": "растение",
    "section": "1.2",
@@ -6244,7 +6249,7 @@
    "latin": [
     "turnera diffusa"
    ],
-   "latin_source": "Turnera Diffusa",
+   "latin_source": "Turnera diffusa",
    "parts": "Все части",
    "category": "растение",
    "section": "1.2",
@@ -6262,9 +6267,10 @@
    ],
    "latin": [
     "eleutherococcus senticosus",
-    "aconthopanax senticosus"
+    "aconthopanax senticosus",
+    "acanthopanax senticosus"
    ],
-   "latin_source": "Eleutherococcus senticosus (Rupr. et Maxim.) Maxim = Aconthopanax senticosus (Rupr. et Maxim.) Harms",
+   "latin_source": "Eleutherococcus senticosus (Rupr. et Maxim.) Maxim. = Acanthopanax senticosus (Rupr. et Maxim.) Harms",
    "parts": "Все части",
    "category": "растение",
    "section": "1.2",

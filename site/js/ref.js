@@ -52,6 +52,10 @@
       out.push({ type: "a", id: code, title: `${code} ${shortName(name)}`, group: "Пищевые добавки",
         sub: [status, ...(u ? [u.functions.join(", ")] : [])].join(" · "), terms: norm(`${code} ${code.replace("E", "е")} ${name}`) });
     }
+    for (const [code, x] of Object.entries(d.additives.excluded || {})) {
+      out.push({ type: "a", id: code, title: `${code} ${x.name}`, group: "Пищевые добавки", sub: "исключена из перечня разрешённых (2023)",
+        terms: norm(`${code} ${code.replace("E", "е")} ${x.name}`) });
+    }
     for (const b of d.additives.banned_names) {
       out.push({ type: "a", id: b.code, title: `${b.code} ${b.name}`, group: "Пищевые добавки", sub: "не разрешена (нет в прил. 2)",
         terms: norm(`${b.code} ${b.name} ${b.names.join(" ")}`) });
@@ -166,6 +170,12 @@
 
   function additiveCard(code) {
     const d = DATA.additives, name = d.permitted[code], banned = d.banned_names.find((b) => b.code === code);
+    const excluded = (d.excluded || {})[code];
+    if (excluded) {
+      return card(`${code} ${excluded.name}`, "Пищевая добавка", [
+        el("p", { class: "ref-status bad" }, "Исключена из перечня разрешённых — применение не допускается"),
+        el("p", {}, `Пищевая добавка ${excluded.basis}.`), basis(d._meta.short_source)]);
+    }
     if (!name) {
       return card(`${code} ${banned ? banned.name : ""}`, "Пищевая добавка", [
         el("p", { class: "ref-status bad" }, "Не входит в перечень разрешённых — применение не допускается"),

@@ -108,7 +108,11 @@ def test_additives(text, expected):
 
 def test_additives_count():
     from bad_checker.analyzer import load_db
-    assert len(load_db("additives")["permitted"]) == 360
+    db = load_db("additives")
+    # 360 индексов Приложения 2, из них 17 исключены Решением Совета ЕЭК от 29.08.2023 № 84
+    assert len(db["permitted"]) == 343 and len(db["excluded"]) == 17
+    assert not set(db["permitted"]) & set(db["excluded"])
+    assert not [n for n in db["permitted"].values() if n.lower().startswith("исключено")]
 
 
 # --- маркировка БАД ---------------------------------------------------------------------
@@ -202,3 +206,41 @@ def test_sport_product():
     assert "label_not_drug" not in c and "label_sport_duration" not in c
     plain = run("Кофеин 180 мг\nКреатин моногидрат 5 г")
     assert {"over_upper:caffeine", "sport_only:creatine"} <= {f.code for f in plain.findings}
+
+
+def test_excluded_additive_is_violation():
+    """E201 (сорбат натрия) исключён из перечня в 2023 г. — нарушение; E202 (сорбат калия) разрешён."""
+    from bad_checker.analyzer import load_db  # noqa: F401
+    r = analyze(product_from_text("Состав: инулин, консервант сорбат натрия (E201), регулятор кислотности E330"))
+    f = [x for x in r.findings if x.code == "additive:E201"]
+    assert f and f[0].level.value == "critical" and "Сорбат натрия" in f[0].message and "№ 84" in f[0].message
+    assert not [x for x in r.findings if x.code == "additive:E330" and x.level.value == "critical"]
+    r2 = analyze(product_from_text("Состав: инулин, консервант сорбат калия (E202)"))
+    assert not [x for x in r2.findings if x.code == "additive:E202" and x.level.value == "critical"]
+
+
+def test_reference_names_are_clean():
+    """Названия в справочниках — без следов импорта: сносок, обрывков «в том числе», обрезки посреди слова, «то же»."""
+    import re
+    from bad_checker.analyzer import load_db
+    nutr = load_db("nutrients")["items"]
+    for n in nutr:
+        for v in (n["name"], n.get("group") or ""):
+            assert not re.search(r"<\d+>|в том числе|^В т\.ч\.|\s{2,}|[,;:]$", v), v
+            assert v[:1].isupper() or v[:1].isdigit() or v.startswith(("L-", "D-")), v
+        assert not any("в том числе" in a for a in n["aliases"]), n["id"]
+        assert n["name"].count("(") == n["name"].count(")"), n["name"]
+    names = {n["id"]: n["name"] for n in nutr}
+    assert names["omega3"] == "ПНЖК семейства ω-3" and names["x_гумминовые_кислоты"] == "Гуминовые кислоты"
+    assert names["oleuropein"] == "Олеуропеин (иридоиды)" and names["dihydroquercetin"].startswith("Дигидрофлавонолы")
+    groups = {n["id"]: n["group"] for n in nutr}
+    assert groups["anthraquinones"] != "Фенольные кислоты" and groups["x_пектин_камеди_каррагинаны_агар_агар_гумм"] == "Пищевые волокна"
+    for p in load_db("prohibited")["items"]:
+        assert (p.get("parts") or "").strip() not in ('- " -', "то же"), p["id"]
+        src = p.get("latin_source") or ""
+        assert "\n" not in src, p["id"]
+        w = src.split()
+        if len(w) > 1 and w[1][:1].isalpha() and not re.match(r"^([A-Z][a-z]*\.|L|DC|Nees|Sm|Nutt|Willd|Afzel|Schltdl)", w[1]):
+            assert w[1][:1].islower(), src          # вид — со строчной буквы
+    for pl in load_db("special")["plants_children"]:
+        assert pl["latin"] != "то же" and pl["parts"].lower() != "то же" and pl["parts"] and not pl["latin"].endswith(","), pl

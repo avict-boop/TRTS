@@ -180,5 +180,8 @@ meta = {
  "fields": "names — русские названия (с учётом окончаний); latin — латинские/иностранные названия (целые слова); parts — запрещённые части растения по документу; section — пункт приложения 7; rule=not_single_component — не допускается в однокомпонентных БАД; severity — critical (нарушение), warning, info",
 }
 json.dump({"_meta": meta, "items": items}, open(out_path, "w"), ensure_ascii=False, indent=1)
+# исправления названий после импорта (опечатки источника, обрезанные названия, «то же»)
+sys.path.insert(0, __import__("os").path.dirname(__file__)); __import__("name_fixes").apply_file('prohibited', out_path)
+
 from collections import Counter
 print(len(items), Counter(i["section"] if "section" in i else "?" for i in items))

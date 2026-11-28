@@ -244,6 +244,9 @@ meta = {
  "fields": "adequate — адекватный уровень потребления (АУП) в сутки; upper — верхний допустимый уровень (ВДУ), null — не установлен; upper_min — меньший из ВДУ для мужчин/женщин; source_text — значения как в документе; sport_only — допускается только в СПП для спортсменов; min_15 — применяется требование «не менее 15% АУП» (биологически активные вещества)",
 }
 json.dump({"_meta": meta, "items": items}, open(out_path, "w"), ensure_ascii=False, indent=1)
+# исправления названий после импорта (опечатки источника, обрезанные названия, «то же»)
+sys.path.insert(0, __import__("os").path.dirname(__file__)); __import__("name_fixes").apply_file('nutrients', out_path)
+
 print(len(items), "веществ")
 for it in items:
     if it["id"] in MAP.values() or it["id"].startswith("x_") or it.get("sport_only") or "upper_by_sex" in it:
