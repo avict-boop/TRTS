@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.9";
+  const APP_VERSION = "2026-11-28.10";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -557,7 +557,7 @@
   });
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false;
+    report = null; stale = false; resetFiles();
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
@@ -932,6 +932,7 @@
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
     document.body.classList.add("has-report");
+    prefetchFiles();
   }
 
   /** Ссылка из замечания в справочник: запрещённый компонент, добавка или вещество. */
@@ -945,46 +946,92 @@
   let lastSource = "", lastSummary = "";
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION,
     perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf });
-  const saveBlob = (blob, name) => {
-    const a = el("a", { href: URL.createObjectURL(blob), download: name });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  };
-  /** PDF или Word: модуль грузится при первом нажатии (≈ 2 МБ для PDF, 0,4 МБ для Word). */
-  async function makeFile(kind) {
-    const t = performance.now();
-    const out = await (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta());
-    dbg(`Отчёт ${kind.toUpperCase()}: ${out.name}, ${(out.blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
-    return out;
+  // ---------- отчёт: PDF / Word ---------------------------------------------------------
+  // iPhone (особенно сайт, установленный на экран «Домой») не даёт скачать файл, если между нажатием
+  // и сохранением прошло время. Поэтому файлы готовятся заранее, сразу после проверки, а по нажатию
+  // отдаются без ожидания: на iPhone — через системное меню «Поделиться» (там «Сохранить в Файлы»),
+  // на Android и компьютере — обычным скачиванием.
+  const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const MIME = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  let files = {};                         // kind → { promise, out: { blob, name, file, url } }
+  function resetFiles() {
+    for (const f of Object.values(files)) if (f.out) URL.revokeObjectURL(f.out.url);
+    files = {};
   }
-  async function exportReport(kind) {
-    const st = $("export-status"), btns = [...document.querySelectorAll(".export-btns button")];
+  /** Подготовить файл (один раз на результат). */
+  function prepare(kind) {
+    if (files[kind]) return files[kind].promise;
+    const entry = files[kind] = {};
+    const forReport = report, t = performance.now();
+    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta()).then(({ blob, name }) => {
+      if (forReport !== report) throw new Error("Результат изменился — повторите");
+      const file = new File([blob], name, { type: MIME[kind] });
+      entry.out = { blob, name, file, url: URL.createObjectURL(file) };
+      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
+      return entry.out;
+    }).catch((e) => { delete files[kind]; throw e; });
+    return entry.promise;
+  }
+  /** Отдать готовый файл — вызывается прямо в обработчике нажатия, без ожидания. */
+  async function deliver(kind, out, viaShare) {
+    const canShareFile = navigator.canShare && navigator.share && navigator.canShare({ files: [out.file] });
+    if (canShareFile && (viaShare || IS_IOS || STANDALONE)) {
+      try {
+        await navigator.share({ files: [out.file], title: out.name });
+        dbg(`Отчёт ${kind.toUpperCase()} передан через «Поделиться»`);
+        return showExportDone(kind, out, "");
+      } catch (e) {
+        if (e && e.name === "AbortError") return showExportDone(kind, out, "");   // пользователь закрыл меню
+        dbg(`«Поделиться» недоступно (${e && e.name}): скачиваю обычным способом`, "warn");
+      }
+    }
+    const a = el("a", { href: out.url, download: out.name });
+    document.body.append(a); a.click(); a.remove();
+    dbg(`Отчёт ${kind.toUpperCase()}: скачивание ${out.name}`);
+    showExportDone(kind, out, `Сохранено: ${out.name}`);
+  }
+  /** Под кнопками — что произошло и запасная ссылка «Открыть», если файл не сохранился. */
+  function showExportDone(kind, out, msg) {
+    const label = kind === "pdf" ? "PDF" : "Word";
+    $("export-status").replaceChildren(...[msg ? el("span", {}, msg + ". ") : null,
+      el("a", { href: out.url, target: "_blank", rel: "noopener", download: IS_IOS ? null : out.name }, `Открыть ${label}`),
+      el("span", {}, IS_IOS ? " — если файл не сохранился: откройте и нажмите «Поделиться» → «Сохранить в Файлы»." : " — если файл не скачался.")].filter(Boolean));
+  }
+  async function exportReport(kind, viaShare = false) {
+    const st = $("export-status");
+    const ready = files[kind] && files[kind].out;
+    if (ready) return deliver(kind, ready, viaShare);              // файл уже готов — сразу, в рамках нажатия
+    const btns = [...document.querySelectorAll(".export-btns button")];
     btns.forEach((b) => (b.disabled = true));
     st.textContent = kind === "pdf" ? "Готовлю PDF…" : "Готовлю документ Word…";
     try {
-      const { blob, name } = await makeFile(kind);
-      saveBlob(blob, name);
-      st.textContent = `Готово: ${name}`;
+      const out = await prepare(kind);
+      if (IS_IOS || STANDALONE) {
+        // после ожидания iPhone уже не считает действие нажатием пользователя — нужна ещё одна кнопка
+        st.replaceChildren(el("span", {}, "Файл готов. "), el("button", { type: "button", class: "btn primary small",
+          onclick: () => deliver(kind, out, viaShare) }, kind === "pdf" ? "Сохранить PDF" : "Сохранить Word"));
+        st.querySelector("button").focus();
+      } else deliver(kind, out, viaShare);
     } catch (e) {
       dbg(`Отчёт не создан: ${e.stack || e.message}`, "error");
       st.textContent = ""; showError(e.message || String(e));
     } finally { btns.forEach((b) => (b.disabled = false)); }
   }
+  /** Сразу после проверки — подготовить PDF и Word в фоне, чтобы нажатие сохраняло мгновенно. */
+  function prefetchFiles() {
+    resetFiles();
+    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, "warn")); };
+    (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(go);
+  }
 
   async function shareReport() {
+    if (navigator.share && navigator.canShare) return exportReport("pdf", true);
     const md = BadEngine.toMarkdown(report);
     try {
-      if (navigator.share && navigator.canShare) {
-        $("export-status").textContent = "Готовлю PDF…";
-        const { blob, name } = await makeFile("pdf");
-        const file = new File([blob], name, { type: "application/pdf" });
-        $("export-status").textContent = "";
-        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
-      }
-      if (navigator.share) { await navigator.share({ title: "Анализ БАД", text: md }); return; }
       await navigator.clipboard.writeText(md);
-      showError(""); $("err").replaceChildren(el("div", { class: "ocr-status" }, "Отчёт скопирован в буфер обмена"));
-    } catch (e) { if (e && e.name !== "AbortError") downloadReport(); }
+      showError(""); $("export-status").textContent = "Отчёт скопирован в буфер обмена.";
+    } catch { downloadReport(); }
   }
   function downloadReport() {
     const a = el("a", { href: URL.createObjectURL(new Blob([BadEngine.toMarkdown(report)], { type: "text/markdown" })),
