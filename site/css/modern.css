@@ -277,3 +277,11 @@ button.appbar-act { border: 0; background: none; padding: 0; cursor: pointer; fo
 .side-photo img { width: 100%; height: auto; border-radius: 14px; background: var(--surface); cursor: zoom-in; display: block; }
 .side-cap { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
 @media (min-width: 900px) { #result:has(.side-photo) { position: sticky; top: calc(var(--bar-h) + 8px); max-height: calc(100vh - var(--bar-h) - 24px); overflow: auto; } }
+
+/* ---------- закреплённые панели: при оттягивании страницы (iOS) шапка не скачет ---------- */
+html, body { overscroll-behavior-y: none; }       /* без «резиновой» прокрутки страницы */
+html { background: var(--bg); }
+@media (max-width: 899px) {
+  .appbar { position: fixed; top: 0; left: 0; right: 0; }
+  .app-main { padding-top: calc(var(--bar-h) + var(--safe-t)); }
+}
