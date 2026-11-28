@@ -3,9 +3,9 @@
 (function (root) {
   "use strict";
 
-  const COLORS = { accent: "1D5C6A", text: "1B231E", muted: "5A6760", line: "D5DCD6", head: "EEF3EF",
-    critical: "B3261E", criticalBg: "FBECEB", warning: "8A5200", warningBg: "FFF3D6", ok: "1C7043", okBg: "E2F3E8",
-    info: "2B5C8A", infoBg: "E9F1F9" };
+  const COLORS = { accent: "0D4A8C", text: "121A26", muted: "556172", line: "D3DAE4", head: "EEF2F7",
+    critical: "C42B2B", criticalBg: "FDEDED", warning: "935F00", warningBg: "FFF4DC", ok: "157347", okBg: "E5F4EC",
+    info: "5B4FB0", infoBg: "EFEDFA" };
   const LEVEL = { critical: "Нарушение", warning: "Замечание", info: "Справочно", ok: "В норме" };
 
   const num = (x, d = 4) => (x == null ? "—" : (+(+x).toPrecision(d)).toLocaleString("ru-RU", { maximumFractionDigits: 3 }));
