@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.10";
+  const APP_VERSION = "2026-11-28.11";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -331,6 +331,7 @@
   }
   // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
   fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+    if (h && h.registry && h.registry.available) { registryBase = "api/registry"; dbg("Сервер проверяет СГР по реестру ЕАЭС"); }
     if (h && h.vision && h.vision.available) {
       serverVision = h.vision;
       $("recog-server-wrap").hidden = false;
@@ -557,7 +558,7 @@
   });
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles();
+    report = null; stale = false; resetFiles(); regState = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
@@ -806,6 +807,7 @@
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
     report = engine.analyze(product); stale = false;
+    lastProduct = product; regState = null;
     saveHistory(product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
@@ -814,8 +816,94 @@
     $("step-3").hidden = false;     // поля остаются доступны для правки и повторной проверки
     if (matchMedia("(max-width: 899px)").matches) scrollToEl($("result"));
     $("verdict-title").focus({ preventScroll: true });
+    checkRegistry(report, product);
   }
   $("go").addEventListener("click", run);
+
+  // ---------- СГР: Единый реестр ЕАЭС ------------------------------------------------------
+  // Реестр (nsi.eaeunion.org) не отвечает на запросы из браузера с чужого сайта, поэтому запрос идёт через
+  // свой сервер (/api/registry) или прокси (rules.json → registry.proxy_url). Без них — ссылка для ручной проверки.
+  let registryBase = null, regState = null, lastProduct = null;
+  const registryUrl = () => registryBase || (window.BAD.data && window.BAD.data.rules.registry && window.BAD.data.rules.registry.proxy_url) || null;
+  async function registryFetch(field, value, limit) {
+    const base = registryUrl(), sep = base.includes("?") ? "&" : "?";
+    const t = performance.now();
+    const res = await fetch(`${base}${sep}field=${field}&value=${encodeURIComponent(value)}&limit=${limit}`);
+    const data = await res.json().catch(() => ({}));
+    dbg(`Реестр ЕАЭС: ${field} «${value}» → HTTP ${res.status}, ${(data.elements || []).length} записей, ${Math.round(performance.now() - t)} мс`);
+    if (!res.ok) throw new Error(data.error || `ошибка ${res.status}`);
+    return data;
+  }
+  async function checkRegistry(forReport, product) {
+    const text = product.label_text, nums = BadEngine.findSgr(text);
+    if (!registryUrl()) {
+      regState = { report: forReport, status: "manual", number: nums[0] && nums[0].raw };
+      if (nums.length) render(); return;
+    }
+    regState = { report: forReport, status: "loading", number: nums[0] && nums[0].raw };
+    render();
+    try {
+      const r = await BadRegistry.check({ engine, text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr });
+      if (forReport !== report) return;                                     // пока ждали — новая проверка
+      regState = { report: forReport, ...r };
+      dbg(`Реестр ЕАЭС: ${r.status}${r.number ? " " + r.number : ""}, замечаний ${r.findings.length}`);
+      // «сверьте в реестре» больше не нужно — реестр уже проверен
+      if (r.status === "found" || r.status === "not_found") report.findings = report.findings.filter((f) => f.code !== "sgr_found");
+      mergeFindings(r.findings.filter((f) => f.level !== "ok"));
+      saveHistory(product);
+    } catch (e) {
+      if (forReport !== report) return;
+      dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
+      regState = { report: forReport, status: "error", number: regState.number, error: e.message };
+    }
+    render();
+  }
+  /** Добавить замечания по реестру в результат и пересчитать итог (как engine.buildReport). */
+  function mergeFindings(extra) {
+    const order = ["critical", "warning", "info", "ok"];
+    report.findings = [...report.findings, ...extra].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+    report.counts = Object.fromEntries(order.map((l) => [l, report.findings.filter((f) => f.level === l).length]));
+    report.verdict = report.counts.critical ? "НЕ СООТВЕТСТВУЕТ" : report.counts.warning ? "ТРЕБУЕТ ПРОВЕРКИ"
+      : "СООТВЕТСТВУЕТ (по проверенным критериям)";
+  }
+  /** Карточка «Реестр ЕАЭС» в результате. */
+  function registryCard() {
+    if (!regState || regState.report !== report) return null;
+    const st = regState, head = el("h3", { class: "grp-title" }, "Единый реестр СГР ЕАЭС");
+    const box = (cls, ...kids) => el("div", { class: "reg-box " + cls }, ...kids);
+    const portal = el("a", { class: "btn ghost small", href: BadRegistry.REGISTRY_URL, target: "_blank", rel: "noopener" }, "Открыть реестр ↗");
+    if (st.status === "loading") return [head, box("reg-wait", el("span", { class: "spinner", "aria-hidden": "true" }), `Проверяю ${st.number || "СГР"} в реестре…`)];
+    if (st.status === "manual") return [head, box("reg-manual",
+      el("p", {}, `Номер на этикетке: `, el("b", {}, st.number)),
+      el("p", { class: "hint" }, "Автоматическая сверка с реестром работает, когда приложение запущено на своём сервере. Сейчас можно проверить вручную: откройте реестр и найдите номер."),
+      el("div", { class: "reg-actions" }, portal,
+        el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+          try { await navigator.clipboard.writeText(st.number); e.target.textContent = "Номер скопирован"; } catch { /* нет доступа */ } } }, "Скопировать номер")))];
+    if (st.status === "error") return [head, box("reg-manual", el("p", {}, `Реестр сейчас не ответил (${st.error}).`), el("div", { class: "reg-actions" }, portal,
+      el("button", { type: "button", class: "btn ghost small", onclick: () => checkRegistry(report, lastProduct) }, "Повторить")))];
+    if (st.status === "not_found") return [head, box("reg-bad", el("p", {}, el("b", {}, st.number), " — в реестре не найдено."),
+      el("p", { class: "hint" }, "Сверьте номер с фото: ошибка в одной цифре даёт другой номер."), el("div", { class: "reg-actions" }, portal))];
+    if (st.status === "no_number") return st.candidates && st.candidates.length ? [head, box("reg-manual",
+      el("p", {}, "На этикетке нет номера СГР. По названию в реестре найдено:"),
+      el("ul", {}, ...st.candidates.map((c) => el("li", {}, el("a", { href: c.card_url, target: "_blank", rel: "noopener" }, c.data.NUMB_DOC),
+        ` — ${(c.data.NAME_PROD || "").trim()} (${(c.data.STATUS && c.data.STATUS.name) || "статус не указан"})`))))] : null;
+    const d = st.record.data, okStatus = !st.findings.some((f) => f.code === "sgr_registry_status");
+    const row = (k, v) => v ? el("div", { class: "reg-row" }, el("dt", {}, k), el("dd", {}, v)) : null;
+    return [head, box(okStatus ? "reg-ok" : "reg-bad",
+      el("div", { class: "reg-status" }, icon(okStatus ? "ok" : "critical"), el("b", {}, (d.STATUS && d.STATUS.name) || "статус не указан")),
+      el("dl", { class: "reg-dl" },
+        row("Номер", d.NUMB_DOC), row("Выдано", [d.DATE_DOC && d.DATE_DOC.split("-").reverse().join("."),
+          d.N_ALFA_NAME && d.N_ALFA_NAME.name && d.N_ALFA_NAME.name.charAt(0) + d.N_ALFA_NAME.name.slice(1).toLowerCase()].filter(Boolean).join(", ")),
+        row("Продукция", (d.NAME_PROD || "").trim()), row("Изготовитель", d.FIRMMADE_NAME), row("Получатель", d.FIRMGET_NAME)),
+      el("div", { class: "reg-actions" }, el("a", { class: "btn ghost small", href: st.record.card_url, target: "_blank", rel: "noopener" }, "Запись в реестре ↗")),
+      ...(() => {
+        const diffs = st.findings.filter((f) => f.level !== "ok" && f.code !== "sgr_registry_status");
+        return diffs.length
+          ? [el("p", { class: "reg-sub" }, "Сверка с утверждённой при регистрации этикеткой:"), el("ul", { class: "label-list" }, ...diffs.map((f) =>
+              el("li", { class: "lv-" + f.level }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message))))]
+          : [el("p", { class: "hint" }, "Название, изготовитель, получатель и состав совпадают с утверждённой при регистрации этикеткой.")];
+      })())];
+  }
 
   const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
   const fmtNum = (x) => {
@@ -905,6 +993,8 @@
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
+    const reg = registryCard();
+    if (reg) nodes.push(...reg);
     if (restDoses.length) {
       nodes.push(el("details", { class: "info-box", open: !over.length && !c.critical ? "" : null },
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
@@ -944,7 +1034,15 @@
   }
 
   let lastSource = "", lastSummary = "";
-  const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION,
+  const registryFact = () => {
+    const st = regState && regState.report === report ? regState : null;
+    if (!st) return null;
+    if (st.status === "found") { const d = st.record.data; return `${d.NUMB_DOC} — ${(d.STATUS && d.STATUS.name) || "статус не указан"}${d.DATE_DOC ? `, выдано ${d.DATE_DOC.split("-").reverse().join(".")}` : ""}`; }
+    if (st.status === "not_found") return `${st.number} — не найдено в реестре`;
+    if (st.status === "manual" || st.status === "error") return `${st.number || "—"} — сверка с реестром не выполнялась`;
+    return null;
+  };
+  const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(),
     perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf });
   // ---------- отчёт: PDF / Word ---------------------------------------------------------
   // iPhone (особенно сайт, установленный на экран «Домой») не даёт скачать файл, если между нажатием

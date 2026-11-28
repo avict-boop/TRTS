@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
-from .. import vision
+from .. import registry, vision
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
@@ -106,7 +107,17 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
             return self._json(200, {"ok": True, "ocr": ocr_status(),
-                                     "vision": {"available": vision.is_configured(), "model": vision.default_model()}})
+                                     "vision": {"available": vision.is_configured(), "model": vision.default_model()},
+                                     "registry": {"available": True}})
+        if path == "/api/registry":
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            try:
+                return self._json(200, registry.query(q.get("field", ["NUMB_DOC"])[0], q.get("value", [""])[0],
+                                                      int(q.get("limit", ["20"])[0])))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except registry.RegistryError as e:
+                return self._json(502, {"error": str(e)})
         if path == "/":
             path = "/index.html"
         base, rel = (DATA, path[len("/data/"):]) if path.startswith("/data/") else (SITE, path.lstrip("/"))

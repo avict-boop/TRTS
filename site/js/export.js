@@ -41,6 +41,7 @@
       facts: [
         ["Приёмов в сутки", meta.perDay != null ? num(meta.perDay) : "—"],
         ["Количества на этикетке указаны", meta.perUnit ? "на 1 приём (таблетку, капсулу, порцию)" : "на суточную дозу"],
+        ...(meta.registry ? [["СГР по Единому реестру ЕАЭС", meta.registry]] : []),
         ["Источник текста", (meta.source || "—").replace(/,?\s*\$[\d.,?]+/g, "").replace(/\s+\)/g, ")")],
         ["Состав на этикетке", [listed.length ? `${listed.length} в перечне компонентов` : "",
           withAmount.length ? `${withAmount.length} с указанным количеством` : ""].filter(Boolean).join(", ") || "—"],

@@ -808,5 +808,5 @@
     return out.join("\n");
   }
 
-  return { createEngine, normalize, parseIngredient, findSgr, sgrProblems, times, toMarkdown, LEVEL_LABEL };
+  return { createEngine, normalize, latinize, parseIngredient, findSgr, sgrProblems, times, toMarkdown, LEVEL_LABEL };
 });

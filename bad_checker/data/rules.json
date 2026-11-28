@@ -451,5 +451,10 @@
     "min_points": 3,
     "min_relative": 0.05,
     "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, прил. 5"
+  },
+  "registry": {
+    "_comment": "Проверка СГР по Единому реестру ЕАЭС (nsi.eaeunion.org, справочник 1995). Из браузера реестр недоступен — нужен свой сервер (/api/registry) или прокси, например deploy/registry-proxy (Cloudflare Worker). Адрес прокси — в proxy_url.",
+    "proxy_url": "",
+    "portal_url": "https://nsi.eaeunion.org/portal/1995"
   }
 }
