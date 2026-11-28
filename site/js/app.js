@@ -13,11 +13,12 @@
   };
 
   let engine = null, report = null, filter = "all";
+  let pkgPhotos = [];                            // фото сторон упаковки [{ url, title }] — для «Сверить с фото»
   let worker = null, workerLangs = "";
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.34";
+  const APP_VERSION = "2026-11-28.35";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -292,6 +293,7 @@
       if (mode === "ai") {
         try {
           const ex = await extractWithAI({ files: [file] }, status);
+          store.set("recogChosen", true);
           status.textContent = ex.note;
           await toReviewAI(ex);
           return;
@@ -301,6 +303,7 @@
         }
       }
       const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
+      store.set("recogChosen", true);
       status.textContent = r.note;
       toReview(r.text, r.note);
     } catch (e) {
@@ -335,7 +338,7 @@
       : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
     dbg(`Способ распознавания: ${mode === "ai" ? "ИИ через OpenRouter" : mode === "server" ? "ИИ на сервере" : "на устройстве (Tesseract)"}`);
   }
-  for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", applyRecogMode);
+  for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", () => { store.set("recogChosen", true); applyRecogMode(); });
   $("ai-key").value = store.get("aiKey", "");
   // Ключ сохраняется сразу при вводе (не только при уходе из поля) — вводить его нужно один раз в браузере
   $("ai-key").addEventListener("input", () => store.set("aiKey", $("ai-key").value.trim()));
@@ -653,18 +656,42 @@
     if (bg) metas[0].content = bg;
   }
   function renderSettings() {
+    $("set-autorec").checked = store.get("autoRec", true);
+    $("set-debug").checked = store.get("showDebug", false);
     const p = store.get("uiPalette", "navy"), t = store.get("uiTheme", "auto");
     for (const r of document.querySelectorAll('input[name="ui-palette"]')) r.checked = r.value === (PALETTES.includes(p) ? p : "navy");
     for (const r of document.querySelectorAll('input[name="ui-theme"]')) r.checked = r.value === t;
   }
+  /** Журнал отладки — по переключателю в настройках (или по ссылке с #debug). */
+  function applyDebug() { $("debug-wrap").hidden = !(store.get("showDebug", false) || /debug/.test(location.hash)); }
   $("view-settings").addEventListener("change", (e) => {
+    if (e.target.id === "set-autorec") { store.set("autoRec", e.target.checked); dbg(`Распознавать сразу после фото: ${e.target.checked ? "да" : "нет"}`); return; }
+    if (e.target.id === "set-debug") { store.set("showDebug", e.target.checked); applyDebug(); return; }
     if (e.target.name === "ui-palette") store.set("uiPalette", e.target.value);
     else if (e.target.name === "ui-theme") store.set("uiTheme", e.target.value);
     else return;
     applyLook(); dbg(`Оформление: схема ${store.get("uiPalette", "navy")}, тема ${store.get("uiTheme", "auto")}`);
   });
   darkMq.addEventListener?.("change", applyLook);
-  applyLook();
+  applyLook(); applyDebug();
+
+  // ---------- знакомство при первом запуске ----------
+  let introPage = 0;
+  function showIntroPage(i) {
+    introPage = i;
+    for (const sec of $("intro-pages").children) sec.hidden = +sec.dataset.i !== i;
+    [...document.querySelectorAll(".intro-dots i")].forEach((d, k) => d.classList.toggle("on", k === i));
+    $("intro-next").textContent = i === 2 ? "Начать" : "Далее";
+    $("intro-skip").hidden = i === 2;
+  }
+  function openIntro() { showIntroPage(0); $("intro-dlg").showModal(); $("intro-next").focus(); }
+  function closeIntro() { store.set("introSeen", true); $("intro-dlg").close(); }
+  $("intro-next").addEventListener("click", () => (introPage < 2 ? showIntroPage(introPage + 1) : closeIntro()));
+  $("intro-skip").addEventListener("click", closeIntro);
+  $("intro-dlg").addEventListener("cancel", () => store.set("introSeen", true));
+  $("set-intro").addEventListener("click", openIntro);
+  // не в автотестах (браузер под управлением программы) и не по ссылке-приглашению синхронизации
+  if (!store.get("introSeen", false) && !navigator.webdriver && !/sync=|debug/.test(location.hash)) setTimeout(openIntro, 400);
 
   // ---------- каркас приложения: верхняя панель, разделы, история ---------------------------
   const EMPTY_RESULT = $("result").innerHTML;
@@ -967,6 +994,7 @@
     }
     $("photo-open-3").hidden = !photoUrl;
     $("bar-share").hidden = !(n === 4 && report && APP.view === "check");
+    if (!report) sidePhoto(n);
     if (APP.view === "check") APP.setBar(STEP_TITLES[n], n > 1 ? () => { const k = n - 1; showStep(k); focusStep(k); } : null);
     dbg(`Шаг ${n}`);
   }
@@ -975,6 +1003,17 @@
     if (k === 4) { showStep(4); $("step-3").hidden = false; scrollToEl($("result")); $("verdict-title")?.focus({ preventScroll: true }); return; }
     showStep(k); focusStep(k);
   });
+  /** Компьютер: пока результата нет, на шаге «Текст» в правой колонке — фото этикетки для сверки чисел. */
+  function sidePhoto(n) {
+    const photos = pkgPhotos.length > 1 && currentAI && currentAI.pkg ? pkgPhotos : photoUrl ? [{ url: photoUrl, title: "" }] : [];
+    if (n !== 3 || !photos.length) { if ($("result").querySelector(".side-photo")) $("result").innerHTML = EMPTY_RESULT; return; }
+    $("result").replaceChildren(el("div", { class: "side-photo" },
+      el("div", { class: "side-head" }, el("h3", {}, photos.length > 1 ? `Фото упаковки (${photos.length})` : "Фото этикетки"),
+        el("button", { type: "button", class: "btn ghost small", onclick: openPhoto }, "Увеличить")),
+      el("p", { class: "hint" }, "Сверьте названия и числа слева с этикеткой."),
+      ...photos.flatMap((ph) => [ph.title ? el("p", { class: "side-cap" }, ph.title) : null,
+        el("img", { src: ph.url, alt: ph.title || "Фото этикетки", onclick: openPhoto })].filter(Boolean))));
+  }
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
     report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null;
@@ -1040,7 +1079,7 @@
     ["insert", "Вкладыш или другое фото", "если есть", false],
   ];
   const pkg = { active: false, files: {}, target: null, urls: new Map() };
-  let pkgPhotos = [];                            // [{ url, title }] — для просмотра «Сверить с фото»
+  pkgPhotos = [];
   const pkgUrl = (f) => { if (!pkg.urls.has(f)) pkg.urls.set(f, URL.createObjectURL(f)); return pkg.urls.get(f); };
   const pkgList = () => PKG_SLOTS.flatMap(([id, title]) => (pkg.files[id] || []).map((f) => ({ f, id, title })));
   function setPkgMode(on) {
@@ -1168,6 +1207,13 @@
     showError("");
     showStep(2);
     focusStep(2);
+    // способ уже выбран раньше — распознаём сразу (сменить способ можно здесь же и распознать заново)
+    const mode = recogMode();
+    if (store.get("autoRec", true) && store.get("recogChosen", false) && (mode !== "ai" || $("ai-key").value.trim())) {
+      dbg(`Распознаю сразу после выбора фото: ${mode === "ai" ? "ИИ" : mode === "server" ? "ИИ на сервере" : "на устройстве"} (настройка «Распознавать сразу после фото»)`);
+      $("ocr-status").textContent = "Распознаю тем же способом, что и в прошлый раз — его можно сменить ниже.";
+      recognize(file);
+    }
   }
   $("recognize-btn").addEventListener("click", () => { if (pkg.active) recognizePackage(); else if (currentFile) recognize(currentFile); });
   $("back-1").addEventListener("click", () => showStep(1));

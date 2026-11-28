@@ -235,3 +235,45 @@ button.appbar-act { border: 0; background: none; padding: 0; cursor: pointer; fo
   .comp-row .c-name:focus { background: var(--surface-2) !important; padding: 4px 8px; }
   .comp-row input:not(.c-name), .comp-row select { min-height: 40px; }
 }
+
+/* ---------- настройки «Работа» ---------- */
+.set-h2 { font-size: 22px; margin: 34px 0 10px; }
+.set-list { list-style: none; margin: 0 0 12px; padding: 0; background: var(--surface); border-radius: 14px; overflow: hidden; }
+.set-list li + li { border-top: 1px solid var(--hair); }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 16px; min-height: 56px; margin: 0; font-weight: 400; cursor: pointer; width: 100%; }
+.set-row b { display: block; font-weight: 600; font-size: 16px; }
+.set-row small { display: block; color: var(--muted); font-size: 13.5px; margin-top: 2px; line-height: 1.35; }
+.set-link { border: 0; background: none; font: inherit; color: var(--accent); text-align: left; }
+.set-link b { color: var(--accent); font-weight: 500; }
+/* переключатель в стиле iOS */
+.switch { appearance: none; -webkit-appearance: none; flex: none; width: 51px; height: 31px; border-radius: 16px; background: var(--hair); position: relative; cursor: pointer; transition: background .2s; margin: 0; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .2s; }
+.switch:checked { background: var(--ok); }
+.switch:checked::after { transform: translateX(20px); }
+.switch:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- знакомство ---------- */
+.intro-dlg { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); border: 0; border-radius: 22px; padding: 0; background: var(--surface); color: var(--text);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }
+.intro-dlg::backdrop { background: rgba(10, 14, 20, .45); }
+.intro-page { padding: 30px 26px 8px; min-height: 300px; }
+.intro-page img { border-radius: 16px; margin-bottom: 14px; }
+.intro-page h2 { font-size: 26px; line-height: 1.15; letter-spacing: -.025em; margin: 0 0 10px; }
+.intro-page p { color: var(--muted); font-size: 16px; margin: 0 0 10px; }
+.intro-list { margin: 6px 0 12px; padding: 0; list-style: none; display: grid; gap: 12px; font-size: 15.5px; line-height: 1.4; }
+.intro-list li { padding-left: 18px; position: relative; }
+.intro-list li::before { content: ""; position: absolute; left: 0; top: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.intro-foot { display: flex; align-items: center; gap: 10px; padding: 12px 20px 20px; }
+.intro-foot .btn { margin: 0; }
+.intro-foot .btn.primary { margin-left: auto; min-width: 120px; }
+.intro-dots { display: flex; gap: 6px; }
+.intro-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--hair); }
+.intro-dots i.on { background: var(--accent); width: 18px; border-radius: 4px; }
+
+/* ---------- компьютер: фото для сверки на шаге «Текст» ---------- */
+.side-photo { display: grid; gap: 8px; }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.side-head h3 { margin: 0; }
+.side-photo img { width: 100%; height: auto; border-radius: 14px; background: var(--surface); cursor: zoom-in; display: block; }
+.side-cap { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+@media (min-width: 900px) { #result:has(.side-photo) { position: sticky; top: calc(var(--bar-h) + 8px); max-height: calc(100vh - var(--bar-h) - 24px); overflow: auto; } }

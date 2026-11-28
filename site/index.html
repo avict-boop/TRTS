@@ -304,6 +304,16 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
         <label><input type="radio" name="ui-theme" value="dark"><span>Тёмная</span></label>
       </div>
     </fieldset>
+    <h2 class="step-title set-h2">Работа</h2>
+    <ul class="set-list">
+      <li><label class="set-row" for="set-autorec"><span><b>Распознавать сразу после фото</b>
+        <small>Тем способом, который выбран последним. ИИ — платно (≈ $0,01–0,07 за этикетку); способ можно сменить на шаге «Распознать».</small></span>
+        <input type="checkbox" id="set-autorec" class="switch"></label></li>
+      <li><label class="set-row" for="set-debug"><span><b>Показывать журнал отладки</b>
+        <small>Подробный журнал распознавания и проверки внизу экранов — для настройки ИИ и разбора ошибок.</small></span>
+        <input type="checkbox" id="set-debug" class="switch"></label></li>
+      <li><button type="button" class="set-row set-link" id="set-intro"><span><b>Показать знакомство с приложением</b></span></button></li>
+    </ul>
     <p class="hint">Настройки хранятся в этом браузере.</p>
   </section>
 </div>
@@ -319,7 +329,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
   </section>
 </div>
 
-<div class="wrap">
+<div class="wrap" id="debug-wrap" hidden>
   <details class="debug" id="debug">
     <summary>Журнал отладки (<span id="debug-count">0</span>)</summary>
     <p class="hint">Все шаги: обработка фото, сырой текст распознавания, исправления, разбор состава и каждая проверка. Если результат неверный — скопируйте журнал и пришлите разработчику.</p>
@@ -338,6 +348,38 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
 </div>
 </div>
 
+<dialog id="intro-dlg" class="intro-dlg" aria-labelledby="intro-title">
+  <div class="intro-pages" id="intro-pages">
+    <section class="intro-page" data-i="0">
+      <img src="icons/logo.svg" alt="" width="72" height="72">
+      <h2 id="intro-title">Анализатор БАД</h2>
+      <p>Проверяет состав и маркировку биологически активных добавок по требованиям ЕАЭС и законодательства РФ — за минуту по фото этикетки.</p>
+    </section>
+    <section class="intro-page" data-i="1" hidden>
+      <h2>Что можно проверить</h2>
+      <ul class="intro-list">
+        <li><b>Этикетку</b> — фото, скриншот карточки товара, макет PDF или Word</li>
+        <li><b>Упаковку целиком</b> — фото всех сторон: знак ЕАС, «Честный знак», даты, изображения</li>
+        <li><b>Много продуктов сразу</b> — файлы, папки или ZIP-архив, итог в Excel</li>
+      </ul>
+    </section>
+    <section class="intro-page" data-i="2" hidden>
+      <h2>Что вы получите</h2>
+      <ul class="intro-list">
+        <li><b>Вердикт</b> и сводку «что исправить»</li>
+        <li><b>Превышение норм</b> — во сколько раз и по какому документу</li>
+        <li><b>Проверку этикетки</b> по 39 требованиям с готовыми формулировками и исправленным текстом</li>
+        <li><b>Отчёт</b> в PDF и Word для коллег и поставщиков</li>
+      </ul>
+      <p class="hint">Результат справочный и не заменяет экспертизу и государственную регистрацию.</p>
+    </section>
+  </div>
+  <div class="intro-foot">
+    <div class="intro-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+    <button type="button" class="btn ghost small" id="intro-skip">Пропустить</button>
+    <button type="button" class="btn primary" id="intro-next">Далее</button>
+  </div>
+</dialog>
 <dialog id="photo-dlg" class="photo-dlg" aria-labelledby="photo-dlg-title">
   <div class="pd-bar">
     <h2 id="photo-dlg-title">Фото этикетки</h2>
