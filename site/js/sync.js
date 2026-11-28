@@ -34,6 +34,35 @@
     return JSON.parse(dec.decode(pt));
   }
 
+  /** Фото: байты → iv (12 байт) + шифротекст AES-GCM; тот же ключ, что у истории. */
+  async function encryptBytes(key, bytes) {
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv }, await aesKey(key), bytes));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+    return out;
+  }
+  async function decryptBytes(key, buf) {
+    const b = new Uint8Array(buf);
+    return new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, await aesKey(key), b.slice(12)));
+  }
+  /** Номер фото — по содержимому (одинаковое фото не загружается дважды). */
+  const fileIdFor = async (bytes) => hex(await subtle().digest("SHA-256", bytes)).slice(0, 32);
+  const fileUrl = async (base, key, fid) => `${base.replace(/\/$/, "")}/sync/${await idFor(key)}/files/${fid}`;
+  async function putFile({ base, key, fid, bytes, fetchFn = fetch }) {
+    const res = await fetchFn(await fileUrl(base, key, fid), { method: "PUT", headers: { "Content-Type": "application/octet-stream" },
+      body: await encryptBytes(key, bytes) });
+    if (!res.ok) throw new Error(`фото не сохранено на сервере (${res.status})`);
+  }
+  async function getFile({ base, key, fid, fetchFn = fetch }) {
+    const res = await fetchFn(await fileUrl(base, key, fid), { cache: "no-store" });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`фото не получено с сервера (${res.status})`);
+    return decryptBytes(key, await res.arrayBuffer());
+  }
+  async function deleteFile({ base, key, fid, fetchFn = fetch }) {
+    await fetchFn(await fileUrl(base, key, fid), { method: "DELETE" }).catch(() => {});
+  }
+
   /** Объединить два состояния { entries, deleted }: записи по id (новее — по date), удалённые — нигде. */
   function merge(a, b, max = 50, now = Date.now()) {
     const deleted = { ...(a.deleted || {}), ...(b.deleted || {}) };
@@ -72,5 +101,5 @@
     throw new Error("не удалось записать историю: слишком много одновременных изменений");
   }
 
-  return { newKey, validKey, idFor, encrypt, decrypt, merge, syncNow };
+  return { newKey, validKey, idFor, encrypt, decrypt, merge, syncNow, encryptBytes, decryptBytes, fileIdFor, putFile, getFile, deleteFile };
 });

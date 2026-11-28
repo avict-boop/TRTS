@@ -54,3 +54,22 @@ def test_two_devices_through_server(api):
     assert r["other_key_empty"] == 0
     assert r["server_has_plaintext"] is False
     assert r["rev"] >= 3
+    assert r["photo_roundtrip"] and r["photo_encrypted"] and r["photo_deleted"]
+    assert r["photo_other_key"] is None                 # с другим ключом фото даже не находится
+
+
+def test_store_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAD_SYNC_DIR", str(tmp_path))
+    fid = "b" * 32
+    assert sync_store.get_file(SID, fid) is None
+    sync_store.put_file(SID, fid, b"\x01\x02")
+    assert sync_store.get_file(SID, fid) == b"\x01\x02"
+    sync_store.delete_file(SID, fid)
+    assert sync_store.get_file(SID, fid) is None
+    for bad in ["../x", "B" * 32, "b" * 31]:
+        with pytest.raises(sync_store.SyncError):
+            sync_store.put_file(SID, bad, b"x")
+    with pytest.raises(sync_store.SyncError):
+        sync_store.put_file("../" + SID, fid, b"x")
+    with pytest.raises(sync_store.SyncError):
+        sync_store.put_file(SID, fid, b"x" * (sync_store.MAX_FILE + 1))

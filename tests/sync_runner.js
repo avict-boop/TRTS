@@ -30,5 +30,16 @@ const e = (id, date, product) => ({ id, date, product, verdict: "СООТВЕТ�
   const raw = await (await fetch(`${base}/sync/${id}`)).text();
   out.server_has_plaintext = /Альфа|Гамма|Состав/.test(raw);
   out.rev = JSON.parse(raw).rev;
+  // фото: зашифрованный файл, номер — по содержимому
+  const photo = new Uint8Array(5000).map((_, i) => (i * 7) % 251);
+  const fid = await S.fileIdFor(photo);
+  await S.putFile({ base, key, fid, bytes: photo });
+  const back = await S.getFile({ base, key, fid });
+  out.photo_roundtrip = !!back && back.length === photo.length && back.every((v, i) => v === photo[i]);
+  const stored = new Uint8Array(await (await fetch(`${base}/sync/${id}/files/${fid}`)).arrayBuffer());
+  out.photo_encrypted = stored.length === photo.length + 28 && !stored.slice(12, 40).every((v, i) => v === photo[i]);
+  out.photo_other_key = await S.getFile({ base, key: S.newKey(), fid });
+  await S.deleteFile({ base, key, fid });
+  out.photo_deleted = (await S.getFile({ base, key, fid })) === null;
   process.stdout.write(JSON.stringify(out));
 })().catch((err) => { console.error(err); process.exit(1); });

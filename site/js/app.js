@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.12";
+  const APP_VERSION = "2026-11-28.13";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -489,6 +489,60 @@
   $("nav-back").addEventListener("click", () => APP.back && APP.back());
   addEventListener("scroll", () => document.querySelector(".appbar").classList.toggle("scrolled", scrollY > 4), { passive: true });
 
+  // ---------- фото к истории: IndexedDB на устройстве, зашифрованные копии на сервере ---------
+  const photoDb = (() => {
+    let dbp = null;
+    const open = () => (dbp ||= new Promise((res, rej) => {
+      const r = indexedDB.open("bad-checker", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("photos");
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const tx = async (mode, fn) => { const db = await open(); return new Promise((res, rej) => {
+      const t = db.transaction("photos", mode), q = fn(t.objectStore("photos"));
+      t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+    return {
+      get: (id) => tx("readonly", (st) => st.get(id)).catch(() => null),
+      put: (id, blob) => tx("readwrite", (st) => st.put(blob, id)).catch((e) => dbg(`Фото не сохранено на устройстве: ${e}`, "warn")),
+      del: (id) => tx("readwrite", (st) => st.delete(id)).catch(() => {}),
+      keys: () => tx("readonly", (st) => st.getAllKeys()).catch(() => []),
+    };
+  })();
+  const PHOTO_SIDE = 1600, THUMB_SIDE = 120;
+  const photoMeta = new WeakMap();            // File → { fid, thumb }: одно и то же фото не сжимается дважды
+  const pendingPhotos = new Set();            // сохранены, но ещё не привязаны к записи — не удалять при очистке
+  /** Удалить с устройства фото, на которые больше не ссылается ни одна запись истории. */
+  async function cleanupPhotos() {
+    const used = new Set(history().map((h) => h.photo).filter(Boolean));
+    for (const fid of await photoDb.keys()) if (!used.has(fid) && !pendingPhotos.has(fid)) photoDb.del(fid);
+  }
+  const canvasBlob = (c, q) => new Promise((res) => c.toBlob(res, "image/jpeg", q));
+  /** Сжать фото для истории (≤ 1600 px, JPEG) и сделать превью; сохранить на устройстве. */
+  async function storePhoto(file) {
+    if (photoMeta.has(file)) return photoMeta.get(file);
+    const img = await loadBitmap(file);
+    const draw = (side) => { const k = Math.min(1, side / Math.max(img.width, img.height)), c = el("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high"; ctx.drawImage(img, 0, 0, c.width, c.height); return c; };
+    const blob = await canvasBlob(draw(PHOTO_SIDE), 0.82);
+    const thumb = draw(THUMB_SIDE).toDataURL("image/jpeg", 0.7);
+    const fid = await BadSync.fileIdFor(new Uint8Array(await blob.arrayBuffer()));
+    pendingPhotos.add(fid);
+    await photoDb.put(fid, blob);
+    const meta = { fid, thumb };
+    photoMeta.set(file, meta);
+    dbg(`Фото сохранено в историю: ${(blob.size / 1024).toFixed(0)} КБ, превью ${(thumb.length / 1024).toFixed(1)} КБ`);
+    return meta;
+  }
+  /** Фото записи истории: с устройства, а если его нет — с сервера (и сохранить на устройстве). */
+  async function loadPhoto(fid) {
+    let blob = await photoDb.get(fid);
+    if (!blob && syncKey() && backend()) {
+      const bytes = await BadSync.getFile({ base: backend(), key: syncKey(), fid }).catch((e) => { dbg(e.message, "warn"); return null; });
+      if (bytes) { blob = new Blob([bytes], { type: "image/jpeg" }); await photoDb.put(fid, blob); }
+    }
+    return blob;
+  }
+
   // ---------- история: на устройстве + синхронизация между устройствами -------------------
   const HISTORY_KEY = "history", DELETED_KEY = "historyDeleted", SYNC_KEY = "syncKey", HISTORY_MAX = 50;
   const history = () => store.get(HISTORY_KEY, []);
@@ -497,16 +551,29 @@
   /** Номер записи — по тексту и приёмам в сутки: повторная проверка того же текста обновляет запись на всех устройствах. */
   const entryId = (text, perDay) => { let h = 2166136261; for (const ch of `${perDay}|${text}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
   function saveHistory(product) {
-    const c = report.counts, list = history();
-    const entry = { id: entryId(product.label_text, product.units_per_day), date: new Date().toISOString(), product: product.name,
+    const c = report.counts, list = history(), id = entryId(product.label_text, product.units_per_day);
+    const prev = list.find((h) => h.id === id) || {};
+    const entry = { id, date: new Date().toISOString(), product: product.name,
       verdict: report.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
-      text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit };
+      text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb };
     setHistState(BadSync.merge({ entries: [entry, ...list.filter((h) => h.id !== entry.id)], deleted: store.get(DELETED_KEY, {}) }, {}, HISTORY_MAX));
+    const file = currentFile;
+    if (file) storePhoto(file).then(({ fid, thumb }) => {
+      const st = histState(), e = st.entries.find((h) => h.id === id);
+      pendingPhotos.delete(fid);
+      if (!e || e.photo === fid) return;
+      e.photo = fid; e.thumb = thumb; e.date = new Date().toISOString();
+      setHistState(st); if (APP.view === "history") renderHistory(); syncSoon(); cleanupPhotos();
+    }).catch((e) => dbg(`Фото для истории не подготовлено: ${e.message}`, "warn"));
     syncSoon();
   }
   function deleteHistory(ids) {
     const st = histState(), now = Date.now();
     for (const id of ids) st.deleted[id] = now;
+    for (const h of st.entries) if (ids.includes(h.id) && h.photo) {
+      photoDb.del(h.photo);
+      if (syncKey() && backend()) BadSync.deleteFile({ base: backend(), key: syncKey(), fid: h.photo });
+    }
     setHistState(BadSync.merge(st, {}, HISTORY_MAX));
     renderHistory(); syncSoon();
   }
@@ -528,6 +595,7 @@
     try {
       const r = await BadSync.syncNow({ base: backend(), key, local: histState(), max: HISTORY_MAX });
       setHistState(r.state);
+      await syncPhotos(r.state, key);
       syncInfo = { state: "ok", at: new Date() };
       dbg(`Синхронизация истории: ${r.state.entries.length} записей, версия ${r.rev}${r.pushed ? ", отправлено" : ""}, ${Math.round(performance.now() - t)} мс`);
     } catch (e) {
@@ -537,6 +605,22 @@
       syncBusy = false;
       if (APP.view === "history") renderHistory();
     }
+  }
+  /** Фото, которых ещё нет на сервере, — загрузить; фото записей, удалённых на других устройствах, — убрать с устройства. */
+  async function syncPhotos(state, key) {
+    const uploaded = store.get("photosUploaded", {}), used = new Set(state.entries.map((h) => h.photo).filter(Boolean));
+    let n = 0;
+    for (const fid of used) {
+      if (uploaded[fid] === key) continue;
+      const blob = await photoDb.get(fid);
+      if (!blob) continue;                                       // фото с другого устройства — загрузится при открытии
+      await BadSync.putFile({ base: backend(), key, fid, bytes: new Uint8Array(await blob.arrayBuffer()) });
+      uploaded[fid] = key; n++;
+    }
+    for (const fid of Object.keys(uploaded)) if (!used.has(fid)) delete uploaded[fid];
+    store.set("photosUploaded", uploaded);
+    await cleanupPhotos();
+    if (n) dbg(`Синхронизация: загружено фото — ${n}`);
   }
   function enableSync(key) {
     store.set(SYNC_KEY, key);
@@ -568,7 +652,7 @@
     if (!key) {
       const input = el("input", { type: "text", id: "sync-join", placeholder: "Ключ или ссылка с другого устройства", autocomplete: "off", spellcheck: "false" });
       box.replaceChildren(el("p", { class: "sync-title" }, "История только на этом устройстве"),
-        el("p", { class: "hint" }, "Включите синхронизацию, чтобы видеть одни и те же проверки на телефоне, компьютере и планшете. История шифруется на устройстве — сервер не может её прочитать."),
+        el("p", { class: "hint" }, "Включите синхронизацию, чтобы видеть одни и те же проверки на телефоне, компьютере и планшете. История и фото шифруются на устройстве — сервер не может их прочитать."),
         el("div", { class: "sync-actions" }, el("button", { type: "button", class: "btn primary small", onclick: () => enableSync(BadSync.newKey()) }, "Включить синхронизацию")),
         el("details", { class: "sync-join" }, el("summary", {}, "Уже включена на другом устройстве?"),
           el("label", { for: "sync-join" }, "Вставьте ссылку или ключ синхронизации"), input,
@@ -605,8 +689,8 @@
     renderSync();
     const list = history();
     $("hist-clear").hidden = !list.length;
-    $("hist-note").textContent = syncKey() && backend() ? "Последние проверки на всех ваших устройствах. Фото не сохраняются."
-      : "Последние проверки. Фото не сохраняются.";
+    $("hist-note").textContent = syncKey() && backend() ? "Последние проверки с фото этикеток — на всех ваших устройствах."
+      : "Последние проверки с фото этикеток — на этом устройстве.";
     if (!list.length) {
       $("hist-list").replaceChildren(el("li", { class: "hist-empty" }, el("div", {}, el("b", {}, "Пока пусто"),
         "Здесь появятся проверенные этикетки — их можно открыть снова и скачать отчёт.")));
@@ -617,8 +701,9 @@
       const what = h.critical ? plural(h.critical, "нарушение", "нарушения", "нарушений")
         : h.warning ? plural(h.warning, "замечание", "замечания", "замечаний") : "нарушений нет";
       const ico = icon(h.kind); ico.classList.add("k-" + h.kind);
+      const lead = h.thumb ? el("span", { class: "hist-thumb" }, el("img", { src: h.thumb, alt: "" }), ico) : ico;
       return el("li", {},
-        el("button", { type: "button", class: "hist-open", onclick: () => openHistory(h) }, ico,
+        el("button", { type: "button", class: "hist-open", onclick: () => openHistory(h) }, lead,
           el("span", { class: "hist-text" }, el("b", {}, h.product), el("small", {}, `${h.verdict.toLowerCase()} · ${what} · ${fmtDate(h.date)}`))),
         el("button", { type: "button", class: "hist-del", "aria-label": `Удалить «${h.product}» из истории`, title: "Удалить",
           onclick: () => deleteHistory([h.id]) }, "×"));
@@ -632,6 +717,15 @@
   async function openHistory(h) {
     location.hash = "#check";
     await fromText(h.text, `Из истории: проверка от ${new Date(h.date).toLocaleDateString("ru-RU")}.`);
+    if (h.photo) {
+      const blob = await loadPhoto(h.photo);
+      if (blob) {
+        const file = new File([blob], "этикетка.jpg", { type: "image/jpeg" });
+        photoMeta.set(file, { fid: h.photo, thumb: h.thumb });
+        currentFile = file; photoUrl = URL.createObjectURL(file); $("photo-img").src = photoUrl;
+        $("ocr-status").textContent = "Фото из истории. Можно распознать заново или сразу перейти к тексту.";
+      } else dbg("Фото этой проверки недоступно (нет на устройстве и на сервере)", "warn");
+    }
     $("pname").value = h.product === "Без названия" ? "" : h.product;
     $("perday").value = h.perDay; $("perunit").checked = h.perUnit;
     await run();

@@ -60,3 +60,37 @@ def put(sync_id: str, body: dict) -> tuple[int, dict]:
         tmp.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
         tmp.replace(p)
     return 200, {"rev": new["rev"]}
+
+
+# ---------- фото к записям истории: отдельные зашифрованные файлы -----------------------------
+FILE_RE = re.compile(r"^[0-9a-f]{32}$")
+MAX_FILE = 4_000_000
+
+
+def _file(sync_id: str, file_id: str) -> Path:
+    _path(sync_id)                                   # проверка номера хранилища
+    if not FILE_RE.match(file_id or ""):
+        raise SyncError("некорректный номер файла")
+    d = _dir() / sync_id
+    d.mkdir(exist_ok=True)
+    return d / f"{file_id}.bin"
+
+
+def get_file(sync_id: str, file_id: str) -> bytes | None:
+    p = _file(sync_id, file_id)
+    return p.read_bytes() if p.is_file() else None
+
+
+def put_file(sync_id: str, file_id: str, data: bytes) -> None:
+    if not data or len(data) > MAX_FILE:
+        raise SyncError("файл пустой или больше 4 МБ")
+    p = _file(sync_id, file_id)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(p)
+
+
+def delete_file(sync_id: str, file_id: str) -> None:
+    p = _file(sync_id, file_id)
+    if p.is_file():
+        p.unlink()

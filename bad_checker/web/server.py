@@ -89,6 +89,15 @@ def _handle_analyze(payload: dict) -> dict:
     return result
 
 
+_SYNC_FILE_RE = re.compile(r"^/api/sync/([^/]+)/files/([^/?]+)$")
+
+
+def _sync_file(path: str) -> tuple[str, str] | None:
+    """/api/sync/<хранилище>/files/<файл> → (хранилище, файл)."""
+    m = _SYNC_FILE_RE.match(path.split("?", 1)[0])
+    return (m.group(1), m.group(2)) if m else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "BADChecker/0.2"
 
@@ -109,6 +118,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "ocr": ocr_status(),
                                      "vision": {"available": vision.is_configured(), "model": vision.default_model()},
                                      "registry": {"available": True}, "sync": {"available": True}})
+        if (f := _sync_file(path)):
+            try:
+                data = sync_store.get_file(*f)
+            except sync_store.SyncError as e:
+                return self._json(400, {"error": str(e)})
+            return self._send(200, data, "application/octet-stream") if data else self._json(404, {"error": "нет файла"})
         if path.startswith("/api/sync/"):
             try:
                 cur = sync_store.get(path[len("/api/sync/"):])
@@ -137,12 +152,30 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/api/sync/"):
             return self._json(404, {"error": "Не найдено"})
         length = int(self.headers.get("Content-Length") or 0)
+        if (f := _sync_file(self.path)):
+            if length <= 0 or length > sync_store.MAX_FILE:
+                return self._json(413 if length else 400, {"error": "файл пустой или больше 4 МБ"})
+            try:
+                sync_store.put_file(*f, self.rfile.read(length))
+                return self._json(200, {"ok": True})
+            except sync_store.SyncError as e:
+                return self._json(400, {"error": str(e)})
         if length <= 0 or length > sync_store.MAX_BYTES + 1000:
             return self._json(413 if length else 400, {"error": "пустой запрос или больше 1 МБ"})
         try:
             status, body = sync_store.put(self.path[len("/api/sync/"):], json.loads(self.rfile.read(length)))
             self._json(status, body)
         except (sync_store.SyncError, ValueError) as e:
+            self._json(400, {"error": str(e)})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        f = _sync_file(self.path)
+        if not f:
+            return self._json(404, {"error": "Не найдено"})
+        try:
+            sync_store.delete_file(*f)
+            self._json(200, {"ok": True})
+        except sync_store.SyncError as e:
             self._json(400, {"error": str(e)})
 
     def do_POST(self) -> None:  # noqa: N802

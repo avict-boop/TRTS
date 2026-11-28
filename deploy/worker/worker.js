@@ -4,6 +4,7 @@
 //        (nsi.eaeunion.org отвечает 403 на запросы из браузера с чужого сайта, поэтому — через воркер);
 //   GET  /sync/<64 hex>  → { rev, data } | 404       — синхронизация истории: данные зашифрованы
 //   PUT  /sync/<64 hex>  { rev, data } → { rev } | 409 { rev, data }   на устройстве, воркер их не читает.
+//   GET|PUT|DELETE /sync/<64 hex>/files/<32 hex> — зашифрованные фото к записям истории (до 4 МБ).
 // Настройки: ALLOWED_ORIGINS — адреса сайта через запятую; привязка KV-хранилища с именем SYNC.
 
 const BASE = "https://nsi.eaeunion.org/api/v1/dictionaries/1995/elements";
@@ -19,11 +20,13 @@ export default {
     const json = (status, data, extra = {}) => new Response(JSON.stringify(data), {
       status, headers: { "Content-Type": "application/json; charset=utf-8", ...cors, ...extra } });
     if (request.method === "OPTIONS")
-      return new Response(null, { headers: { ...cors, "Access-Control-Allow-Methods": "GET, PUT",
-        "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" } });
+      return new Response(null, { headers: { ...cors,
+        "Access-Control-Allow-Methods": "GET, PUT, DELETE", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" } });
     if (origin && !allowed.includes(origin)) return json(403, { error: "сайт не разрешён" });
 
     const u = new URL(request.url);
+    const file = /^\/sync\/([0-9a-f]{64})\/files\/([0-9a-f]{32})$/.exec(u.pathname);
+    if (file) return fileHandler(request, env, file[1], file[2], json, cors);
     const sync = /^\/sync\/([0-9a-f]{64})$/.exec(u.pathname);
     if (sync) return syncHandler(request, env, sync[1], json);
     if (u.pathname !== "/registry" && u.pathname !== "/") return json(404, { error: "не найдено" });
@@ -75,4 +78,21 @@ async function syncHandler(request, env, id, json) {
   const next = { rev: curRev + 1, updated: Math.floor(Date.now() / 1000), data: body.data };
   await env.SYNC.put(id, JSON.stringify(next));
   return json(200, { rev: next.rev });
+}
+
+// Фото к записям истории: зашифрованные на устройстве байты (iv + шифротекст), до 4 МБ.
+async function fileHandler(request, env, id, fid, json, cors) {
+  if (!env.SYNC) return json(503, { error: "хранилище SYNC не подключено к воркеру" });
+  const key = `${id}/f/${fid}`;
+  if (request.method === "GET") {
+    const data = await env.SYNC.get(key, "arrayBuffer");
+    return data ? new Response(data, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", ...cors } })
+      : json(404, { error: "нет файла" });
+  }
+  if (request.method === "DELETE") { await env.SYNC.delete(key); return json(200, { ok: true }); }
+  if (request.method !== "PUT") return json(405, { error: "только GET, PUT и DELETE" });
+  const data = await request.arrayBuffer();
+  if (!data.byteLength || data.byteLength > 4_000_000) return json(413, { error: "файл пустой или больше 4 МБ" });
+  await env.SYNC.put(key, data);
+  return json(200, { ok: true });
 }
