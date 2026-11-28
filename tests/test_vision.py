@@ -97,3 +97,20 @@ def test_server_health_reports_vision(monkeypatch):
     assert vision.is_configured()
     monkeypatch.delenv("OPENROUTER_API_KEY")
     assert not vision.is_configured()
+
+
+def test_ai_transcript_table_after_recommendations():
+    """«Орзакс Оушен Витамин D3»: таблица «При употреблении БАД … будет поступать» стоит ПОСЛЕ «Рекомендаций по применению».
+    Раньше блок состава заканчивался на «Рекомендациях» — витамин D3 12,5 мкг не проверялся, итог «соответствует» без проверки."""
+    text = (Path(__file__).parent / "fixtures" / "orzax_d3_ai.txt").read_text(encoding="utf-8")
+    p = product_from_text(text)
+    assert [(i.name, i.amount, i.unit) for i in p.ingredients if i.amount is not None] == [("Витамин D3", 12.5, "мкг")]
+    names = [i.name for i in p.ingredients]
+    assert "оливковое масло нерафинированное" in names                       # перечень через запятую — по компонентам
+    assert not [n for n in names if "% от" in n or n.startswith(("1 -", "Продолжительность"))]   # сноски и шапка — не состав
+    r = analyze(p)
+    assert {n.nutrient_id: n.daily_amount for n in r.nutrients} == {"vit_d": 12.5}
+    codes = {f.code for f in r.findings}
+    assert "label_pct" not in codes                                            # «% от РУСП» / «% от НФП» — процент указан
+    assert "no_amount" not in codes                                            # «антиокислитель – альфа-токоферол» — не витамин E
+    assert r.count(Level.CRITICAL) == 0 and r.count(Level.WARNING) == 0

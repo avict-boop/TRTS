@@ -151,6 +151,22 @@ def _pct_after(segment: str, pos: int) -> float | None:
 _LIST_SPLIT_RE = re.compile(r";|,(?!\d)(?![^();]*\))")
 
 
+def split_top_level(text: str) -> list[str]:
+    """Перечень через запятую → части по запятым вне скобок (с учётом вложенных) и не внутри «1,5»."""
+    parts, cur, depth = [], [], 0
+    for i, ch in enumerate(text):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0 and not (i + 1 < len(text) and text[i + 1].isdigit() and i and text[i - 1].isdigit()):
+            parts.append("".join(cur)); cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return [p for p in (x.strip() for x in parts) if p]
+
+
 def join_hyphenated(text: str) -> str:
     """Склеить переносы слов: «колекальци-\nферол» → «колекальциферол»."""
     return re.sub(r"([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])", r"\1", text)
@@ -189,7 +205,10 @@ def parse_composition_text(text: str) -> list[Ingredient]:
         log.debug("Состав построчно: %d строк", len(lines))
         for line in lines:
             for part in line.split(";"):
-                result.extend(split_segment(part))
+                # перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
+                pieces = split_top_level(part) if "," in part and not AMOUNT_RE.search(normalize_amounts(part)) else [part]
+                for piece in pieces:
+                    result.extend(split_segment(piece))
     for ing in result:
         log.debug("  компонент: «%s» → %s %s%s", ing.name,
                   "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "",
@@ -211,29 +230,50 @@ _RULES = json.loads((Path(__file__).parent / "data" / "rules.json").read_text(en
 # Строки этикетки, которые заканчивают блок «Состав»
 _LABEL_SECTION_RE = re.compile(_RULES["label_section"], re.IGNORECASE)
 _COMPOSITION_HEAD_RE = re.compile(_RULES["composition_head"], re.IGNORECASE)
+_CONTENT_HEAD_RE = re.compile(_RULES["content_head"], re.IGNORECASE)
+_CONTENT_SKIP_RE = re.compile(_RULES["content_skip"], re.IGNORECASE)
 _OCR_FIXES = [(re.compile(f["pattern"], re.IGNORECASE if "i" in f.get("flags", "") else 0), f["replace"], f.get("flags", ""))
               for f in _RULES["ocr_fixes"]]
 
 
-def extract_composition(text: str) -> str:
-    """Выделить блок «Состав: …» из полного текста этикетки.
+def _block_from(lines: list[str], start: int, table: bool = False) -> tuple[list[str], int]:
+    """Строки от start до следующего раздела этикетки («Рекомендации…», «Противопоказания…»).
+    В таблице содержания сноски и шапки столбцов — не компоненты, пропускаются."""
+    block = []
+    for i in range(start, len(lines)):
+        if block and _LABEL_SECTION_RE.match(lines[i]):
+            return block, i
+        if table and _CONTENT_SKIP_RE.search(lines[i]):
+            continue
+        block.append(lines[i])
+    return block, len(lines)
 
-    Если заголовка «Состав» нет — возвращается весь текст.
+
+def extract_composition(text: str) -> str:
+    """Выделить блок «Состав: …» из полного текста этикетки и добавить к нему таблицы содержания веществ,
+    стоящие дальше («При употреблении БАД … будет поступать», «Содержание в 1 капле», Supplement Facts).
+
+    Если ни заголовка «Состав», ни таблицы содержания нет — возвращается весь текст.
     """
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if _COMPOSITION_HEAD_RE.match(l)), None)
-    if start is None:
+    content = next((i for i, l in enumerate(lines) if _CONTENT_HEAD_RE.match(l)), None)
+    if start is None and content is None:
         log.debug("Заголовок «Состав» не найден — разбирается весь текст (%d строк)", len(lines))
         return text
-    block = []
-    for i, line in enumerate(lines[start:], start):
-        if block and _LABEL_SECTION_RE.match(line):
-            log.debug("Блок состава: строки %d–%d; закончился на «%s»", start + 1, i, line.strip()[:60])
-            break
-        block.append(line)
-    else:
-        log.debug("Блок состава: строки %d–%d (до конца текста)", start + 1, len(lines))
-    log.debug("Заголовок состава: «%s»", lines[start].strip()[:80])
+    first = start if start is not None else content
+    block, end = _block_from(lines, first)
+    log.debug("Блок состава: строки %d–%d%s", first + 1, end, f"; закончился на «{lines[end].strip()[:60]}»" if end < len(lines) else " (до конца текста)")
+    log.debug("Заголовок состава: «%s»", lines[first].strip()[:80])
+    i = end
+    while i < len(lines):                      # таблицы содержания после «Рекомендаций…» — тоже состав
+        if _CONTENT_HEAD_RE.match(lines[i]):
+            extra, j = _block_from(lines, i, table=True)
+            log.debug("Таблица содержания: строки %d–%d («%s»)", i + 1, j, lines[i].strip()[:60])
+            block += extra
+            i = j
+        else:
+            i += 1
     return "\n".join(block)
 
 

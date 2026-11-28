@@ -235,7 +235,7 @@
     "olarak)"
   ],
   "composition_head": "^\\s*(состав|[сc][оo][сc][тгtr][аa][взbs](?=\\s*:)|ingredients|ingrédients|supplement facts|nutrition facts|composition|zutaten|inhaltsstoffe|ingredientes|ingredienti|composizione|skład|склад|içindekiler|İçindekiler|İÇİNDEKİLER|icindekiler|bileşenler|Bileşenler|BİLEŞENLER|bilesenler|配料|成分|原料)\\s*:?\\s*",
-  "label_section": "^\\s*(рекомендаци|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)",
+  "label_section": "^\\s*(рекомендаци|продолжительност|курс прием|способ применения|принимать|противопоказани|условия хранения|хранить|срок годности|годен до|изготовител|производител|сгр|свидетельств|перед применением|не является|пищевая ценность|энергетическая ценность|масса|вес нетто|suggested use|directions|recommended use|warning|caution|storage|store |keep out|manufactured|distributed|made in|best before|exp|net wt|verzehrempfehlung|hinweis|aufbewahr|mode d.emploi|conseils d.utilisation|precautions|modo de empleo|advertencias|modalita d.uso|avvertenze|kullanım|Kullanım|KULLANIM|kullanim|tavsiye edilen|Tavsiye edilen|TAVSİYE EDİLEN|uyarı|Uyarı|UYARI|uyari|saklama|Saklama|SAKLAMA|son kullanma|Son kullanma|SON KULLANMA|tett|TETT|üretici|Üretici|ÜRETİCİ|uretici|ithalatçı|İthalatçı|ithalatci|net miktar|Net miktar|NET MİKTAR|takviye edici gıdalar|Takviye edici gıdalar)",
   "ocr_fixes": [
     {
       "pattern": "(?<=\\d)\\s?(?:м[!іi1'’l|]|[мm][rг]|M[rR]|мт)(?!\\w)",
@@ -445,14 +445,14 @@
     "herb"
   ],
   "label_pct": {
-    "pattern": "(\\d\\s*%[^\\n]{0,60}(ауп|суточн|потребност|адекватн|рекомендуем))|((ауп|суточн\\w* потребност|адекватн\\w* уров)[^\\n]{0,80}\\d\\s*%)|(%\\s*(от\\s*)?(ауп|сп|суточн|рсп))|(\\|\\s*\\d+\\s*%)",
+    "pattern": "(\\d\\s*%[^\\n]{0,60}(ауп|суточн|потребност|адекватн|рекомендуем))|((ауп|суточн\\w* потребност|адекватн\\w* уров)[^\\n]{0,80}\\d\\s*%)|(%\\s*(от\\s*)?(ауп|сп|суточн|рсп|русп|нфп|физиологическ))|(\\|\\s*\\d+\\s*%)",
     "message": "Для биологически активных компонентов не указан % от суточной потребности (адекватного уровня потребления)",
     "basis": "ТР ТС 022/2011, ст. 4.9, п. 10; Единые сан.-эпид. требования, гл. II, разд. 1, п. 18"
   },
   "label_not_russian_basis": "ТР ТС 022/2011, ст. 4.1, п. 2",
   "tech_function": {
-    "_comment": "Компонент с технологической функцией в скобках («кальция фосфат (агент антислеживающий)») — пищевая добавка, а не источник нутриента: замечание «не указано количество» для него не выводится.",
-    "pattern": "\\((?:[^()]*\\b)?(?:агент\\w*|регулятор\\w*|носител\\w*|эмульгатор\\w*|подсластител\\w*|антиокислител\\w*|загустител\\w*|стабилизатор\\w*|краситель\\w*|консервант\\w*|разрыхлител\\w*|глазировател\\w*|наполнител\\w*|влагоудерживающ\\w*|пеногасител\\w*|антислеживающ\\w*|уплотнител\\w*|желирующ\\w*)"
+    "_comment": "Компонент с технологической функцией в скобках («кальция фосфат (агент антислеживающий)») — пищевая добавка, а не источник нутриента: замечание «не указано количество» для него не выводится. Также запись «функция – вещество» («антиокислитель – альфа-токоферол»).",
+    "pattern": "\\((?:[^()]*\\b)?(?:агент\\w*|регулятор\\w*|носител\\w*|эмульгатор\\w*|подсластител\\w*|антиокислител\\w*|загустител\\w*|стабилизатор\\w*|краситель\\w*|консервант\\w*|разрыхлител\\w*|глазировател\\w*|наполнител\\w*|влагоудерживающ\\w*|пеногасител\\w*|антислеживающ\\w*|уплотнител\\w*|желирующ\\w*)|(?:антиокислител\\w*|эмульгатор\\w*|стабилизатор\\w*|загустител\\w*|регулятор\\w* кислотности|агент\\w* антислеживающ\\w*|носител\\w*|подсластител\\w*|консервант\\w*|краситель\\w*)\\s*[–—-]\\s*\\S"
   },
   "label_pct_mismatch": {
     "_comment": "% АУП на этикетке расходится с расчётом по прил. 5 (при совпадающем количестве) — вероятно, на этикетке устаревший АУП.",
@@ -464,5 +464,9 @@
     "_comment": "Серверная часть для GitHub Pages: проверка СГР по реестру ЕАЭС (/registry) и синхронизация истории (/sync/<id>). На своём сервере (python -m bad_checker.web) не нужна — сайт сам использует /api. Для GitHub Pages — адрес Cloudflare Worker из deploy/worker, например https://bad-checker.<имя>.workers.dev",
     "url": "",
     "registry_portal": "https://nsi.eaeunion.org/portal/1995"
-  }
+  },
+  "content_head": "^\\s*(при употреблении бад|в организм будет поступать|содержание\\s+(биологически|пищевых|в\\s+\\d|в\\s+суточн|в\\s+1\\b)|состав\\s+(суточной|содержимого|в\\s+\\d)|биологически активн\\S*\\s+веществ|пищевая и энергетическая ценность|supplement facts|nutrition facts|amount per serving|her\\s+\\S+\\s+(kaps[üu]l|tablet|ölçek)\\S*\\s+(içerir|de)\\b|besin değerleri)",
+  "_comment_content_head": "Блоки с количествами веществ после «Состав:» (таблица «При употреблении БАД … будет поступать», «Содержание в 1 капле», Supplement Facts) — добавляются к составу, даже если между ними стоят «Рекомендации по применению»",
+  "content_skip": "^\\s*(\\d{1,2}|\\*{1,3})\\s*[-–—]\\s+\\S|^\\s*\\*{1,3}\\s*\\S|^(?!.*\\d\\s*(мг|мкг|г|ме|кое|mg|mcg|µg|iu)(?![а-яa-z])).*%\\s*от\\s*(ауп|русп|нфп|рсп)|^\\s*(при употреблении бад|в организм будет поступать)[^\\d]*$",
+  "_comment_content_skip": "В таблицах содержания не компоненты: сноски («1 - рекомендуемый уровень…», «* % от АУП…»), шапки столбцов («% от НФП для детей»), вводная строка «При употреблении БАД … будет поступать»"
 }

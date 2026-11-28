@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.16";
+  const APP_VERSION = "2026-11-28.17";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -984,7 +984,7 @@
     const prep = BadTextPrep.stripWebNoise(text);
     if (prep.removed.length) dbg(`Убраны блоки сайта: ${prep.removed.join(", ")}`);
     text = prep.text;
-    const nm = /«([^»\n]{2,60})»/.exec(text);
+    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
     if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = nm ? `«${nm[1]}»` : "";
     const block = engine.extractComposition(text);
     const product = engine.productFromText(text);
@@ -1398,7 +1398,7 @@
     if (prep.removed.length) { dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`); text = prep.text; }
     const d = BadTextPrep.dosing(text), perDay = d.perDay;
     const product = engine.productFromText(text, { units_per_day: perDay, amounts_per_unit: d.perUnit, label_text: text });
-    const nm = /«([^»\n]{2,60})»/.exec(text);
+    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
     product.name = nm ? `«${nm[1]}»` : name || "Без названия";
     return { product, report: engine.analyze(product), perDay, perUnit: d.perUnit, doseNote: d.note, removed: prep.removed };
   }

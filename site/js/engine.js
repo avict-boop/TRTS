@@ -122,12 +122,27 @@
   function makeTextTools(rules, L) {
     const head = pyRe(rules.composition_head, "i");
     const section = pyRe(rules.label_section, "i");
+    const contentHead = pyRe(rules.content_head, "i"), contentSkip = pyRe(rules.content_skip, "i");
     const headSticky = pyRe("^(?:" + rules.composition_head.replace(/^\^/, "") + ")", "i");
     const ocrFixes = (rules.ocr_fixes || []).map((f) => ({
       re: pyRe(f.pattern, "g" + ((f.flags || "").includes("i") ? "i" : "")),
       repl: f.replace.replace(/\\(\d)/g, "$$$1"), note: f.note || f.pattern,
     }));
 
+    /** Перечень через запятую → части по запятым вне скобок (с учётом вложенных) и не внутри «1,5». */
+    function splitTopLevel(text) {
+      const parts = [];
+      let cur = "", depth = 0;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+        if (ch === "," && depth === 0 && !(i + 1 < text.length && /\d/.test(text[i + 1]) && i && /\d/.test(text[i - 1]))) { parts.push(cur); cur = ""; }
+        else cur += ch;
+      }
+      parts.push(cur);
+      return parts.map((x) => x.trim()).filter(Boolean);
+    }
     function splitSegment(segment) {
       segment = strip(normalizeAmounts(segment), " \t.;,");
       const matches = [...segment.matchAll(AMOUNT_RE_G)];
@@ -171,27 +186,44 @@
         }
       } else {
         L(`Состав построчно: ${lines.length} строк`);
-        for (const line of lines) for (const part of line.split(";")) result.push(...splitSegment(part));
+        for (const line of lines) for (const part of line.split(";")) {
+          // перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
+          const pieces = part.includes(",") && !AMOUNT_RE.test(normalizeAmounts(part)) ? splitTopLevel(part) : [part];
+          for (const piece of pieces) result.push(...splitSegment(piece));
+        }
       }
       for (const i of result) L(`  компонент: «${i.name}» → ${i.amount == null ? "—" : i.amount} ${i.unit || ""}` +
         (i.label_pct == null ? "" : ` (на этикетке ${i.label_pct}% АУП)`));
       return result;
     }
-    function extractComposition(text) {
-      const lines = String(text).split(/\r?\n/);
-      const start = lines.findIndex((l) => head.test(l));
-      if (start < 0) { L(`Заголовок «Состав» не найден — разбирается весь текст (${lines.length} строк)`); return text; }
+    /** Строки от start до следующего раздела этикетки («Рекомендации…», «Противопоказания…»).
+        В таблице содержания сноски и шапки столбцов — не компоненты, пропускаются. */
+    function blockFrom(lines, start, table = false) {
       const block = [];
-      let stopped = false;
       for (let i = start; i < lines.length; i++) {
-        if (block.length && section.test(lines[i])) {
-          L(`Блок состава: строки ${start + 1}–${i}; закончился на «${lines[i].trim().slice(0, 60)}»`);
-          stopped = true; break;
-        }
+        if (block.length && section.test(lines[i])) return [block, i];
+        if (table && contentSkip.test(lines[i])) continue;
         block.push(lines[i]);
       }
-      if (!stopped) L(`Блок состава: строки ${start + 1}–${lines.length} (до конца текста)`);
-      L(`Заголовок состава: «${lines[start].trim().slice(0, 80)}»`);
+      return [block, lines.length];
+    }
+    /** Блок «Состав: …» и таблицы содержания веществ дальше по тексту («При употреблении БАД … будет поступать»,
+        «Содержание в 1 капле», Supplement Facts) — даже если между ними стоят «Рекомендации по применению». */
+    function extractComposition(text) {
+      const lines = String(text).split(/\r?\n/);
+      const start = lines.findIndex((l) => head.test(l)), content = lines.findIndex((l) => contentHead.test(l));
+      if (start < 0 && content < 0) { L(`Заголовок «Состав» не найден — разбирается весь текст (${lines.length} строк)`); return text; }
+      const first = start >= 0 ? start : content;
+      let [block, end] = blockFrom(lines, first);
+      L(`Блок состава: строки ${first + 1}–${end}${end < lines.length ? `; закончился на «${lines[end].trim().slice(0, 60)}»` : " (до конца текста)"}`);
+      L(`Заголовок состава: «${lines[first].trim().slice(0, 80)}»`);
+      for (let i = end; i < lines.length;) {
+        if (contentHead.test(lines[i])) {
+          const [extra, j] = blockFrom(lines, i, true);
+          L(`Таблица содержания: строки ${i + 1}–${j} («${lines[i].trim().slice(0, 60)}»)`);
+          block = block.concat(extra); i = j;
+        } else i++;
+      }
       return block.join("\n");
     }
     function fixOcrText(text) {
