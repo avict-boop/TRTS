@@ -1,0 +1,118 @@
+/* Извлечение состава ИИ: модель заполняет анкету (JSON по схеме rules.json → ai_extract), программа проверяет ответ
+   и превращает его в продукт для проверки по нормам. Нормы модель не проверяет — только понимает этикетку.
+   Всё, что происходит, пишется в журнал (log) — для отладки задания ИИ на реальных этикетках. */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.BadAIExtract = api;
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  /** Тело запроса к OpenRouter: задание + изображения + тексты (PDF, Word, вставленный текст). */
+  function buildRequest(cfg, model, { images = [], texts = [], tilesNote = "" }, strict = true) {
+    const content = [{ type: "text", text: cfg.prompt + (tilesNote ? "\n\n" + tilesNote : "") }];
+    for (const t of texts) content.push({ type: "text", text: "Текст этикетки (из файла или вставлен пользователем):\n" + t });
+    for (const url of images) content.push({ type: "image_url", image_url: { url } });
+    const body = { model, temperature: 0, max_tokens: cfg.max_tokens, messages: [{ role: "user", content }] };
+    if (strict) body.response_format = { type: "json_schema", json_schema: { name: "bad_label", strict: true, schema: cfg.schema } };
+    else body.messages[0].content[0].text += "\n\nОтветь ТОЛЬКО JSON-объектом по этой схеме, без пояснений:\n" + JSON.stringify(cfg.schema);
+    return body;
+  }
+
+  /** Ответ модели → объект анкеты (снимает ```json … ``` и лишний текст вокруг). */
+  function parseReply(text) {
+    let t = String(text || "").trim();
+    const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if (fence) t = fence[1];
+    try { return { data: JSON.parse(t) }; } catch { /* попробуем вырезать объект */ }
+    const a = t.indexOf("{"), b = t.lastIndexOf("}");
+    if (a >= 0 && b > a) { try { return { data: JSON.parse(t.slice(a, b + 1)), note: "JSON вырезан из ответа с лишним текстом" }; } catch (e) { return { error: e.message }; } }
+    return { error: "в ответе нет JSON" };
+  }
+
+  // сравнение без учёта регистра, пробелов, ё, десятичного разделителя и пробела в «1 000»
+  const flat = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/(\d)\s+(?=\d{3}\b)/g, "$1").replace(/(\d),(\d)/g, "$1.$2")
+    .replace(/[«»"“”„'`’|*¹²³⁴⁵]/g, " ").replace(/\s+/g, " ").trim();
+
+  /** Единица как напечатана → мг / мкг / г / МЕ / КОЕ (или null, если неизвестна). */
+  function normUnit(u, cfg) {
+    if (!u) return null;
+    const k = String(u).toLowerCase().replace(/[.\s]/g, "").replace(/тэ$|рэ$|нэ$|дфэ$|te$|re$|ne$|dfe$|rae$/, "");
+    return cfg.units[k] || null;
+  }
+
+  /** Проверки ответа ИИ: подтверждения есть в тексте этикетки, единицы известны, дозировка непротиворечива. */
+  function validate(data, cfg) {
+    const out = [], tr = flat(data.transcript);
+    const add = (level, field, message) => out.push({ level, field, message });
+    if (!data.transcript || data.transcript.length < 40) add("warning", "transcript", "ИИ вернул очень короткий текст этикетки");
+    (data.actives || []).forEach((a, i) => {
+      const f = `actives[${i}] ${a.name_ru || a.name}`;
+      if (a.amount == null) add("warning", f, "количество не прочитано");
+      else if (!(a.amount > 0)) add("warning", f, `странное количество ${a.amount}`);
+      if (a.amount != null && !normUnit(a.unit, cfg)) add("warning", f, `неизвестная единица «${a.unit}»`);
+      const ev = flat(a.evidence);
+      if (!ev) add("info", f, "нет подтверждения (evidence)");
+      else if (tr && !tr.includes(ev)) {
+        // подтверждение не нашлось целиком — есть ли хотя бы число?
+        const num = a.amount != null ? flat(String(a.amount)) : "";
+        add(num && tr.includes(num) ? "info" : "warning", f, `подтверждение «${String(a.evidence).slice(0, 60)}» не найдено в тексте этикетки дословно${num && tr.includes(num) ? " (число есть)" : ""}`);
+      }
+    });
+    const b = data.amount_basis || {}, d = data.dosing || {};
+    if (!b.kind || b.kind === "unknown") add("warning", "amount_basis", "не указано, на что даны количества (на 1 единицу, порцию или сутки) — считаю на 1 единицу");
+    if (b.kind === "per_serving" && !(b.units > 0)) add("warning", "amount_basis", "порция из нескольких единиц, но их число не указано");
+    if (d.units_per_intake == null && d.intakes_per_day == null && b.kind !== "per_day") add("warning", "dosing", "способ приёма не найден — считаю 1 единицу в сутки");
+    for (const x of data.doubts || []) add("warning", "doubts", `ИИ сомневается: ${x}`);
+    return out;
+  }
+
+  /** Анкета → продукт для движка: вещества с количеством, перечень состава, приёмов в сутки, на что указаны количества. */
+  function toProduct(data, cfg, engine) {
+    const log = [], d = data.dosing || {}, b = data.amount_basis || {};
+    const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
+    let perDay = daily || 1, perUnit = true, basisNote;
+    if (b.kind === "per_day") { perDay = 1; perUnit = false; basisNote = "количества — на суточную дозу"; }
+    else if (b.kind === "per_serving" && b.units > 1) {
+      perDay = daily ? Math.round((daily / b.units) * 100) / 100 : 1;
+      basisNote = `количества — на порцию из ${b.units} ед.; ${daily ? `в сутки ${daily} ед. → ${perDay} порц.` : "приём не указан → 1 порция"}`;
+    } else basisNote = `количества — на 1 ед.; в сутки ${daily ?? "1 (не указано)"} ед.`;
+    log.push(`Дозировка: приём ${d.units_per_intake ?? "?"} × ${d.intakes_per_day ?? "?"} в день (${d.unit_name || "ед."}); основа «${b.kind || "unknown"}»` +
+      `${b.units ? ` (${b.units} ед.)` : ""} → приёмов в сутки для проверки ${perDay}, количества ${perUnit ? "на приём" : "на сутки"}. ${basisNote}`);
+    const ingredients = [];
+    for (const a of data.actives || []) {
+      const unit = normUnit(a.unit, cfg), amount = a.amount != null && unit ? +a.amount : null;
+      const name = a.name_ru || a.name;
+      const label_pct = a.percent != null && a.percent_basis === "АУП" ? +a.percent : null;
+      const n = engine && engine.findNutrient(name) || engine && engine.findNutrient(a.name);
+      log.push(`  вещество «${a.name}» → «${name}» ${amount ?? "—"} ${unit || a.unit || ""}${a.alt ? ` (${a.alt})` : ""}` +
+        `${a.percent != null ? `, ${a.percent}% от ${a.percent_basis || "?"}${label_pct == null ? " — не АУП, сверка процента не выполняется" : ""}` : ""}` +
+        ` → ${n ? `нормируемое: ${n.id} (${n.name})` : "нет в справочнике норм"}`);
+      ingredients.push({ name, amount, unit: amount != null ? unit : null, label_pct, raw: a.evidence || `${a.name} ${a.amount ?? ""} ${a.unit ?? ""}`, source: "ai" });
+    }
+    for (const g of data.ingredients || []) {
+      let name = g.name;
+      if (g.function && !name.toLowerCase().includes(String(g.function).toLowerCase())) name += ` (${g.function})`;
+      else if (g.role === "excipient" && !/\(/.test(name)) name += " (вспомогательное)";
+      ingredients.push({ name, amount: null, unit: null, label_pct: null, raw: g.name, role: g.role, source: "ai" });
+    }
+    log.push(`Перечень состава: ${(data.ingredients || []).length} (действующих ${(data.ingredients || []).filter((g) => g.role === "active").length}, ` +
+      `вспомогательных ${(data.ingredients || []).filter((g) => g.role === "excipient").length})`);
+    const p = data.product || {};
+    return { name: p.name ? `«${String(p.name).replace(/^[«"\s]+|[»"\s]+$/g, "")}»` : null, ingredients, units_per_day: perDay, amounts_per_unit: perUnit,
+      label_text: data.transcript || "", sections: data.sections || [], basisNote, log };
+  }
+
+  /** Сравнение с разбором текста правилами (запасной способ) — для отладки: что нашёл ИИ и чего не нашли правила. */
+  function compareWithParser(aiProduct, parsed, engine) {
+    const key = (i) => { const n = engine.findNutrient(i.name); return n ? n.id : i.name.toLowerCase(); };
+    const A = new Map(aiProduct.ingredients.filter((i) => i.amount != null).map((i) => [key(i), i]));
+    const P = new Map(parsed.ingredients.filter((i) => i.amount != null).map((i) => [key(i), i]));
+    const lines = [];
+    for (const [k, i] of A) { const p = P.get(k); lines.push(p ? (p.amount === i.amount && p.unit === i.unit ? `  = ${k}: ${i.amount} ${i.unit}` : `  ≠ ${k}: ИИ ${i.amount} ${i.unit}, правила ${p.amount} ${p.unit}`) : `  + ${k}: только ИИ — ${i.amount} ${i.unit}`); }
+    for (const [k, p] of P) if (!A.has(k)) lines.push(`  − ${k}: только правила — ${p.amount} ${p.unit}`);
+    return lines;
+  }
+
+  return { buildRequest, parseReply, validate, toProduct, compareWithParser, normUnit, flat };
+});

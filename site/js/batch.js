@@ -57,8 +57,28 @@
 
   // ---------- проверка одного продукта ---------------------------------------------------
   async function processItem(it, mode) {
-    it.state = "work"; it.pct = 0; it.error = null; renderItem(it);
-    const texts = [], images = it.sources.filter((s) => s.kind === "image");
+    it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
+    const images = it.sources.filter((s) => s.kind === "image");
+    if (mode === "ai") {
+      // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету
+      try {
+        const ui = { set textContent(t) { it.status = t; renderItem(it); } };
+        const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts: it.sources.filter((s) => s.kind === "text").map((s) => s.text) }, ui);
+        const p = A().productFromAI(ex);
+        if (!p.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
+        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text };
+        it.status = "Проверяю состав…"; renderItem(it);
+        const report = await A().analyzeProduct(product);
+        Object.assign(it, { ai: ex, note: ex.note, text: p.label_text, product, report, perDay: p.units_per_day, perUnit: p.amounts_per_unit, doseNote: p.basisNote,
+          photo: images[0] ? images[0].file : null });
+        ex.log.final = { verdict: report.verdict, counts: report.counts, findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
+        return finishItem(it, product, report);
+      } catch (e) {
+        if (e.needKey || !e.parse) throw e;
+        A().dbg(`Пакет: «${it.name}» — ИИ не вернул анкету, распознаю старым способом`, "warn");
+      }
+    }
+    const texts = [];
     let k = 0;
     for (const src of it.sources) {
       if (src.kind === "text") { texts.push(src.text); continue; }
@@ -79,6 +99,10 @@
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
+    return finishItem(it, product, report);
+  }
+  /** Реестр СГР, история, готово — общее для ИИ и старого способа. */
+  async function finishItem(it, product, report) {
     if (A().backend()) {
       it.status = "Проверяю СГР в реестре…"; renderItem(it);
       try {
@@ -222,7 +246,7 @@
     if (!text && photo) {   // ещё не распознано — открыть фото на шаге «Распознать»
       location.hash = "#check"; window.APP.openPhotoFile(photo.file, "пакет"); return;
     }
-    A().openEntry({ text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.`,
+    A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.`,
       photoFile: photo ? photo.file : null, historyId: it.histId,
       onRun: (report, product, reg) => {
         it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
@@ -254,7 +278,8 @@
       const prohibited = r.findings.filter((f) => /^prohibited/.test(f.code)).map((f) => f.ingredient || f.message.split(" — ")[0]);
       const crit = r.findings.filter((f) => f.level === "critical").map((f) => "• " + f.message);
       return [n + 1, it.product.name !== "Без названия" ? it.product.name : it.name, files(it), { v: KIND_TEXT[k], fill: k },
-        r.counts.critical || 0, r.counts.warning || 0, over.join("\n"), prohibited.join("\n"), num, regStatus, crit.join("\n"), it.perDay];
+        r.counts.critical || 0, r.counts.warning || 0, over.join("\n"), prohibited.join("\n"), num, regStatus, crit.join("\n"), it.perDay,
+        it.ai ? it.ai.checks.filter((c) => c.level === "warning").map((c) => "• " + c.message).join("\n") || "—" : "ИИ не применялся"];
     });
     const findings = [];
     done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
@@ -271,7 +296,7 @@
         { title: "Итог", width: 18 }, { title: "Нарушений", width: 11, num: true }, { title: "Замечаний", width: 11, num: true },
         { title: "Превышение норм", width: 42, wrap: true }, { title: "Запрещённые компоненты", width: 28, wrap: true },
         { title: "СГР", width: 30 }, { title: "Статус в реестре ЕАЭС", width: 24, wrap: true }, { title: "Нарушения", width: 70, wrap: true },
-        { title: "Приёмов в сутки", width: 10, num: true }] },
+        { title: "Приёмов в сутки", width: 10, num: true }, { title: "Проверьте (ответ ИИ)", width: 60, wrap: true }] },
       { name: "Замечания", rows: findings, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Уровень", width: 14 },
         { title: "Раздел", width: 24, wrap: true }, { title: "Замечание", width: 80, wrap: true }, { title: "Основание", width: 50, wrap: true }] },
       { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },
@@ -307,6 +332,7 @@
           used.add(file); files[file] = new Uint8Array(await blob.arrayBuffer());
         }
         files["Сводка.xlsx"] = buildXlsx(fflate);
+        done.forEach((it, n) => { if (it.ai) files[`журналы ИИ/${String(n + 1).padStart(3, "0")} ${it.name.replace(/[\\/:*?"<>|«»]/g, " ").trim()}.json`] = fflate.strToU8(JSON.stringify(it.ai.log, null, 1)); });
         bytes = fflate.zipSync(files, { level: 0 }); name = `Отчёты БАД - ${today()}.zip`; type = "application/zip";
       }
       const file = new File([bytes], name, { type });

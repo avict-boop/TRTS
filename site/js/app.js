@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.18";
+  const APP_VERSION = "2026-11-28.19";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -289,6 +289,17 @@
     bar.hidden = mode !== "local"; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     try {
+      if (mode === "ai") {
+        try {
+          const ex = await extractWithAI({ files: [file] }, status);
+          status.textContent = ex.note;
+          await toReviewAI(ex);
+          return;
+        } catch (e) {
+          if (e.needKey || !e.aiLog || !e.parse) throw e;
+          dbg("ИИ не вернул анкету — распознаю старым способом (переписать текст) и разбираю правилами", "warn");
+        }
+      }
       const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
       status.textContent = r.note;
       toReview(r.text, r.note);
@@ -469,6 +480,95 @@
     if (fence) text = fence[1].trim();
     dbg(`Ответ модели (${text.length} символов):\n${text}`);
     return { text, note: `Распознано ИИ (${(data.model || model).split("/").pop()}, $${u.cost != null ? (+u.cost).toFixed(3) : "?"}).` };
+  }
+
+  // ---------- ИИ заполняет анкету (rules.json → ai_extract) — с подробным журналом для отладки ----------
+  /** POST к OpenRouter → { res, data, text, ms }. */
+  async function postAI(key, body) {
+    const t = performance.now();
+    let res;
+    try {
+      res = await fetch(`${OPENROUTER}/chat/completions`, { method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body: JSON.stringify(body) });
+    } catch (e) {
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет или выберите «На устройстве».`);
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* не JSON */ }
+    return { res, data, text, ms: Math.round(performance.now() - t) };
+  }
+  const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
+    `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;
+  /** Фото и тексты одного продукта → анкета. → { data, checks, log }. Журнал log — всё, что было отправлено и получено. */
+  async function extractWithAI({ files = [], texts = [] }, status) {
+    await dataReady;
+    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    const key = $("ai-key").value.trim();
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» или выберите «На устройстве»."), { needKey: true });
+    const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
+    const images = [];
+    status.textContent = "Готовлю фото для ИИ…";
+    for (const f of files) {
+      const img = await prepareImageForAI(f), urls = [].concat(img.url);
+      images.push(...urls);
+      log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
+        sent_kb: Math.round(urls.reduce((s, u) => s + u.length, 0) * 3 / 4 / 1024) });
+    }
+    const tilesNote = images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
+    dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
+    status.textContent = "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
+    let body = BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, true);
+    log.request.strict_schema = true;
+    let r = await postAI(key, body);
+    if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
+      dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
+      body = BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, false);
+      log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
+      r = await postAI(key, body);
+    }
+    const u = (r.data && r.data.usage) || {};
+    log.response = { http: r.res.status, ms: r.ms, model: r.data && r.data.model, provider: r.data && r.data.provider,
+      finish_reason: r.data && r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason,
+      prompt_tokens: u.prompt_tokens, completion_tokens: u.completion_tokens, cost: u.cost };
+    dbg(`ИИ: HTTP ${r.res.status} за ${r.ms} мс; модель ${log.response.model || model} (${log.response.provider || "?"}); токены ${u.prompt_tokens} → ${u.completion_tokens}; ` +
+      `стоимость $${u.cost ?? "?"}; завершение: ${log.response.finish_reason || "?"}`);
+    if (!r.res.ok || !r.data || r.data.error) {
+      dbg(`Ответ OpenRouter с ошибкой: ${r.text.slice(0, 800)}`, "error");
+      throw Object.assign(new Error(AI_ERRORS[r.res.status] || `OpenRouter: ${r.data?.error?.message || `ошибка ${r.res.status}`}`), { aiLog: log });
+    }
+    const content = r.data.choices?.[0]?.message?.content || "";
+    log.response.raw = content;
+    dbg(`ИИ: сырой ответ (${content.length} символов):\n${content}`);
+    if (log.response.finish_reason === "length") dbg("ИИ: ответ обрезан по лимиту токенов (max_tokens) — анкета может быть неполной", "warn");
+    const parsed = BadAIExtract.parseReply(content);
+    if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
+    if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");
+    const data = parsed.data;
+    log.data = data;
+    const checks = BadAIExtract.validate(data, cfg);
+    log.checks = checks;
+    dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
+      `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
+    for (const a of data.actives || [])
+      dbg(`  ИИ: «${a.name}» [${a.name_ru}] = ${a.amount ?? "—"} ${a.unit || ""}${a.alt ? ` (${a.alt})` : ""}${a.percent != null ? `, ${a.percent}% ${a.percent_basis}` : ""} ← «${a.evidence}»`);
+    dbg(`  ИИ: приём — ${data.dosing?.units_per_intake ?? "?"} × ${data.dosing?.intakes_per_day ?? "?"} в день (${data.dosing?.unit_name || "?"}), для: ${data.dosing?.audience || "—"} ← «${data.dosing?.evidence || ""}»`);
+    dbg(`  ИИ: количества указаны — ${data.amount_basis?.kind}${data.amount_basis?.units ? ` (${data.amount_basis.units} ед.)` : ""} ← «${data.amount_basis?.evidence || ""}»`);
+    for (const c of checks) dbg(`  проверка ответа ИИ [${c.level}] ${c.field}: ${c.message}`, c.level === "warning" ? "warn" : "info");
+    return { data, checks, log, note: aiNote(log) };
+  }
+  /** Анкета → продукт для движка (+ журнал сопоставления и сравнение с разбором правилами). */
+  function productFromAI(ex) {
+    const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
+    for (const l of p.log) dbg(`  → ${l}`);
+    const cmp = BadAIExtract.compareWithParser(p, engine.productFromText(ex.data.transcript || ""), engine);
+    dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
+    ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
+    ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,
+      ingredients: p.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) };
+    return p;
   }
 
   async function recognizeServer(file, status) {
@@ -751,9 +851,10 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai }) {
     location.hash = "#check";
-    await fromText(text, note);
+    if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
+    else await fromText(text, note);
     let file = photoFile || null;
     if (!file && photoFid) {
       const blob = await loadPhoto(photoFid);
@@ -850,6 +951,7 @@
 
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   function toTool(file, source) {
+    currentAI = null;
     currentFile = file;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = URL.createObjectURL(file);
@@ -957,7 +1059,8 @@
       У каждого компонента — что с ним: количество есть в таблице / вспомогательное вещество / действительно не указано. */
   function annotateList() {
     if (!engine) return;
-    const tech = new RegExp(window.BAD.data.rules.tech_function.pattern, "iu");
+    // шаблон из rules.json написан для Python: \w и \b там понимают русские буквы, в JS — нет
+    const tech = new RegExp(window.BAD.data.rules.tech_function.pattern.replace(/\\w/g, "[\\p{L}\\p{N}_]").replace(/\\b/g, "(?<![\\p{L}\\p{N}_])"), "iu");
     const head = (name) => name.replace(/\s*[([].*$/s, "").trim() || name;
     const nutrientOf = (name) => engine.findNutrient(head(name)) || engine.findNutrient(name);
     const inTable = new Map(), byName = new Map(), low = (x) => head(x).toLowerCase().replace(/ё/g, "е");
@@ -972,7 +1075,7 @@
       r.querySelector(".c-note")?.remove();
       const name = r.querySelector(".c-name").value, n = nutrientOf(name);
       let note = null;
-      if (tech.test(name) || (n && n.min_15 === false && !inTable.has(n.id))) { note = el("small", { class: "c-note aux" }, "вспомогательное вещество"); aux++; }
+      if (r.dataset.role === "excipient" || tech.test(name) || (n && n.min_15 === false && !inTable.has(n.id))) { note = el("small", { class: "c-note aux" }, "вспомогательное вещество"); aux++; }
       else if (n && inTable.has(n.id)) { note = el("small", { class: "c-note ok" }, `✓ в таблице: ${inTable.get(n.id)}`); ok++; }
       else if (byName.has(low(name))) { note = el("small", { class: "c-note ok" }, `✓ в таблице: ${byName.get(low(name))}`); ok++; }
       else if (n) { note = el("small", { class: "c-note warn" }, `⚠ ${n.name}: количество не указано`); miss++; }
@@ -997,6 +1100,7 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note) {
+    currentAI = null;
     currentFile = null;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = null;
@@ -1038,7 +1142,26 @@
     showStep(3);
     focusStep(3);
   }
-  $("reparse").addEventListener("click", () => toReview($("raw-text").value, "Текст разобран заново."));
+  /** Шаг «Текст» из анкеты ИИ: вещества и дозы — от ИИ, текст этикетки — для проверки маркировки. */
+  let currentAI = null;
+  async function toReviewAI(ex) {
+    await toReview(ex.data.transcript || "", ex.note);
+    const p = productFromAI(ex);
+    $("comp-list").replaceChildren(...p.ingredients.filter((i) => i.amount != null).map(compRow));
+    $("comp-list-2").replaceChildren(...p.ingredients.filter((i) => i.amount == null).map((i) => {
+      const r = compRow(i); if (i.role) r.dataset.role = i.role; return r; }));   // роль (действующее/вспомогательное) — от ИИ
+    $("comp-more").open = !$("comp-list").children.length;
+    countComps(); annotateList();
+    if (p.sections.length) $("sec-list").replaceChildren(...p.sections.map((x) => secRow({ title: x.title, body: x.text })));
+    if (p.name) $("pname").value = toReview.autoName = p.name;
+    $("perday").value = p.units_per_day; $("perunit").checked = p.amounts_per_unit;
+    const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
+    $("perday-hint").textContent = `ИИ: ${p.basisNote}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
+    const warn = ex.checks.filter((c) => c.level === "warning");
+    $("review-note").textContent = `${ex.note}${warn.length ? ` Проверьте: ${warn.map((c) => c.message).join("; ")}.` : ""} Сверьте названия и числа с фото и нажмите «Проверить состав».`;
+    currentAI = ex;
+  }
+  $("reparse").addEventListener("click", () => { currentAI = null; toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ)."); });
   $("restart").addEventListener("click", () => {
     currentFile = null; hasReview = false; $("paste-zone").value = ""; $("pname").value = "";
     if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -1048,6 +1171,13 @@
 
   const num = (v) => { const x = parseFloat(String(v).replace(/\s/g, "").replace(",", ".")); return isFinite(x) ? x : null; };
 
+  /** Проценты суточной потребности, которые ИИ нашёл на этикетке (АУП, РУСП, НФП): таблица в разделы этикетки не входит,
+      а для проверки маркировки («указан ли % суточной потребности») они нужны. */
+  function aiPercentLines() {
+    if (!currentAI) return [];
+    const a = (currentAI.data.actives || []).filter((x) => x.percent != null && x.percent_basis && x.percent_basis !== "не указан");
+    return a.length ? ["Процент суточной потребности на этикетке: " + a.map((x) => `${x.name_ru || x.name} — ${x.percent}% от ${x.percent_basis}`).join("; ")] : [];
+  }
   /** Собрать продукт из отредактированных полей (а не из сырого текста). */
   function productFromReview() {
     const ingredients = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => {
@@ -1064,7 +1194,8 @@
     }).filter(Boolean);
     const perDay = num($("perday").value);
     return { name: $("pname").value.trim() || "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
-      label_text: [...secs, comp].join("\n") };
+      // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
+      label_text: [...(currentAI ? [currentAI.data.transcript || ""] : []), ...secs, comp, ...aiPercentLines()].join("\n") };
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------
@@ -1078,6 +1209,10 @@
     const ta = performance.now();
     report = engine.analyze(product); stale = false;
     lastProduct = product; regState = null;
+    if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
+      product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
+        ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
+      findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
     saveHistory(product);
     if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
@@ -1142,6 +1277,37 @@
     if (r.status === "found" || r.status === "not_found") rep.findings = rep.findings.filter((f) => f.code !== "sgr_found");
     mergeFindings(r.findings.filter((f) => f.level !== "ok"), rep);
   }
+  /** «Как ИИ прочитал этикетку»: что вернул ИИ, проверки ответа, журнал для отладки. */
+  function aiCard(ex) {
+    const d = ex.data, l = ex.log, dz = d.dosing || {}, b = d.amount_basis || {};
+    const rows = (d.actives || []).map((a) => el("li", {},
+      el("span", { class: "ai-nm" }, a.name_ru || a.name),
+      el("span", { class: "ai-am" }, `${a.amount ?? "—"} ${a.unit || ""}${a.alt ? ` (${a.alt})` : ""}${a.percent != null ? ` · ${a.percent}% ${a.percent_basis}` : ""}`),
+      a.evidence ? el("small", {}, `«${a.evidence}»`) : null));
+    const json = () => JSON.stringify(l, null, 1);
+    const fname = `журнал-ИИ ${(l.product && l.product.name || "этикетка").replace(/[«»\\/:*?"<>|]/g, "")} ${l.time.slice(0, 19).replace(/[T:]/g, "-")}.json`;
+    return el("details", { class: "info-box ai-box" }, el("summary", {}, `Как ИИ прочитал этикетку${ex.checks.some((c) => c.level === "warning") ? " — есть что проверить" : ""}`),
+      el("p", { class: "hint" }, `${ex.note} Токены: ${l.response.prompt_tokens ?? "?"} → ${l.response.completion_tokens ?? "?"}; строгая схема: ${l.request.strict_schema ? "да" : "нет"}; ` +
+        `тип: ${d.page_type}; изображений: ${l.request.images.reduce((s, i) => s + i.parts, 0)}.`),
+      el("p", {}, el("b", {}, "Приём: "), `${dz.units_per_intake ?? "?"} × ${dz.intakes_per_day ?? "?"} в день (${dz.unit_name || "ед."})${dz.audience ? `; ${dz.audience}` : ""}. `,
+        el("b", {}, "Количества указаны: "), { per_unit: "на 1 единицу", per_serving: `на порцию из ${b.units} ед.`, per_day: "на суточную дозу", unknown: "не определено" }[b.kind] || b.kind,
+        b.evidence ? ` — «${b.evidence}»` : ""),
+      rows.length ? el("ul", { class: "ai-list" }, ...rows) : el("p", { class: "hint" }, "ИИ не нашёл веществ с количеством."),
+      ex.checks.length ? el("ul", { class: "label-list ai-checks" }, ...ex.checks.map((c) => el("li", { class: "lv-" + (c.level === "warning" ? "warning" : "info") },
+        el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, c.message, el("small", {}, c.field))))) : el("p", { class: "hint" }, "Проверки ответа ИИ пройдены."),
+      l.compare_with_rules && l.compare_with_rules.length ? el("details", { class: "ai-raw" }, el("summary", {}, "Сравнение с разбором текста правилами"),
+        el("pre", { class: "debug-log" }, l.compare_with_rules.join("\n"))) : null,
+      el("details", { class: "ai-raw" }, el("summary", {}, "Ответ ИИ полностью (JSON)"), el("pre", { class: "debug-log" }, JSON.stringify(d, null, 1))),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "btn ghost small", onclick: () => saveBlob(new Blob([json()], { type: "application/json" }), fname) }, "Скачать журнал ИИ"),
+        el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+          try { await navigator.clipboard.writeText(json()); e.target.textContent = "Скопировано"; } catch { e.target.textContent = "Не удалось скопировать"; } } }, "Скопировать журнал")));
+  }
+  const saveBlob = (blob, name) => {
+    const a = el("a", { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
   /** Карточка «Реестр ЕАЭС» в результате. */
   function registryCard() {
     if (!regState || regState.report !== report) return null;
@@ -1276,6 +1442,7 @@
     }
     const reg = registryCard();
     if (reg) nodes.push(...reg);
+    if (currentAI) nodes.push(aiCard(currentAI));
     if (restDoses.length) {
       nodes.push(el("details", { class: "info-box", open: !over.length && !c.critical ? "" : null },
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
@@ -1438,6 +1605,8 @@
     : Promise.resolve(null);
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
+    extractWithAI, productFromAI, aiCard,
+    analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
