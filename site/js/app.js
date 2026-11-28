@@ -17,7 +17,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.27";
+  const APP_VERSION = "2026-11-28.28";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -523,15 +523,30 @@
       : images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
     if (sides) log.request.package_sides = sideNotes;
     dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
-    status.textContent = "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
-    let body = BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, true);
-    log.request.strict_schema = true;
+    status.textContent = sides ? `ИИ читает упаковку (${files.length} фото) и заполняет анкету… (обычно 30–90 секунд)`
+      : "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
+    // упаковка — текст всех сторон: ответ длиннее, лимит выше
+    let maxTokens = sides ? cfg.max_tokens_package || 20000 : cfg.max_tokens;
+    let strict = true;
+    const make = () => Object.assign(BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict), { max_tokens: maxTokens });
+    let body = make();
+    log.request.strict_schema = true; log.request.max_tokens = maxTokens;
     let r = await postAI(key, body);
     if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
       dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
-      body = BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, false);
+      strict = false; body = make();
       log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
       r = await postAI(key, body);
+    }
+    // ответ обрезан по лимиту — один повтор с большим лимитом (иначе JSON анкеты не закончен)
+    const fin = (x) => x.data && x.data.choices && x.data.choices[0] && x.data.choices[0].finish_reason;
+    if (r.res.ok && fin(r) === "length" && maxTokens < (cfg.max_tokens_retry || 32000)) {
+      const was = maxTokens;
+      maxTokens = Math.min(cfg.max_tokens_retry || 32000, maxTokens * 2);
+      dbg(`ИИ: ответ обрезан по лимиту ${was} токенов — повторяю с лимитом ${maxTokens}`, "warn");
+      status.textContent = "Ответ ИИ оказался длинным — повторяю запрос с большим лимитом…";
+      log.request.retry_max_tokens = maxTokens;
+      r = await postAI(key, make());
     }
     const u = (r.data && r.data.usage) || {};
     log.response = { http: r.res.status, ms: r.ms, model: r.data && r.data.model, provider: r.data && r.data.provider,
@@ -1099,9 +1114,32 @@
       status.textContent = ex.note;
       await toReviewAI(ex);
     } catch (e) {
+      if (e.parse) {
+        dbg(`Проверка упаковки: анкета не получилась (${e.message}) — переписываю текст каждой стороны и проверяю по правилам`, "warn");
+        try {
+          const parts = [];
+          for (const [k, x] of list.entries()) {
+            status.textContent = `Анкета не получилась — читаю стороны по отдельности: ${k + 1} из ${list.length}…`;
+            const r = await ocrToText(x.f, "ai", { status: () => {}, progress: () => {} });
+            parts.push(`[${x.title}]\n${r.text}`);
+          }
+          pkgPhotos = list.map((x) => ({ url: pkgUrl(x.f), title: x.title }));
+          currentFile = list[0].f;
+          if (photoUrl) URL.revokeObjectURL(photoUrl);
+          photoUrl = URL.createObjectURL(currentFile);
+          const note = `Проверка упаковки: ${list.length} фото. ИИ не заполнил анкету — текст сторон переписан и разобран правилами; ` +
+            "знак ЕАС, «Честный знак» и изображения проверьте по фото вручную.";
+          status.textContent = note;
+          await toReview(parts.join("\n\n"), note);
+          return;
+        } catch (e2) { e2.aiLog = e2.aiLog || e.aiLog; e = e2; }
+      }
       status.textContent = "";
       dbg(`Проверка упаковки: распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
-      showError(e.parse ? "ИИ не вернул анкету по упаковке. Попробуйте ещё раз или другую модель." : (e.message || String(e)));
+      showError(e.message || String(e));
+      // журнал запроса к ИИ — чтобы прислать разработчику (что вернула модель, сколько токенов, почему не разобрано)
+      if (e.aiLog) $("err").firstElementChild.append(" ", el("button", { type: "button", class: "btn ghost small", onclick: () =>
+        saveBlob(new Blob([JSON.stringify(e.aiLog, null, 1)], { type: "application/json" }), `журнал ИИ - упаковка - ${Date.now()}.json`) }, "Скачать журнал ИИ"));
       if (e.needKey) { $("ai-key").scrollIntoView({ block: "center" }); $("ai-key").focus({ preventScroll: true }); }
     } finally { btn.disabled = false; btn.textContent = "Распознать"; }
   }
