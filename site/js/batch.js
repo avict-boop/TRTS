@@ -127,7 +127,7 @@
     const needOcr = todo.some((i) => i.sources.some((s) => s.kind === "image"));
     if (needOcr && mode === "ai" && !A().aiKey()) {
       $("batch-key-wrap").hidden = false; $("batch-key").focus();
-      A().showError("Вставьте ключ OpenRouter или выберите «На устройстве»."); return;
+      A().showError("Вставьте ключ OpenRouter."); return;
     }
     A().showError("");
     running = true; stopFlag = false; setRunning(true);
@@ -424,7 +424,7 @@
     onShow() {
       const a = A();
       $("batch-mode").querySelector('[value="server"]').hidden = !a.hasServerVision();
-      if (!running && !items.length) $("batch-mode").value = a.recogMode() === "server" && a.hasServerVision() ? "server" : a.recogMode();
+      if (!running && !items.length) $("batch-mode").value = a.recogMode() === "server" && a.hasServerVision() ? "server" : "ai";
       if (!$("batch-key").value) $("batch-key").value = a.aiKey();
       syncKeyField(); renderAll();
     },

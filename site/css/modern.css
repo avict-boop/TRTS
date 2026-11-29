@@ -285,3 +285,4 @@ html { background: var(--bg); }
   .appbar { position: fixed; top: 0; left: 0; right: 0; }
   .app-main { padding-top: calc(var(--bar-h) + var(--safe-t)); }
 }
+.layout-note { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--warn-bg); color: var(--text); font-size: 14.5px; line-height: 1.4; }

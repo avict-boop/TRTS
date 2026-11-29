@@ -450,8 +450,13 @@
           : "от 3 до 14 лет допускается только растительное сырьё из прил. 10 (анис, алтей, ромашка, шиповник и др.)"}`,
         { ingredient: ing.name, basis: "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55, прил. 10" });
     }
+    // дефис и слитное (или раздельное) написание — одно и то же: «мио-инозит» = «миоинозит», «омега-3» = «омега3»
+    const aliasVariants = (a) => /[a-zа-я0-9]-[a-zа-я0-9]/u.test(a)
+      ? [...new Set([a, a.replace(/(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])/gu, ""), a.replace(/(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])/gu, " ")])] : [a];
+    const seenAlias = new Set();
     const nutrientAliases = nutrients.items
-      .flatMap((n) => n.aliases.map((a) => [normalize(a), n]))
+      .flatMap((n) => n.aliases.flatMap((a) => aliasVariants(normalize(a)).map((v) => [v, n])))
+      .filter(([v, n]) => { const k = v + "\u0000" + n.id; if (seenAlias.has(k)) return false; seenAlias.add(k); return true; })
       .sort((a, b) => b[0].length - a[0].length)
       // после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
       .map(([a, n]) => [new RegExp("(?<![а-яa-z])" + esc(a) + "(?![a-z0-9])(?![а-я]{3})", "u"), n, a]);
@@ -467,6 +472,17 @@
       return [null, null];
     }
     const findNutrient = (name) => matchNutrient(name)[0];
+    /** Строка с количеством, но название распознано не полностью: «и» (обрывок) или «агний» (≈ «магний»). */
+    function partialRowHint(name) {
+      const words = normalize(name).match(/[a-zа-я]+/gu) || [];
+      if (!words.some((w) => w.length >= 3)) return ["garbage", null];
+      if (words.length === 1 && words[0].length >= 4) {
+        const w = words[0];
+        for (const [, n, alias] of nutrientAliases)
+          if (alias.endsWith(w) && alias.length - w.length >= 1 && alias.length - w.length <= 2 && /^[a-zа-я]+$/u.test(alias)) return ["cut", n.name];
+      }
+      return null;
+    }
     function convert(amount, unit, n) {
       if (unit === "КОЕ" || n.unit === "КОЕ") return unit === n.unit ? amount : null;
       if (unit === "МЕ") return n.iu_to_unit ? amount * n.iu_to_unit : null;
@@ -620,7 +636,14 @@
       let [n, alias] = matchNutrient(ing.name);
       if (!n) {
         log("  нет в справочнике нормируемых веществ");
-        if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
+        const hint = ing.amount != null ? partialRowHint(ing.name) : null;
+        if (hint && !findings.some((f) => f.ingredient === ing.name)) {
+          const amt = `${fmt(ing.amount)} ${ing.unit || ""}`.trim();
+          add("warning", "partial_row",
+            (hint[0] === "cut" ? `Строка «${ing.name} ${amt}» распознана не полностью — возможно, это «${hint[1]}». `
+              : `Строка с количеством ${amt} распознана без названия вещества («${ing.name}»). `) +
+            "Сверьте с этикеткой и исправьте название на шаге «Текст»: иначе вещество не проверяется по нормам", { ingredient: ing.name });
+        } else if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
           add("info", "unknown_ingredient",
             `«${ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе`,
             { ingredient: ing.name });

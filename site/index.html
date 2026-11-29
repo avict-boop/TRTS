@@ -100,6 +100,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
         <input type="file" id="pkg-camera" class="sr-only" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
         <input type="file" id="pkg-gallery" class="sr-only" accept="image/*" multiple tabindex="-1" aria-hidden="true">
       </div>
+      <p class="layout-note" id="layout-note" hidden></p>
       <div id="photo" class="photo">
         <img id="photo-img" alt="Выбранное фото этикетки">
       </div>
@@ -107,9 +108,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
         <legend class="sr-only">Инструмент распознавания</legend>
         <div class="tools" role="radiogroup" aria-label="Инструмент распознавания">
           <label class="tool" for="recog-ai"><input type="radio" name="recog" value="ai" id="recog-ai">
-            <span><b>ИИ через OpenRouter</b><small>Точнее всего, любые языки и таблицы. 5–20 с, ≈ $0,01–0,03. Фото отправляется в OpenRouter.</small></span></label>
-          <label class="tool" for="recog-local"><input type="radio" name="recog" value="local" id="recog-local">
-            <span><b>На устройстве</b><small>Бесплатно, фото остаётся на телефоне. 10–40 с, мелкий шрифт и таблицы — хуже.</small></span></label>
+            <span><b>ИИ через OpenRouter</b><small>Любые языки, таблицы, фото под углом. 10–30 с, ≈ $0,05–0,10 за этикетку. Фото отправляется в OpenRouter.</small></span></label>
           <label class="tool" for="recog-server" id="recog-server-wrap" hidden><input type="radio" name="recog" value="server" id="recog-server">
             <span><b>ИИ на сервере</b><small>Ключ хранится на сервере.</small></span></label>
         </div>
@@ -120,10 +119,6 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
           <select id="ai-model"><option>Загружаю список моделей…</option></select>
           <p class="hint">Создайте для этого сайта отдельный ключ с лимитом расходов: openrouter.ai → Settings → Keys.</p>
         </div>
-      </fieldset>
-      <fieldset class="langs" id="langs-box">
-        <legend>Язык этикетки <span class="hint">— можно несколько</span></legend>
-        <div id="langs" class="chips"></div>
       </fieldset>
       <div class="actions bar">
         <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
@@ -237,7 +232,6 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
         <label for="batch-mode">Распознавание фото</label>
         <select id="batch-mode">
           <option value="ai">ИИ через OpenRouter — точнее</option>
-          <option value="local">На устройстве — бесплатно</option>
           <option value="server" hidden>ИИ на сервере</option>
         </select>
       </div>
@@ -307,7 +301,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
     <h2 class="step-title set-h2">Работа</h2>
     <ul class="set-list">
       <li><label class="set-row" for="set-autorec"><span><b>Распознавать сразу после фото</b>
-        <small>Тем способом, который выбран последним. ИИ — платно (≈ $0,01–0,07 за этикетку); способ можно сменить на шаге «Распознать».</small></span>
+        <small>Через ИИ, если ключ OpenRouter уже введён. Платно: ≈ $0,05–0,10 за этикетку.</small></span>
         <input type="checkbox" id="set-autorec" class="switch"></label></li>
       <li><label class="set-row" for="set-debug"><span><b>Показывать журнал отладки</b>
         <small>Подробный журнал распознавания и проверки внизу экранов — для настройки ИИ и разбора ошибок.</small></span>
@@ -342,7 +336,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
   </details>
 </div>
 <footer class="wrap foot">
-  Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото обрабатываются на вашем устройстве и никуда не отправляются.</span>
+  Справочный инструмент. Не заменяет экспертизу и государственную регистрацию. <span id="privacy">Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).</span>
 </footer>
 </main>
 </div>

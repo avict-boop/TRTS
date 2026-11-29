@@ -112,11 +112,38 @@ def _item_parts(item_id: str) -> tuple[bool, frozenset, frozenset]:
 @lru_cache(maxsize=None)
 def _nutrient_aliases():
     """(alias, nutrient) от длинных к коротким — чтобы «пантотенат кальция» не стал кальцием."""
-    pairs = []
+    pairs, seen = [], set()
     for n in load_db("nutrients")["items"]:
         for a in n["aliases"]:
-            pairs.append((normalize(a), n))
+            a = normalize(a)
+            # дефис и слитное (или раздельное) написание — одно и то же: «мио-инозит» = «миоинозит», «омега-3» = «омега3»
+            for v in alias_variants(a):
+                if (v, n["id"]) not in seen:
+                    seen.add((v, n["id"]))
+                    pairs.append((v, n))
     return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
+
+
+def alias_variants(a: str) -> list[str]:
+    """Синоним как есть, без дефисов и с пробелом вместо дефиса (только дефис между буквами или буквой и цифрой)."""
+    out = [a]
+    if re.search(r"[a-zа-я0-9]-[a-zа-я0-9]", a):
+        out += [re.sub(r"(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])", "", a), re.sub(r"(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])", " ", a)]
+    return list(dict.fromkeys(out))
+
+
+def partial_row_hint(name: str) -> tuple[str, str | None] | None:
+    """Строка с количеством, но название распознано не полностью: «и» (обрывок) или «агний» (≈ «магний»)."""
+    t = normalize(name)
+    words = re.findall(r"[a-zа-я]+", t)
+    if not any(len(w) >= 3 for w in words):
+        return "garbage", None
+    if len(words) == 1 and len(words[0]) >= 4:
+        w = words[0]
+        for alias, n in _nutrient_aliases():
+            if alias.endswith(w) and 1 <= len(alias) - len(w) <= 2 and re.fullmatch(r"[a-zа-я]+", alias):
+                return "cut", n["name"]
+    return None
 
 
 def match_nutrient(name: str) -> tuple[dict, str] | tuple[None, None]:
@@ -395,7 +422,16 @@ class Analyzer:
         nutrient, alias = match_nutrient(ing.name)
         if nutrient is None:
             log.debug("  нет в справочнике нормируемых веществ")
-            if ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
+            hint = partial_row_hint(ing.name) if ing.amount is not None else None
+            if hint and not any(f.ingredient == ing.name for f in report.findings):
+                amt = f"{_fmt(ing.amount)} {ing.unit or ''}".strip()
+                report.findings.append(Finding(
+                    Level.WARNING, "partial_row",
+                    (f"Строка «{ing.name} {amt}» распознана не полностью — возможно, это «{hint[1]}». " if hint[0] == "cut" else
+                     f"Строка с количеством {amt} распознана без названия вещества («{ing.name}»). ") +
+                    "Сверьте с этикеткой и исправьте название на шаге «Текст»: иначе вещество не проверяется по нормам",
+                    ingredient=ing.name))
+            elif ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
                 report.findings.append(Finding(
                     Level.INFO, "unknown_ingredient",
                     f"«{ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе",

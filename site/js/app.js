@@ -18,7 +18,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-28.36";
+  const APP_VERSION = "2026-11-29.1";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -91,7 +91,7 @@
       if (!chosen.size) { chosen.add("rus"); $("lang-rus").checked = true; }
       store.set("langs", [...chosen]);
     });
-    $("langs").append(el("label", { class: "chip", for: "lang-" + code }, input, el("span", {}, title)));
+    if ($("langs")) $("langs").append(el("label", { class: "chip", for: "lang-" + code }, input, el("span", {}, title)));
   }
 
   // ---------- распознавание фото ---------------------------------------------
@@ -327,14 +327,13 @@
   let RULES = null, serverVision = null;
   dataReady.then(() => fetch("data/rules.json").then((r) => r.json()).then((r) => { RULES = r; initModels(); })).catch(() => {});
 
-  function recogMode() { return document.querySelector('input[name="recog"]:checked')?.value || "local"; }
+  // распознавание — только ИИ (OpenRouter или сервер приложения); «На устройстве» убрано: таблицы этикеток читались с ошибками
+  function recogMode() { return document.querySelector('input[name="recog"]:checked')?.value || "ai"; }
   function applyRecogMode() {
     const mode = recogMode();
     store.set("recog", mode);
     $("ai-settings").hidden = mode !== "ai";
-    $("langs-box").hidden = mode !== "local";
-    $("privacy").textContent = mode === "local"
-      ? "Фото обрабатываются на вашем устройстве и никуда не отправляются."
+    $("privacy").textContent = mode === "server" ? "Фото отправляются для распознавания на сервер приложения (и провайдеру модели ИИ)."
       : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
     dbg(`Способ распознавания: ${mode === "ai" ? "ИИ через OpenRouter" : mode === "server" ? "ИИ на сервере" : "на устройстве (Tesseract)"}`);
   }
@@ -345,8 +344,8 @@
   $("ai-key").addEventListener("change", () => { store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`); });
   $("ai-model").addEventListener("change", () => { store.set("aiModel", $("ai-model").value); dbg(`Модель: ${$("ai-model").value}`); });
   {
-    const saved = store.get("recog", store.get("aiKey", "") ? "ai" : "local");
-    const radio = $("recog-" + saved) || $("recog-local");
+    const saved = store.get("recog", "ai");
+    const radio = (saved !== "local" && $("recog-" + saved)) || $("recog-ai");
     radio.checked = true;
     applyRecogMode();
   }
@@ -436,7 +435,7 @@
     await dataReady;
     if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
     const key = $("ai-key").value.trim();
-    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше или выберите «На устройстве»."), { needKey: true });
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше."), { needKey: true });
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
     let img = await prepareImageForAI(file);
     let r = await callAI(key, model, img.url, status);
@@ -466,7 +465,7 @@
           ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }),
       });
     } catch (e) {
-      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет или выберите «На устройстве».`);
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
     }
     const bodyText = await res.text();
     dbg(`OpenRouter: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
@@ -495,7 +494,7 @@
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
           "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body: JSON.stringify(body) });
     } catch (e) {
-      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет или выберите «На устройстве».`);
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
     }
     const text = await res.text();
     let data = null;
@@ -509,7 +508,7 @@
     await dataReady;
     if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
     const key = $("ai-key").value.trim();
-    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» или выберите «На устройстве»."), { needKey: true });
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter»."), { needKey: true });
     const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
     const images = [];
@@ -633,7 +632,14 @@
         const first = (all.split("\n").map((l) => l.trim()).find(Boolean) || "");
         if (!$("pname").value.trim() && first.length <= 60 && !/[:;]|^(бад|биологически|состав)/iu.test(first)) $("pname").value = toReview.autoName = first;
       }
-      else if (image) toTool(image.file, "макет (PDF без текстового слоя)");
+      else if (image) {
+        // текст переведён в кривые (или это скан) — читать придётся с картинки
+        toTool(image.file, "макет (PDF без текстового слоя)");
+        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому этикетка распознаётся как картинка. ` +
+          "Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.";
+        $("layout-note").textContent = layoutNote; $("layout-note").hidden = false;
+        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страницу как изображение`, "warn");
+      }
       else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
     } catch (e) {
       dbg(`Макет не прочитан: ${e.stack || e.message}`, "error");
@@ -1088,8 +1094,6 @@
     $("step2-title").textContent = on ? "Фото упаковки со всех сторон" : "Чем распознать фото";
     $("back-1").textContent = on ? "Назад" : "Другое фото";
     // упаковку читает только ИИ: нужна одна анкета по всем сторонам (знак ЕАС, коды, изображения)
-    $("recog-local").closest("label").hidden = on;
-    if (on && recogMode() === "local") { $("recog-ai").checked = true; applyRecogMode(); }
     if (!on) pkgPhotos = [];
   }
   function startPackage() {
@@ -1195,7 +1199,9 @@
   }
 
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
+  let layoutNote = "";                         // макет PDF без текста — предупредить и на шаге «Текст»
   function toTool(file, source) {
+    layoutNote = ""; $("layout-note").hidden = true;
     setPkgMode(false);
     currentAI = null;
     currentFile = file;
@@ -1209,9 +1215,9 @@
     focusStep(2);
     // способ уже выбран раньше — распознаём сразу (сменить способ можно здесь же и распознать заново)
     const mode = recogMode();
-    if (store.get("autoRec", true) && store.get("recogChosen", false) && (mode !== "ai" || $("ai-key").value.trim())) {
+    if (store.get("autoRec", true) && (mode !== "ai" || $("ai-key").value.trim())) {
       dbg(`Распознаю сразу после выбора фото: ${mode === "ai" ? "ИИ" : mode === "server" ? "ИИ на сервере" : "на устройстве"} (настройка «Распознавать сразу после фото»)`);
-      $("ocr-status").textContent = "Распознаю тем же способом, что и в прошлый раз — его можно сменить ниже.";
+      $("ocr-status").textContent = "Распознаю с помощью ИИ…";
       recognize(file);
     }
   }
@@ -1353,6 +1359,7 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note) {
+    layoutNote = ""; $("layout-note").hidden = true;
     setPkgMode(false);
     currentAI = null;
     currentFile = null;
@@ -1391,7 +1398,7 @@
     $("perday-hint").textContent = d.note ? `${d.note}. Проверьте.`
       : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
     const cleaned = prep.removed.length ? ` Убраны блоки сайта с другими товарами: ${prep.removed.join(", ")}.` : "";
-    $("review-note").textContent = `${note || ""}${cleaned} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
+    $("review-note").textContent = `${layoutNote ? layoutNote + " " : ""}${note || ""}${cleaned} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
     hasReview = true; dropReport();
     showStep(3);
@@ -1416,7 +1423,7 @@
     const warn = ex.checks.filter((c) => c.level === "warning");
     // сомнения ИИ — списком в заметном блоке, а не одним абзацем
     const msgs = [...new Set(warn.map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
-    $("review-note").replaceChildren(document.createTextNode(`${ex.note} Сверьте названия и числа с фото и нажмите «Проверить состав».`),
+    $("review-note").replaceChildren(document.createTextNode(`${layoutNote ? layoutNote + " " : ""}${ex.note} Сверьте названия и числа с фото и нажмите «Проверить состав».`),
       ...(msgs.length ? [el("div", { class: "doubts" }, el("strong", {}, `Проверьте по фото (${msgs.length})`),
         el("ul", {}, ...msgs.slice(0, 8).map((m) => el("li", {}, m))))] : []));
     currentAI = ex;
