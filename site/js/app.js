@@ -1,12 +1,7 @@
-/* Интерфейс анализатора БАД: фото → распознавание (Tesseract.js) → проверка (engine.js). */
+/* Интерфейс анализатора БАД: фото → распознавание ИИ (анкета) → проверка (engine.js). */
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
-  const LANGS = [
-    ["rus", "Русский"], ["eng", "English"], ["deu", "Deutsch"], ["fra", "Français"],
-    ["spa", "Español"], ["ita", "Italiano"], ["tur", "Türkçe"], ["chi_sim", "中文"],
-  ];
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* приватный режим */ } },
@@ -14,11 +9,10 @@
 
   let engine = null, report = null, filter = "all";
   let pkgPhotos = [];                            // фото сторон упаковки [{ url, title }] — для «Сверить с фото»
-  let worker = null, workerLangs = "";
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-29.1";
+  const APP_VERSION = "2026-11-30.1";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -81,29 +75,7 @@
     if (msg) $("err").scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" });
   }
 
-  // ---------- языки -----------------------------------------------------------
-  const chosen = new Set(store.get("langs", ["rus", "eng"]));
-  for (const [code, title] of LANGS) {
-    const input = el("input", { type: "checkbox", value: code, id: "lang-" + code });
-    input.checked = chosen.has(code);
-    input.addEventListener("change", () => {
-      input.checked ? chosen.add(code) : chosen.delete(code);
-      if (!chosen.size) { chosen.add("rus"); $("lang-rus").checked = true; }
-      store.set("langs", [...chosen]);
-    });
-    if ($("langs")) $("langs").append(el("label", { class: "chip", for: "lang-" + code }, input, el("span", {}, title)));
-  }
-
   // ---------- распознавание фото ---------------------------------------------
-  function loadScript(src) {
-    return new Promise((resolve, reject) => {
-      if (window.Tesseract) return resolve();
-      const s = el("script", { src });
-      s.onload = resolve; s.onerror = () => reject(new Error("Не удалось загрузить модуль распознавания. Проверьте интернет."));
-      document.head.append(s);
-    });
-  }
-  const TARGET_WIDTH = 1700, MAX_SCALE = 2.5, MAX_PIXELS = 12e6, PSM = "4"; // как в Python-версии (ocr.py)
 
   /** Метка ориентации EXIF из JPEG (1 — без поворота, 6 — повернуть на 90°, 3 — 180°, 8 — 270°). Только для журнала. */
   async function exifOrientation(file) {
@@ -178,107 +150,17 @@
     return box;
   }
 
-  /** Обрезать (box) и повернуть (rotate: 0/90/270), увеличить до рабочей ширины, серый цвет, растянуть контраст. */
-  function prepareCanvas(img, box, rotate = 0) {
-    const t = performance.now();
-    box = box || [0, 0, imgW(img), imgH(img)];
-    const cw = box[2] - box[0], ch = box[3] - box[1];
-    const side = rotate % 180 ? ch : cw; // ширина текста после поворота
-    let k = Math.min(MAX_SCALE, Math.max(1, TARGET_WIDTH / side));
-    if (cw * ch * k * k > MAX_PIXELS) k = Math.sqrt(MAX_PIXELS / (cw * ch));
-    const sw = Math.round(cw * k), sh = Math.round(ch * k);
-    const c = el("canvas");
-    [c.width, c.height] = rotate % 180 ? [sh, sw] : [sw, sh];
-    const ctx = c.getContext("2d", { willReadFrequently: true });
-    ctx.imageSmoothingQuality = "high";
-    ctx.translate(c.width / 2, c.height / 2);
-    ctx.rotate((rotate * Math.PI) / 180);
-    ctx.drawImage(img, box[0], box[1], cw, ch, -sw / 2, -sh / 2, sw, sh);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const id = ctx.getImageData(0, 0, c.width, c.height), d = id.data;
-    let lo = 255, hi = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const v = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      d[i] = v; if (v < lo) lo = v; if (v > hi) hi = v;
-    }
-    const span = Math.max(1, hi - lo);
-    for (let i = 0; i < d.length; i += 4) { const v = ((d[i] - lo) * 255) / span; d[i] = d[i + 1] = d[i + 2] = v; }
-    ctx.putImageData(id, 0, 0);
-    dbg(`Подготовка: область ${cw}×${ch}, поворот ${rotate}°, масштаб ×${k.toFixed(2)} → ${c.width}×${c.height}, ` +
-      `контраст ${Math.round(lo)}–${Math.round(hi)} → 0–255, ${Math.round(performance.now() - t)} мс`);
-    return c;
-  }
   const letters = (t) => (t.match(/\p{L}/gu) || []).length;
   const MIN_LETTERS = 80; // меньше — считаем, что текст не распознан, и пробуем по-другому
 
-  const STAGES = {
-    "loading tesseract core": "Загружаю модуль распознавания…",
-    "initializing tesseract": "Запускаю распознавание…",
-    "loading language traineddata": "Загружаю языковые данные (один раз)…",
-    "loading language traineddata (from cache)": "Загружаю языковые данные из кэша…",
-    "initializing api": "Готовлю языки…",
-    "recognizing text": "Распознаю текст…",
-  };
-  // Куда распознавание сообщает о ходе работы: экран мастера или строка пакетной проверки
-  let ocrUi = { status: () => {}, progress: () => {} };
   /** Распознать одно фото выбранным способом → { text, note }. Без привязки к экрану. */
   async function ocrToText(file, mode, ui) {
-    ocrUi = ui;
     const status = { set textContent(v) { ui.status(v); } };
-    const langs = [...chosen].join("+");
     const t0 = performance.now();
-    if (mode !== "local") {
-      const r = mode === "ai" ? await recognizeAI(file, status) : await recognizeServer(file, status);
-      dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
-      dbg(`Текст от ИИ:\n${r.text}`);
-      return r;
-    }
-    dbg(`=== Распознавание фото на устройстве: языки ${langs}, режим разметки PSM ${PSM} ===`);
-    await loadScript(TESSERACT_URL);
-    if (!worker || workerLangs !== langs) {
-      if (worker) await worker.terminate();
-      let lastStage = "";
-      worker = await Tesseract.createWorker([...chosen], 1, {
-        logger: (m) => {
-          ocrUi.status(STAGES[m.status] || "Распознаю…");
-          if (typeof m.progress === "number") ocrUi.progress(Math.round(m.progress * 100));
-          if (m.status !== lastStage) { lastStage = m.status; dbg(`Tesseract: ${m.status}`); }
-        },
-        errorHandler: (e) => dbg(`Tesseract ошибка: ${e}`, "error"),
-      });
-      workerLangs = langs;
-      dbg(`Tesseract готов за ${Math.round(performance.now() - t0)} мс`);
-    }
-    await worker.setParameters({ tessedit_pageseg_mode: PSM, preserve_interword_spaces: "1" });
-    const img = await loadBitmap(file);
-    dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
-    const box = findLabelBox(img);
-    // Попытки: обрезка → всё фото → повороты на 90° и 270° (фото боком); останавливаемся, как только текст найден
-    const attempts = [[box, 0], ...(box ? [[null, 0]] : []), [box, 90], [box, 270]];
-    let best = null;
-    for (const [i, [b, rot]] of attempts.entries()) {
-      ui.status(i ? `Текста мало — пробую ${rot ? `повернуть на ${rot}°` : "без обрезки"}…` : "Распознаю текст…");
-      const t1 = performance.now();
-      const { data } = await worker.recognize(prepareCanvas(img, b, rot));
-      const n = letters(data.text || "");
-      dbg(`Попытка ${i + 1}/${attempts.length} (${b ? "обрезка" : "всё фото"}, ${rot}°): ${Math.round(performance.now() - t1)} мс, ` +
-        `${n} букв, уверенность ${Math.round(data.confidence || 0)}%`);
-      if (!best || n * (data.confidence || 1) > best.n * (best.data.confidence || 1)) best = { data, n, rot, b };
-      if (n >= MIN_LETTERS && (data.confidence || 0) >= 50) break;
-    }
-    const data = best.data;
-    const raw = data.text || "";
-    dbg(`Выбран вариант: ${best.b ? "обрезка" : "всё фото"}, поворот ${best.rot}°, ${raw.length} символов, уверенность ${Math.round(data.confidence || 0)}%`);
-    const weak = (data.words || []).filter((w) => w.confidence < 60).map((w) => `${w.text}(${Math.round(w.confidence)})`);
-    if (weak.length) dbg(`Слова с низкой уверенностью (${weak.length}): ${weak.slice(0, 120).join(" ")}`);
-    dbg(`Сырой текст OCR:\n${raw}`);
-    await dataReady;
-    const text = cleanOcr(raw);
-    dbg(`Текст после исправлений:\n${text}`);
-    if (letters(text) < 15) throw new Error(`Текст на фото не найден (распознано ${letters(text)} букв). Снимите этикетку ближе, ровно и при хорошем свете ` +
-      "или выберите «ИИ через OpenRouter». Подробности — в «Журнале отладки» внизу.");
-    ui.progress(100);
-    return { text, note: `Распознано на устройстве (${Math.round(data.confidence || 0)}% уверенности).` };
+    const r = mode === "server" ? await recognizeServer(file, status) : await recognizeAI(file, status);
+    dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
+    dbg(`Текст от ИИ:\n${r.text}`);
+    return r;
   }
 
   /** Шаг 2 мастера: распознать выбранное фото и перейти к проверке текста. */
@@ -287,7 +169,7 @@
     const btn = $("recognize-btn");
     btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
     const mode = recogMode();
-    bar.hidden = mode !== "local"; fill.style.width = "0%";
+    bar.hidden = true; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     try {
       if (mode === "ai") {
@@ -316,10 +198,7 @@
       btn.disabled = false; btn.textContent = "Распознать";
     }
   }
-  function cleanOcr(t) {
-    t = t.replace(/­/g, "").replace(/-\n(?=[a-zа-яё])/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-    return engine ? engine.fixOcrText(t) : t;
-  }
+
   // ---------- распознавание через ИИ (OpenRouter) ------------------------------------
   // Модель только переписывает текст этикетки (инструкция — rules.json → ai_ocr.prompt);
   // проверку делает engine.js по справочникам. Ключ хранится только в localStorage этого браузера.
@@ -335,7 +214,7 @@
     $("ai-settings").hidden = mode !== "ai";
     $("privacy").textContent = mode === "server" ? "Фото отправляются для распознавания на сервер приложения (и провайдеру модели ИИ)."
       : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
-    dbg(`Способ распознавания: ${mode === "ai" ? "ИИ через OpenRouter" : mode === "server" ? "ИИ на сервере" : "на устройстве (Tesseract)"}`);
+    dbg(`Способ распознавания: ${mode === "server" ? "ИИ на сервере" : "ИИ через OpenRouter"}`);
   }
   for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", () => { store.set("recogChosen", true); applyRecogMode(); });
   $("ai-key").value = store.get("aiKey", "");
@@ -1216,7 +1095,7 @@
     // способ уже выбран раньше — распознаём сразу (сменить способ можно здесь же и распознать заново)
     const mode = recogMode();
     if (store.get("autoRec", true) && (mode !== "ai" || $("ai-key").value.trim())) {
-      dbg(`Распознаю сразу после выбора фото: ${mode === "ai" ? "ИИ" : mode === "server" ? "ИИ на сервере" : "на устройстве"} (настройка «Распознавать сразу после фото»)`);
+      dbg(`Распознаю сразу после выбора фото: ${mode === "server" ? "ИИ на сервере" : "ИИ"} (настройка «Распознавать сразу после фото»)`);
       $("ocr-status").textContent = "Распознаю с помощью ИИ…";
       recognize(file);
     }

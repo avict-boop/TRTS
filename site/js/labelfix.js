@@ -39,8 +39,8 @@
     const edits = [], manual = [];
     // «после наименования» — после строки с видом продукции («БАД к пище»), иначе после первой строки
     const firstLineEnd = (() => {
-      const m = /биологически активн|(?<![А-Яа-яЁё])БАД(?![А-Яа-яЁё])/iu.exec(text);
-      if (m) return lineEnd(text, m.index);
+      const m = /биологически активн|(?<=(?:^|\n)[ \t]*)БАД(?![А-Яа-яЁё])/iu.exec(text);   // вид продукции, а не «…употреблении БАД…»
+      if (m && text.slice(0, m.index).split("\n").length <= 3) return lineEnd(text, m.index);
       const k = text.search(/\S/u); return k < 0 ? 0 : lineEnd(text, k);
     })();
     // одна и та же фраза не вставляется дважды («Содержит подсластитель» — и для подсластителей, и для сахароспиртов)
@@ -50,12 +50,17 @@
     for (const it of items || []) {
       if (it.status === "advice" && it.id === "label_bad_status") {
         // «БАД к пище» → «биологически активная добавка к пище» (без повтора «к пище»); в начале строки — с заглавной
-        const m = /(?<![А-Яа-яЁёA-Za-z])БАД(?![А-Яа-яЁё])(\s+к\s+пище)?/u.exec(text);
+        const m = /(?<=(?:^|\n)[ \t]*)БАД(?![А-Яа-яЁё])(\s+к\s+пище)?/u.exec(text);
         if (m) {
           const atStart = m.index === 0 || /[\n.!?]\s*$/u.test(text.slice(Math.max(0, m.index - 3), m.index));
           edits.push({ pos: m.index, len: m[0].length, s: (atStart ? "Б" : "б") + "иологически активная добавка к пище", order: edits.length });
           continue;
         }
+        // «БАД» только внутри фразы («При употреблении БАД…») — вид продукции добавляется после наименования
+        const f = fresh("Биологически активная добавка к пище.");
+        const k = text.search(/\S/u);
+        if (f) edits.push({ pos: k < 0 ? 0 : lineEnd(text, k), len: 0, s: "\n" + f, order: edits.length });
+        continue;
       }
       if (it.status !== "fail") continue;
       if (!it.missing || !it.fix || it.where === "none") { manual.push({ title: it.title, message: it.message, fix: it.fix }); continue; }

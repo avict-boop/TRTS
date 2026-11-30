@@ -36,6 +36,7 @@ def test_registry_compare_cases():
         {"text": "Состав: цинк 10 мг", "name": "«Просеив Ф»"},                                    # 7 без номера, поиск по названию
         {"text": LABEL + "\nДетям с 3 лет по 1/2 саше-пакета в день."},                          # 8 дети — не по СГР
         {"text": LABEL, "patch": {"DOC_USEAREA": "Для реализации населению в качестве БАД для детей с 3 лет"}},  # 9 по СГР — детям
+        {"text": LABEL + "\nНе рекомендуется детям до 14 лет."},                                  # 10 противопоказание — не рекомендация
     ]
     r = run_js(cases)
     assert r[0]["status"] == "found"
@@ -50,6 +51,7 @@ def test_registry_compare_cases():
     assert "warning:sgr_registry_scope" in r[8]["codes"], r[8]
     assert "warning:sgr_registry_scope" in r[9]["codes"], r[9]
     assert "warning:sgr_registry_scope" not in r[0]["codes"]
+    assert "warning:sgr_registry_scope" not in r[10]["codes"], r[10]
     # сахар и технологические добавки (носители, эмульгаторы) — не повод для расхождения
     assert not [c for c in r[0]["codes"] if "sucrose" in c or "calcium" in c]
 

@@ -133,8 +133,8 @@
     running = true; stopFlag = false; setRunning(true);
     const t0 = performance.now();
     A().dbg(`=== Пакет: ${todo.length} продуктов, распознавание: ${mode} ===`);
-    // фото через ИИ — по два одновременно; на устройстве — по одному (один распознаватель)
-    const pool = mode === "local" ? 1 : 2;
+    // фото через ИИ — по два одновременно
+    const pool = 2;
     const queue = [...todo];
     const worker = async () => {
       while (queue.length && !stopFlag) {

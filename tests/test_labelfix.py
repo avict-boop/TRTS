@@ -53,3 +53,15 @@ def test_fixed_label_text():
 @pytest.mark.skipif(NODE is None, reason="Node.js не установлен")
 def test_nothing_to_fix():
     assert build("Текст", [])["edits"] == 0
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js не установлен")
+def test_bad_abbrev_only_at_line_start():
+    """«При употреблении БАД…» в середине фразы не заменяется на «биологически активная добавка к пище»."""
+    text = "Магний B6\nСостав: магния цитрат 100 мг.\nПри употреблении БАД в рекомендуемой дозировке."
+    items = [{"id": "label_bad_status", "status": "advice", "fix": "Биологически активная добавка к пище", "where": "after_name", "missing": False}]
+    fx = build(text, items)
+    assert "При употреблении БАД в рекомендуемой" in fx["plain"]
+    assert fx["plain"].split("\n")[1] == "Биологически активная добавка к пище."   # вид продукции — после наименования
+    fx = build("Магний B6\nБАД к пище.\nСостав: магния цитрат.", items)
+    assert fx["plain"].split("\n")[1] == "Биологически активная добавка к пище."

@@ -149,6 +149,12 @@ def partial_row_hint(name: str) -> tuple[str, str | None] | None:
 def match_nutrient(name: str) -> tuple[dict, str] | tuple[None, None]:
     """Найти нормируемое вещество по названию; вернуть (вещество, сработавший синоним)."""
     text = normalize(name)
+    # краткая запись в таблице: «B6», «D3», «Q10» — без слова «витамин» / «коэнзим»
+    short = re.fullmatch(r"([abcdekавсдек])\s?(\d{0,2})", text)
+    if short:   # русские «В6», «Д3», «Е», «С», «К2» — как латинские
+        text = "витамин " + short.group(1).translate(str.maketrans("авсдек", "abcdek")) + short.group(2)
+    elif re.fullmatch(r"q\s?10", text):
+        text = "коэнзим q10"
     for alias, nutrient in _nutrient_aliases():
         # после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
         if re.search(r"(?<![а-яa-z])" + re.escape(alias) + r"(?![a-z0-9])(?![а-я]{3})", text):

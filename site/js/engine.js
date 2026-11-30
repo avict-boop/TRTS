@@ -467,7 +467,11 @@
     const bannedNames = additives.banned_names.map((b) => [b, b.names.map((n) => new RegExp("(?<![а-яa-z])" + esc(normalize(n)) + "(?![а-яa-z])", "u"))]);
 
     function matchNutrient(name) {
-      const t = normalize(name);
+      let t = normalize(name);
+      // краткая запись в таблице: «B6», «D3», «Q10» — без слова «витамин» / «коэнзим»
+      const short = /^([abcdekавсдек])\s?(\d{0,2})$/u.exec(t);
+      if (short) t = "витамин " + ({ а: "a", в: "b", с: "c", д: "d", е: "e", к: "k" }[short[1]] || short[1]) + short[2];   // русские «В6», «Д3» — как латинские
+      else if (/^q\s?10$/u.test(t)) t = "коэнзим q10";
       for (const [re, n, alias] of nutrientAliases) if (re.test(t)) return [n, alias];
       return [null, null];
     }
