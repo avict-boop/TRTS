@@ -4,7 +4,8 @@
   "forms_adult": "Прил. 7: формы витаминов, витаминоподобных и минеральных веществ для БАД для взрослых",
   "forms_child_under3": "Прил. 9: формы для БАД для детей от 1,5 до 3 лет",
   "plants_children": "Прил. 10: растительное сырьё для БАД для детей от 3 до 14 лет",
-  "child_norms": "МР 2.3.1.0253-21, табл. 21: суточная потребность детей по возрастным группам (в единицах справочника nutrients.json)"
+  "child_norms": "МР 2.3.1.0253-21, табл. 21: суточная потребность детей по возрастным группам (в единицах справочника nutrients.json)",
+  "salts": "Доля вещества в солях из прил. 7 (Решение № 299): расчёт по химической формуле (n·M(вещества) / M(соли)); диапазон — от гидрата до безводной формы; null — состав непостоянный"
  },
  "forms_adult": {
   "vit_a": {
@@ -1267,5 +1268,1783 @@
   "гексагидрат",
   "пентагидрат"
  ],
- "sport_phrase": "специализированн\\w* пищев\\w* продукц\\w* для питания спортсменов"
+ "sport_phrase": "специализированн\\w* пищев\\w* продукц\\w* для питания спортсменов",
+ "salts": [
+  {
+   "nutrient": "magnesium",
+   "name": "магния-калия цитрат",
+   "pattern": "кали|potassium",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магниевая соль ацетил-тауриновой кислоты",
+   "pattern": "ацетил.?таур|acetyl.?taur",
+   "formulas": [
+    "Mg(C4H8NO4S)2"
+   ],
+   "fraction": [
+    0.0681,
+    0.0681
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния таурат",
+   "pattern": "таур|taur",
+   "formulas": [
+    "Mg(C2H6NO3S)2"
+   ],
+   "fraction": [
+    0.0892,
+    0.0892
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния глицерофосфат",
+   "pattern": "глицерофосф|glycerophosph",
+   "formulas": [
+    "MgC3H7O6P"
+   ],
+   "fraction": [
+    0.1251,
+    0.1251
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния гидроксид",
+   "pattern": "гидроксид|hydroxid",
+   "formulas": [
+    "Mg(OH)2"
+   ],
+   "fraction": [
+    0.4168,
+    0.4168
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния оксид",
+   "pattern": "оксид|окись|oxid|oksit",
+   "formulas": [
+    "MgO"
+   ],
+   "fraction": [
+    0.603,
+    0.603
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния карбонат",
+   "pattern": "карбонат|углекисл|carbonat|karbonat",
+   "formulas": [
+    "4MgCO3*Mg(OH)2*5H2O",
+    "MgCO3"
+   ],
+   "fraction": [
+    0.2502,
+    0.2883
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния L-аскорбат",
+   "pattern": "аскорбат|ascorbat",
+   "formulas": [
+    "Mg(C6H7O6)2"
+   ],
+   "fraction": [
+    0.0649,
+    0.0649
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния бисглицинат",
+   "pattern": "глицинат|glycinat|glisinat",
+   "formulas": [
+    "Mg(C2H4NO2)2*2H2O",
+    "Mg(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.1166,
+    0.141
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния цитрат",
+   "pattern": "цитрат|лимон|citrat|sitrat",
+   "formulas": [
+    "Mg3(C6H5O7)2*14H2O",
+    "Mg3(C6H5O7)2"
+   ],
+   "fraction": [
+    0.1037,
+    0.1616
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния хлорид",
+   "pattern": "хлорид|хлорист|chlorid",
+   "formulas": [
+    "MgCl2*6H2O",
+    "MgCl2"
+   ],
+   "fraction": [
+    0.1196,
+    0.2553
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния глюконат",
+   "pattern": "глюконат|gluconat",
+   "formulas": [
+    "Mg(C6H11O7)2*2H2O",
+    "Mg(C6H11O7)2"
+   ],
+   "fraction": [
+    0.0539,
+    0.0586
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния лактат",
+   "pattern": "лактат|молочнокисл|lactat",
+   "formulas": [
+    "Mg(C3H5O3)2*2H2O",
+    "Mg(C3H5O3)2"
+   ],
+   "fraction": [
+    0.1019,
+    0.1201
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния малат",
+   "pattern": "малат|яблочн|malat",
+   "formulas": [
+    "MgC4H4O5*3H2O",
+    "MgC4H4O5"
+   ],
+   "fraction": [
+    0.1155,
+    0.1554
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния сульфат",
+   "pattern": "сульфат|сернокисл|sulfat|sulphat",
+   "formulas": [
+    "MgSO4*7H2O",
+    "MgSO4"
+   ],
+   "fraction": [
+    0.0986,
+    0.2019
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния ацетат",
+   "pattern": "ацетат|уксуснокисл|acetat",
+   "formulas": [
+    "Mg(C2H3O2)2*4H2O",
+    "Mg(C2H3O2)2"
+   ],
+   "fraction": [
+    0.1133,
+    0.1707
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния аспарагинат",
+   "pattern": "аспарагинат|аспартат|aspartat",
+   "formulas": [
+    "Mg(C4H6NO4)2*4H2O",
+    "Mg(C4H6NO4)2"
+   ],
+   "fraction": [
+    0.0674,
+    0.0842
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния L-пироглутамат (пидолат)",
+   "pattern": "пидолат|пироглутамат|pidolat|pyroglutamat",
+   "formulas": [
+    "Mg(C5H6NO3)2"
+   ],
+   "fraction": [
+    0.0866,
+    0.0866
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния L-лизинат",
+   "pattern": "лизин|lysin",
+   "formulas": [
+    "Mg(C6H13N2O2)2"
+   ],
+   "fraction": [
+    0.0772,
+    0.0772
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния пируват",
+   "pattern": "пируват|pyruvat",
+   "formulas": [
+    "Mg(C3H3O3)2"
+   ],
+   "fraction": [
+    0.1225,
+    0.1225
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния сукцинат",
+   "pattern": "сукцинат|янтарн|succinat",
+   "formulas": [
+    "MgC4H4O4"
+   ],
+   "fraction": [
+    0.1731,
+    0.1731
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магния оротат",
+   "pattern": "оротат|orotat",
+   "formulas": [
+    "Mg(C5H3N2O4)2*2H2O",
+    "Mg(C5H3N2O4)2"
+   ],
+   "fraction": [
+    0.0656,
+    0.0727
+   ]
+  },
+  {
+   "nutrient": "magnesium",
+   "name": "магниевые соли ортофосфорной кислоты",
+   "pattern": "фосфат|фосфорн|phosphat",
+   "formulas": [
+    "MgHPO4*3H2O",
+    "Mg3(PO4)2"
+   ],
+   "fraction": [
+    0.1394,
+    0.2774
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция цитрат-малат",
+   "pattern": "цитрат.?малат|citrate.?malate",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция глицерофосфат",
+   "pattern": "глицерофосф|glycerophosph",
+   "formulas": [
+    "CaC3H7O6P"
+   ],
+   "fraction": [
+    0.1907,
+    0.1907
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция гидроксид",
+   "pattern": "гидроксид|hydroxid",
+   "formulas": [
+    "Ca(OH)2"
+   ],
+   "fraction": [
+    0.5409,
+    0.5409
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция оксид",
+   "pattern": "оксид|окись|oxid",
+   "formulas": [
+    "CaO"
+   ],
+   "fraction": [
+    0.7147,
+    0.7147
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция карбонат",
+   "pattern": "карбонат|углекисл|carbonat|karbonat",
+   "formulas": [
+    "CaCO3"
+   ],
+   "fraction": [
+    0.4004,
+    0.4004
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция цитрат",
+   "pattern": "цитрат|лимон|citrat|sitrat",
+   "formulas": [
+    "Ca3(C6H5O7)2*4H2O",
+    "Ca3(C6H5O7)2"
+   ],
+   "fraction": [
+    0.2108,
+    0.2412
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция хлорид",
+   "pattern": "хлорид|хлорист|chlorid",
+   "formulas": [
+    "CaCl2*6H2O",
+    "CaCl2"
+   ],
+   "fraction": [
+    0.1829,
+    0.3611
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция глюконат",
+   "pattern": "глюконат|gluconat",
+   "formulas": [
+    "Ca(C6H11O7)2*H2O",
+    "Ca(C6H11O7)2"
+   ],
+   "fraction": [
+    0.0894,
+    0.0931
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция лактат",
+   "pattern": "лактат|молочнокисл|lactat",
+   "formulas": [
+    "Ca(C3H5O3)2*5H2O",
+    "Ca(C3H5O3)2"
+   ],
+   "fraction": [
+    0.13,
+    0.1837
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальциевые соли ортофосфорной кислоты",
+   "pattern": "фосфат|фосфорн|phosphat",
+   "formulas": [
+    "Ca(H2PO4)2*H2O",
+    "Ca3(PO4)2"
+   ],
+   "fraction": [
+    0.159,
+    0.3876
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция малат",
+   "pattern": "малат|яблочн|malat",
+   "formulas": [
+    "CaC4H4O5"
+   ],
+   "fraction": [
+    0.2328,
+    0.2328
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция бисглицинат",
+   "pattern": "глицинат|glycinat",
+   "formulas": [
+    "Ca(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.213,
+    0.213
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция пируват",
+   "pattern": "пируват|pyruvat",
+   "formulas": [
+    "Ca(C3H3O3)2"
+   ],
+   "fraction": [
+    0.1871,
+    0.1871
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция сукцинат",
+   "pattern": "сукцинат|янтарн|succinat",
+   "formulas": [
+    "CaC4H4O4"
+   ],
+   "fraction": [
+    0.2567,
+    0.2567
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция аспарагинат",
+   "pattern": "аспарагинат|аспартат|aspartat",
+   "formulas": [
+    "Ca(C4H6NO4)2"
+   ],
+   "fraction": [
+    0.1317,
+    0.1317
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция сульфат",
+   "pattern": "сульфат|сернокисл|sulfat",
+   "formulas": [
+    "CaSO4*2H2O",
+    "CaSO4"
+   ],
+   "fraction": [
+    0.2328,
+    0.2944
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция ацетат",
+   "pattern": "ацетат|уксуснокисл|acetat",
+   "formulas": [
+    "Ca(C2H3O2)2*H2O",
+    "Ca(C2H3O2)2"
+   ],
+   "fraction": [
+    0.2275,
+    0.2534
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция L-треонат",
+   "pattern": "треонат|threonat",
+   "formulas": [
+    "Ca(C4H7O5)2"
+   ],
+   "fraction": [
+    0.1292,
+    0.1292
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция L-пироглутамат (пидолат)",
+   "pattern": "пидолат|пироглутамат|pidolat",
+   "formulas": [
+    "Ca(C5H6NO3)2"
+   ],
+   "fraction": [
+    0.1353,
+    0.1353
+   ]
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция L-лизинат",
+   "pattern": "лизин|lysin",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "calcium",
+   "name": "кальция оротат",
+   "pattern": "оротат|orotat",
+   "formulas": [
+    "Ca(C5H3N2O4)2"
+   ],
+   "fraction": [
+    0.1144,
+    0.1144
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка моно-L-метионинсульфат",
+   "pattern": "метионин|methionin",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка ацетат",
+   "pattern": "ацетат|acetat",
+   "formulas": [
+    "Zn(C2H3O2)2*2H2O",
+    "Zn(C2H3O2)2"
+   ],
+   "fraction": [
+    0.2979,
+    0.3564
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка сульфат",
+   "pattern": "сульфат|сернокисл|sulfat|sulphat",
+   "formulas": [
+    "ZnSO4*7H2O",
+    "ZnSO4"
+   ],
+   "fraction": [
+    0.2274,
+    0.405
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка хлорид",
+   "pattern": "хлорид|chlorid",
+   "formulas": [
+    "ZnCl2"
+   ],
+   "fraction": [
+    0.4797,
+    0.4797
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка цитрат",
+   "pattern": "цитрат|лимон|citrat|sitrat",
+   "formulas": [
+    "Zn3(C6H5O7)2*2H2O",
+    "Zn3(C6H5O7)2"
+   ],
+   "fraction": [
+    0.3213,
+    0.3415
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка глюконат",
+   "pattern": "глюконат|gluconat|glukonat",
+   "formulas": [
+    "Zn(C6H11O7)2*3H2O",
+    "Zn(C6H11O7)2"
+   ],
+   "fraction": [
+    0.1283,
+    0.1435
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка лактат",
+   "pattern": "лактат|lactat",
+   "formulas": [
+    "Zn(C3H5O3)2*3H2O",
+    "Zn(C3H5O3)2"
+   ],
+   "fraction": [
+    0.2197,
+    0.2685
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка оксид",
+   "pattern": "оксид|окись|oxid|oksit",
+   "formulas": [
+    "ZnO"
+   ],
+   "fraction": [
+    0.8034,
+    0.8034
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка карбонат",
+   "pattern": "карбонат|carbonat",
+   "formulas": [
+    "ZnCO3"
+   ],
+   "fraction": [
+    0.5214,
+    0.5214
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "L-аскорбат цинка",
+   "pattern": "аскорбат|ascorbat",
+   "formulas": [
+    "Zn(C6H7O6)2"
+   ],
+   "fraction": [
+    0.1573,
+    0.1573
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "L-аспартат цинка",
+   "pattern": "аспарагинат|аспартат|aspartat",
+   "formulas": [
+    "Zn(C4H6NO4)2"
+   ],
+   "fraction": [
+    0.1984,
+    0.1984
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка бисглицинат",
+   "pattern": "глицинат|glycinat|glisinat",
+   "formulas": [
+    "Zn(C2H4NO2)2*H2O",
+    "Zn(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.2824,
+    0.3062
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка малат",
+   "pattern": "малат|malat",
+   "formulas": [
+    "ZnC4H4O5"
+   ],
+   "fraction": [
+    0.3311,
+    0.3311
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка пиколинат",
+   "pattern": "пиколинат|picolinat|pikolinat",
+   "formulas": [
+    "Zn(C6H4NO2)2*4H2O",
+    "Zn(C6H4NO2)2"
+   ],
+   "fraction": [
+    0.1713,
+    0.2112
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка L-пироглутамат",
+   "pattern": "пидолат|пироглутамат|pidolat",
+   "formulas": [
+    "Zn(C5H6NO3)2"
+   ],
+   "fraction": [
+    0.2033,
+    0.2033
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка оротат",
+   "pattern": "оротат|orotat",
+   "formulas": [
+    "Zn(C5H3N2O4)2*2H2O",
+    "Zn(C5H3N2O4)2"
+   ],
+   "fraction": [
+    0.1588,
+    0.1741
+   ]
+  },
+  {
+   "nutrient": "zinc",
+   "name": "цинка L-лизинат",
+   "pattern": "лизин|lysin",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "iron",
+   "name": "железо (III) лимонно-аммонийное",
+   "pattern": "аммони|ammoni",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "iron",
+   "name": "натрий-железа дифосфат",
+   "pattern": "натри|sodium",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа (III) сахарат",
+   "pattern": "сахарат|saccharat",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа (III) дифосфат (пирофосфат)",
+   "pattern": "дифосфат|пирофосфат|pyrophosphat|diphosphat",
+   "formulas": [
+    "Fe4(P2O7)3*9H2O",
+    "Fe4(P2O7)3"
+   ],
+   "fraction": [
+    0.2462,
+    0.2998
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа глюконат",
+   "pattern": "глюконат|gluconat|glukonat",
+   "formulas": [
+    "Fe(C6H11O7)2*2H2O",
+    "Fe(C6H11O7)2"
+   ],
+   "fraction": [
+    0.1158,
+    0.1252
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа карбонат",
+   "pattern": "карбонат|carbonat",
+   "formulas": [
+    "FeCO3"
+   ],
+   "fraction": [
+    0.482,
+    0.482
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа сульфат",
+   "pattern": "сульфат|sulfat|sulphat",
+   "formulas": [
+    "FeSO4*7H2O",
+    "FeSO4"
+   ],
+   "fraction": [
+    0.2009,
+    0.3676
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа лактат",
+   "pattern": "лактат|lactat",
+   "formulas": [
+    "Fe(C3H5O3)2*3H2O",
+    "Fe(C3H5O3)2"
+   ],
+   "fraction": [
+    0.1939,
+    0.2387
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа фумарат",
+   "pattern": "фумарат|fumarat",
+   "formulas": [
+    "FeC4H2O4"
+   ],
+   "fraction": [
+    0.3287,
+    0.3287
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа цитрат",
+   "pattern": "цитрат|citrat",
+   "formulas": [
+    "FeC6H5O7*5H2O",
+    "FeC6H5O7"
+   ],
+   "fraction": [
+    0.1667,
+    0.228
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа сукцинат",
+   "pattern": "сукцинат|янтарн|succinat",
+   "formulas": [
+    "FeC4H4O4"
+   ],
+   "fraction": [
+    0.3248,
+    0.3248
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа бисглицинат",
+   "pattern": "глицинат|glycinat|glisinat",
+   "formulas": [
+    "Fe(C2H4NO2)2*2H2O",
+    "Fe(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.2327,
+    0.2738
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа фосфат",
+   "pattern": "фосфат|phosphat",
+   "formulas": [
+    "FePO4*2H2O",
+    "FePO4"
+   ],
+   "fraction": [
+    0.2989,
+    0.3703
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа (II) таурат",
+   "pattern": "таур|taur",
+   "formulas": [
+    "Fe(C2H6NO3S)2"
+   ],
+   "fraction": [
+    0.1836,
+    0.1836
+   ]
+  },
+  {
+   "nutrient": "iron",
+   "name": "железа L-пироглутамат (пидолат)",
+   "pattern": "пидолат|пироглутамат|pidolat",
+   "formulas": [
+    "Fe(C5H6NO3)2"
+   ],
+   "fraction": [
+    0.179,
+    0.179
+   ]
+  },
+  {
+   "nutrient": "selenium",
+   "name": "обогащённые селеном дрожжи",
+   "pattern": "дрожж|yeast",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "selenium",
+   "name": "L-селенометионин",
+   "pattern": "метионин|methionin",
+   "formulas": [
+    "C5H11NO2Se"
+   ],
+   "fraction": [
+    0.4027,
+    0.4027
+   ]
+  },
+  {
+   "nutrient": "selenium",
+   "name": "натрия селенит однозамещённый",
+   "pattern": "однозамещ|гидроселенит|hydrogen",
+   "formulas": [
+    "NaHSeO3"
+   ],
+   "fraction": [
+    0.5231,
+    0.5231
+   ]
+  },
+  {
+   "nutrient": "selenium",
+   "name": "натрия селенит",
+   "pattern": "селенит|selenit",
+   "formulas": [
+    "Na2SeO3*5H2O",
+    "Na2SeO3"
+   ],
+   "fraction": [
+    0.3002,
+    0.4566
+   ]
+  },
+  {
+   "nutrient": "selenium",
+   "name": "натрия селенат",
+   "pattern": "селенат|selenat",
+   "formulas": [
+    "Na2SeO4*10H2O",
+    "Na2SeO4"
+   ],
+   "fraction": [
+    0.214,
+    0.418
+   ]
+  },
+  {
+   "nutrient": "selenium",
+   "name": "селенистая кислота",
+   "pattern": "селенист|selenious",
+   "formulas": [
+    "H2SeO3"
+   ],
+   "fraction": [
+    0.6123,
+    0.6123
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома пиколинат",
+   "pattern": "пиколинат|picolinat|pikolinat",
+   "formulas": [
+    "Cr(C6H4NO2)3"
+   ],
+   "fraction": [
+    0.1243,
+    0.1243
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома никотинат",
+   "pattern": "никотинат|nicotinat",
+   "formulas": [
+    "Cr(C6H4NO2)3"
+   ],
+   "fraction": [
+    0.1243,
+    0.1243
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома (III) хлорид",
+   "pattern": "хлорид|chlorid|klorur",
+   "formulas": [
+    "CrCl3*6H2O",
+    "CrCl3"
+   ],
+   "fraction": [
+    0.1952,
+    0.3284
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома (III) лактат",
+   "pattern": "лактат|lactat",
+   "formulas": [
+    "Cr(C3H5O3)3*3H2O",
+    "Cr(C3H5O3)3"
+   ],
+   "fraction": [
+    0.1393,
+    0.1629
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома нитрат",
+   "pattern": "нитрат|nitrat",
+   "formulas": [
+    "Cr(NO3)3*9H2O",
+    "Cr(NO3)3"
+   ],
+   "fraction": [
+    0.1299,
+    0.2185
+   ]
+  },
+  {
+   "nutrient": "chromium",
+   "name": "хрома (III) сульфат",
+   "pattern": "сульфат|sulfat",
+   "formulas": [
+    "Cr2(SO4)3*18H2O",
+    "Cr2(SO4)3"
+   ],
+   "fraction": [
+    0.1452,
+    0.2652
+   ]
+  },
+  {
+   "nutrient": "iodine",
+   "name": "йодказеин",
+   "pattern": "казеин|casein",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "iodine",
+   "name": "калия йодат",
+   "pattern": "калия йодат|йодат калия|potassium iodate|kaliumjodat",
+   "formulas": [
+    "KIO3"
+   ],
+   "fraction": [
+    0.593,
+    0.593
+   ]
+  },
+  {
+   "nutrient": "iodine",
+   "name": "натрия йодат",
+   "pattern": "йодат|iodat|jodat",
+   "formulas": [
+    "NaIO3"
+   ],
+   "fraction": [
+    0.6413,
+    0.6413
+   ]
+  },
+  {
+   "nutrient": "iodine",
+   "name": "калия йодид",
+   "pattern": "кали|potassium|kalium",
+   "formulas": [
+    "KI"
+   ],
+   "fraction": [
+    0.7645,
+    0.7645
+   ]
+  },
+  {
+   "nutrient": "iodine",
+   "name": "натрия йодид",
+   "pattern": "йодид|iodid|jodid",
+   "formulas": [
+    "NaI"
+   ],
+   "fraction": [
+    0.8466,
+    0.8466
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди карбонат",
+   "pattern": "карбонат|carbonat",
+   "formulas": [
+    "CuCO3*Cu(OH)2",
+    "CuCO3"
+   ],
+   "fraction": [
+    0.5143,
+    0.5748
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди цитрат",
+   "pattern": "цитрат|citrat",
+   "formulas": [
+    "Cu2C6H4O7*5H2O",
+    "Cu2C6H4O7"
+   ],
+   "fraction": [
+    0.3136,
+    0.4032
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди глюконат",
+   "pattern": "глюконат|gluconat",
+   "formulas": [
+    "Cu(C6H11O7)2"
+   ],
+   "fraction": [
+    0.14,
+    0.14
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди сульфат",
+   "pattern": "сульфат|sulfat",
+   "formulas": [
+    "CuSO4*5H2O",
+    "CuSO4"
+   ],
+   "fraction": [
+    0.2545,
+    0.3982
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди бисглицинат",
+   "pattern": "глицинат|glycinat",
+   "formulas": [
+    "Cu(C2H4NO2)2*H2O",
+    "Cu(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.2767,
+    0.3002
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди (II) оксид",
+   "pattern": "оксид|oxid",
+   "formulas": [
+    "CuO"
+   ],
+   "fraction": [
+    0.7989,
+    0.7989
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди L-аспартат",
+   "pattern": "аспарагинат|аспартат|aspartat",
+   "formulas": [
+    "Cu(C4H6NO4)2"
+   ],
+   "fraction": [
+    0.1939,
+    0.1939
+   ]
+  },
+  {
+   "nutrient": "copper",
+   "name": "меди лизиновый комплекс",
+   "pattern": "лизин|lysin",
+   "formulas": [],
+   "fraction": null
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца глицерофосфат",
+   "pattern": "глицерофосф|glycerophosph",
+   "formulas": [
+    "MnC3H7O6P"
+   ],
+   "fraction": [
+    0.2442,
+    0.2442
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца карбонат",
+   "pattern": "карбонат|carbonat",
+   "formulas": [
+    "MnCO3"
+   ],
+   "fraction": [
+    0.4779,
+    0.4779
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца хлорид",
+   "pattern": "хлорид|chlorid",
+   "formulas": [
+    "MnCl2*4H2O",
+    "MnCl2"
+   ],
+   "fraction": [
+    0.2776,
+    0.4366
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца цитрат",
+   "pattern": "цитрат|citrat",
+   "formulas": [
+    "Mn3(C6H5O7)2"
+   ],
+   "fraction": [
+    0.3035,
+    0.3035
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца глюконат",
+   "pattern": "глюконат|gluconat",
+   "formulas": [
+    "Mn(C6H11O7)2*2H2O",
+    "Mn(C6H11O7)2"
+   ],
+   "fraction": [
+    0.1142,
+    0.1234
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца сульфат",
+   "pattern": "сульфат|sulfat",
+   "formulas": [
+    "MnSO4*H2O",
+    "MnSO4"
+   ],
+   "fraction": [
+    0.3251,
+    0.3638
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца L-аспартат",
+   "pattern": "аспарагинат|аспартат|aspartat",
+   "formulas": [
+    "Mn(C4H6NO4)2"
+   ],
+   "fraction": [
+    0.1722,
+    0.1722
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца бисглицинат",
+   "pattern": "глицинат|glycinat",
+   "formulas": [
+    "Mn(C2H4NO2)2"
+   ],
+   "fraction": [
+    0.2706,
+    0.2706
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца L-аскорбат",
+   "pattern": "аскорбат|ascorbat",
+   "formulas": [
+    "Mn(C6H7O6)2"
+   ],
+   "fraction": [
+    0.1356,
+    0.1356
+   ]
+  },
+  {
+   "nutrient": "manganese",
+   "name": "марганца L-пироглутамат (пидолат)",
+   "pattern": "пидолат|пироглутамат|pidolat",
+   "formulas": [
+    "Mn(C5H6NO3)2"
+   ],
+   "fraction": [
+    0.1766,
+    0.1766
+   ]
+  },
+  {
+   "nutrient": "molybdenum",
+   "name": "аммония молибдат (VI)",
+   "pattern": "аммони|ammoni",
+   "formulas": [
+    "(NH4)6Mo7O24*4H2O"
+   ],
+   "fraction": [
+    0.5434,
+    0.5434
+   ]
+  },
+  {
+   "nutrient": "molybdenum",
+   "name": "калия молибдат (VI)",
+   "pattern": "кали|potassium",
+   "formulas": [
+    "K2MoO4"
+   ],
+   "fraction": [
+    0.4029,
+    0.4029
+   ]
+  },
+  {
+   "nutrient": "molybdenum",
+   "name": "натрия молибдат (VI)",
+   "pattern": "молибдат|molybdat",
+   "formulas": [
+    "Na2MoO4*2H2O",
+    "Na2MoO4"
+   ],
+   "fraction": [
+    0.3966,
+    0.4659
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия бикарбонат",
+   "pattern": "бикарбонат|гидрокарбонат|bicarbonat",
+   "formulas": [
+    "KHCO3"
+   ],
+   "fraction": [
+    0.3905,
+    0.3905
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия глицерофосфат",
+   "pattern": "глицерофосф|glycerophosph",
+   "formulas": [
+    "K2C3H7O6P*3H2O",
+    "K2C3H7O6P"
+   ],
+   "fraction": [
+    0.2587,
+    0.315
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия гидроксид",
+   "pattern": "гидроксид|hydroxid",
+   "formulas": [
+    "KOH"
+   ],
+   "fraction": [
+    0.6969,
+    0.6969
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия карбонат",
+   "pattern": "карбонат|carbonat",
+   "formulas": [
+    "K2CO3"
+   ],
+   "fraction": [
+    0.5658,
+    0.5658
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия цитрат",
+   "pattern": "цитрат|citrat",
+   "formulas": [
+    "K3C6H5O7*H2O",
+    "K3C6H5O7"
+   ],
+   "fraction": [
+    0.3616,
+    0.3828
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия лактат",
+   "pattern": "лактат|lactat",
+   "formulas": [
+    "KC3H5O3"
+   ],
+   "fraction": [
+    0.3051,
+    0.3051
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия хлорид",
+   "pattern": "хлорид|chlorid",
+   "formulas": [
+    "KCl"
+   ],
+   "fraction": [
+    0.5245,
+    0.5245
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия глюконат",
+   "pattern": "глюконат|gluconat",
+   "formulas": [
+    "KC6H11O7"
+   ],
+   "fraction": [
+    0.1669,
+    0.1669
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия малат",
+   "pattern": "малат|malat",
+   "formulas": [
+    "K2C4H4O5"
+   ],
+   "fraction": [
+    0.3719,
+    0.3719
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия оротат",
+   "pattern": "оротат|orotat",
+   "formulas": [
+    "KC5H3N2O4"
+   ],
+   "fraction": [
+    0.2013,
+    0.2013
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калиевые соли ортофосфорной кислоты",
+   "pattern": "фосфат|фосфорн|phosphat",
+   "formulas": [
+    "KH2PO4",
+    "K2HPO4"
+   ],
+   "fraction": [
+    0.2873,
+    0.449
+   ]
+  },
+  {
+   "nutrient": "potassium",
+   "name": "калия L-пироглутамат (пидолат)",
+   "pattern": "пидолат|пироглутамат|pidolat",
+   "formulas": [
+    "KC5H6NO3"
+   ],
+   "fraction": [
+    0.2338,
+    0.2338
+   ]
+  },
+  {
+   "nutrient": "fluorine",
+   "name": "натрия монофторфосфат",
+   "pattern": "монофтор|monofluor",
+   "formulas": [
+    "Na2PO3F"
+   ],
+   "fraction": [
+    0.132,
+    0.132
+   ]
+  },
+  {
+   "nutrient": "fluorine",
+   "name": "калия фторид",
+   "pattern": "кали|potassium",
+   "formulas": [
+    "KF"
+   ],
+   "fraction": [
+    0.327,
+    0.327
+   ]
+  },
+  {
+   "nutrient": "fluorine",
+   "name": "кальция фторид",
+   "pattern": "кальци|calcium",
+   "formulas": [
+    "CaF2"
+   ],
+   "fraction": [
+    0.4867,
+    0.4867
+   ]
+  },
+  {
+   "nutrient": "fluorine",
+   "name": "натрия фторид",
+   "pattern": "фторид|fluorid",
+   "formulas": [
+    "NaF"
+   ],
+   "fraction": [
+    0.4525,
+    0.4525
+   ]
+  },
+  {
+   "nutrient": "boron",
+   "name": "натрия борат",
+   "pattern": "борат|borat",
+   "formulas": [
+    "Na2B4O7*10H2O",
+    "Na2B4O7"
+   ],
+   "fraction": [
+    0.1134,
+    0.2149
+   ]
+  },
+  {
+   "nutrient": "boron",
+   "name": "борная кислота",
+   "pattern": "борн|boric",
+   "formulas": [
+    "H3BO3"
+   ],
+   "fraction": [
+    0.1748,
+    0.1748
+   ]
+  },
+  {
+   "nutrient": "pantothenic",
+   "name": "D-пантотенат кальция",
+   "pattern": "пантотенат.*кальци|кальци.*пантотенат|calcium.*pantothenat|pantothenat.*calcium",
+   "formulas": [
+    "Ca(C9H16NO5)2"
+   ],
+   "fraction": [
+    0.9201,
+    0.9201
+   ]
+  },
+  {
+   "nutrient": "pantothenic",
+   "name": "D-пантотенат натрия",
+   "pattern": "пантотенат.*натри|натри.*пантотенат|sodium.*pantothenat",
+   "formulas": [
+    "NaC9H16NO5"
+   ],
+   "fraction": [
+    0.9089,
+    0.9089
+   ]
+  },
+  {
+   "nutrient": "vit_c",
+   "name": "аскорбилпальмитат",
+   "pattern": "пальмит|palmit",
+   "formulas": [
+    "C22H38O7"
+   ],
+   "fraction": [
+    0.4249,
+    0.4249
+   ]
+  },
+  {
+   "nutrient": "vit_c",
+   "name": "L-аскорбат натрия",
+   "pattern": "аскорбат.*натри|натри.*аскорбат|sodium.*ascorbat",
+   "formulas": [
+    "NaC6H7O6"
+   ],
+   "fraction": [
+    0.889,
+    0.889
+   ]
+  },
+  {
+   "nutrient": "vit_c",
+   "name": "L-аскорбат кальция",
+   "pattern": "аскорбат.*кальци|кальци.*аскорбат|calcium.*ascorbat",
+   "formulas": [
+    "Ca(C6H7O6)2*2H2O",
+    "Ca(C6H7O6)2"
+   ],
+   "fraction": [
+    0.8262,
+    0.9025
+   ]
+  },
+  {
+   "nutrient": "vit_c",
+   "name": "L-аскорбат калия",
+   "pattern": "аскорбат.*кали|кали.*аскорбат|potassium.*ascorbat",
+   "formulas": [
+    "KC6H7O6"
+   ],
+   "fraction": [
+    0.8222,
+    0.8222
+   ]
+  },
+  {
+   "nutrient": "vit_b1",
+   "name": "тиамина мононитрат",
+   "pattern": "тиамин.*(мононитрат|нитрат)|thiamin.*nitrat",
+   "formulas": [
+    "C12H17N5O4S"
+   ],
+   "fraction": [
+    0.8106,
+    0.8106
+   ]
+  },
+  {
+   "nutrient": "vit_b1",
+   "name": "тиамина гидрохлорид",
+   "pattern": "тиамин.*(гидрохлорид|хлорид)|thiamin.*(hydrochlorid|chlorid|hcl)",
+   "formulas": [
+    "C12H17ClN4OS*HCl"
+   ],
+   "fraction": [
+    0.7868,
+    0.7868
+   ]
+  },
+  {
+   "nutrient": "vit_b1",
+   "name": "тиамина бромид",
+   "pattern": "тиамин.*бромид|thiamin.*bromid",
+   "formulas": [
+    "C12H18Br2N4OS"
+   ],
+   "fraction": [
+    0.6226,
+    0.6226
+   ]
+  },
+  {
+   "nutrient": "vit_b2",
+   "name": "натрия рибофлавин-5'-фосфат",
+   "pattern": "рибофлавин.*фосфат|натри.*рибофлавин|флавинмононуклеотид|riboflavin.*phosphat",
+   "formulas": [
+    "C17H20N4NaO9P*2H2O",
+    "C17H20N4NaO9P"
+   ],
+   "fraction": [
+    0.7317,
+    0.7868
+   ]
+  },
+  {
+   "nutrient": "vit_b6",
+   "name": "пиридоксина гидрохлорид",
+   "pattern": "пиридоксин.*(гидрохлорид|hcl)|pyridoxin.*(hydrochlorid|hcl)|pyridoxinhydrochlorid",
+   "formulas": [
+    "C8H11NO3*HCl"
+   ],
+   "fraction": [
+    0.8227,
+    0.8227
+   ]
+  },
+  {
+   "nutrient": "choline",
+   "name": "холина битартрат",
+   "pattern": "битартрат|bitartrat",
+   "formulas": [
+    "C9H19NO7"
+   ],
+   "fraction": [
+    0.4113,
+    0.4113
+   ]
+  },
+  {
+   "nutrient": "choline",
+   "name": "холина хлорид",
+   "pattern": "холин.?хлорид|холина хлорид|choline chlorid",
+   "formulas": [
+    "C5H14ClNO"
+   ],
+   "fraction": [
+    0.7461,
+    0.7461
+   ]
+  },
+  {
+   "nutrient": "choline",
+   "name": "холина цитрат",
+   "pattern": "холин.?цитрат|холина цитрат|choline.*citrat",
+   "formulas": [
+    "C11H21NO8"
+   ],
+   "fraction": [
+    0.3528,
+    0.3528
+   ]
+  },
+  {
+   "nutrient": "carnitine",
+   "name": "L-карнитина тартрат",
+   "pattern": "тартрат|tartrat",
+   "formulas": [
+    "(C7H15NO3)2*C4H6O6"
+   ],
+   "fraction": [
+    0.6823,
+    0.6823
+   ]
+  },
+  {
+   "nutrient": "carnitine",
+   "name": "L-карнитина гидрохлорид",
+   "pattern": "гидрохлорид|hydrochlorid|hcl",
+   "formulas": [
+    "C7H15NO3*HCl"
+   ],
+   "fraction": [
+    0.8156,
+    0.8156
+   ]
+  }
+ ],
+ "salt_not_source": "стеарат|стеаринов|stearat"
 }

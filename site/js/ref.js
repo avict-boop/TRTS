@@ -142,6 +142,18 @@
     const fa = d.special.forms_adult[n.id], fc = d.special.forms_child_under3[n.id];
     if (fa) kids.push(section("Разрешённые формы для БАД (взрослые)", list(fa.forms), basis("Единые сан.-эпид. требования, гл. II, разд. 1, прил. 7")));
     if (fc) kids.push(section("Формы для БАД для детей 1,5–3 лет", list(fc.forms), basis("Единые сан.-эпид. требования, гл. II, разд. 1, прил. 9")));
+    const salts = (d.special.salts || []).filter((s) => s.nutrient === n.id);
+    if (salts.length) {
+      const share = (f) => String(Math.round(f * 1000) / 10).replace(".", ",");
+      kids.push(section("Доля вещества в солях",
+        el("div", { class: "table-wrap" }, el("table", { class: "ref-table" },
+          el("thead", {}, el("tr", {}, el("th", {}, "Соль"), el("th", { class: "num" }, "Доля вещества"))),
+          el("tbody", {}, ...salts.map((s) => el("tr", {}, el("td", {}, s.name),
+            el("td", { class: "num" }, s.fraction ? (s.fraction[0] === s.fraction[1] ? share(s.fraction[0]) : `${share(s.fraction[0])}–${share(s.fraction[1])}`) + "%" : "непостоянна")))))),
+        el("p", { class: "hint" }, "Нормы установлены для самого вещества. Если на этикетке указана масса соли, количество вещества считается по этой доле (в 100 мг соли с долей 16% — 16 мг вещества); "
+          + "диапазон — от гидрата до безводной формы. «Непостоянна» — хелаты и комплексы: укажите количество вещества на этикетке."),
+        basis("расчёт по химической формуле соли; нормы — Единые сан.-эпид. требования, прил. 5, п. 55")));
+    }
     if (n.source_text) kids.push(section("Как в документе", table(row("АУП", n.source_text.adequate), row("ВДУ", n.source_text.upper)),
       basis(d.nutrients._meta.short_source)));
     if (n.note) kids.push(el("p", { class: "hint" }, n.note));

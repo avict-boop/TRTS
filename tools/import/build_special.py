@@ -105,6 +105,7 @@ out = {
 json.dump(out, open(f"{sys.argv[1]}/bad_checker/data/special.json", "w"), ensure_ascii=False, indent=1)
 # исправления названий после импорта (опечатки источника, обрезанные названия, «то же»)
 sys.path.insert(0, __import__("os").path.dirname(__file__)); __import__("name_fixes").apply_file('special', f"{sys.argv[1]}/bad_checker/data/special.json")
+__import__("runpy").run_path(__import__("os").path.join(__import__("os").path.dirname(__file__), "build_salts.py"), run_name="__main__")   # доли веществ в солях
 
 print("формы (взрослые):", len(adult), "дети до 3:", len(child), "растения для детей:", len(plants), "нормы детей:", len(norms))
 for k in ("vit_a", "vit_d", "iron", "zinc", "iodine", "magnesium", "folate", "vit_c"):

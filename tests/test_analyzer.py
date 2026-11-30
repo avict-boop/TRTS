@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from bad_checker import analyze, parse_composition_text, product_from_dict
+from bad_checker.parser import product_from_text
 from bad_checker.analyzer import find_nutrient
 from bad_checker.models import Level
 from bad_checker.parser import parse_ingredient
@@ -116,3 +117,69 @@ def test_examples():
 
 def test_empty_composition():
     assert analyze(make([])).verdict == "НЕ СООТВЕТСТВУЕТ"
+
+
+# --- соли: масса соли → количество вещества (доля по формуле), пересчёт, сумма источников ---
+def _dose(r, nid):
+    return next(n.daily_amount for n in r.nutrients if n.nutrient_id == nid)
+
+
+def test_salt_mass_converted_to_element():
+    r = analyze(make(["Магния оксид 500 мг"]))
+    assert "compound_mass" in codes(r)
+    assert _dose(r, "magnesium") == pytest.approx(301.5, abs=0.5)     # MgO: 60,3% магния
+
+
+def test_salt_with_stated_element_uses_element_only():
+    r = analyze(product_from_text("Состав:\nМагния цитрат 500 мг (в пересчете на магний 80 мг)"))
+    assert [n.daily_amount for n in r.nutrients] == [80]
+    assert "compound_mass" not in codes(r) and not any(c.startswith("salt_check") for c in codes(r))
+
+
+def test_salt_and_element_disagree():
+    r = analyze(product_from_text("Состав:\nМагния цитрат 500 мг (в пересчете на магний 200 мг)"))
+    assert "salt_check:magnesium" in codes(r)
+
+
+def test_sources_are_summed():
+    r = analyze(make(["Магния оксид 700 мг", "Магний (бисглицинат) 450 мг"]))
+    assert len(r.nutrients) == 1 and _dose(r, "magnesium") == pytest.approx(422.1 + 450, abs=0.5)
+    assert "over_upper:magnesium" in codes(r)          # каждый источник ниже ВДУ 800 мг, сумма — выше
+
+
+def test_hydrate_range_gives_possible_excess_only():
+    r = analyze(make(["Магния хлорид 4000 мг"]))        # 12–25,5% магния: 478–1021 мг при ВДУ 800
+    assert "over_upper_possible:magnesium" in codes(r) and "over_upper:magnesium" not in codes(r)
+
+
+def test_element_first_with_salt_in_brackets_is_element():
+    r = analyze(make(["Цинк (оксид цинка) 15 мг", "Витамин B6 (пиридоксина гидрохлорид) 2 мг"]))
+    assert "compound_mass" not in codes(r)
+    assert _dose(r, "zinc") == 15 and _dose(r, "vit_b6") == 2
+
+
+def test_vitamin_salts_belong_to_vitamin():
+    r = analyze(make(["Кальция пантотенат 5 мг", "Пиридоксина гидрохлорид 2 мг"]))
+    assert {n.nutrient_id for n in r.nutrients} == {"pantothenic", "vit_b6"}
+    assert _dose(r, "pantothenic") == pytest.approx(4.6, abs=0.01) and _dose(r, "vit_b6") == pytest.approx(1.645, abs=0.01)
+
+
+def test_label_pct_from_salt_mass():
+    r = analyze(product_from_text("Состав:\nМагния цитрат 500 мг 125%"))
+    assert "label_pct_salt:magnesium" in codes(r)
+
+
+def test_duplicate_row_not_summed_and_premix_expanded():
+    r = analyze(make(["Витамин C 100 мг", "Витамин C 100 мг"]))
+    assert _dose(r, "vit_c") == 100
+    r = analyze(make(["витаминный премикс (витамин C, витамин D3, витамин B6)", "магния стеарат"]))
+    no_amount = [f.ingredient for f in r.findings if f.code == "no_amount"]
+    assert no_amount == ["витамин C", "витамин D3", "витамин B6"]
+    assert find_nutrient("магния стеарат") is None
+
+
+def test_salt_fractions_match_formulas():
+    import subprocess, sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    assert subprocess.run([sys.executable, str(root / "tools" / "import" / "build_salts.py"), "--check"]).returncode == 0

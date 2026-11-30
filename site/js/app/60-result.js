@@ -142,7 +142,7 @@
   };
   // группы замечаний — по смыслу, а не по уровню
   const GROUPS = [
-    ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|amount_check|no_ingredients|bad_dose)/],
+    ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|salt_check|label_pct_salt|amount_check|no_ingredients|bad_dose)/],
     ["claims", "Заявления на этикетке", /^medical_claim/],
     ["label", "Этикетка", /^(label_|composition_head|name_components|bav_amounts|tech_function|basis_dosing|warn_|allergens|rf_|manual_)/],
     ["sgr", "Государственная регистрация (СГР)", /^sgr_/],
@@ -401,7 +401,7 @@
 
   /** Ссылка из замечания в справочник: запрещённый компонент, добавка или вещество. */
   function refLink(code) {
-    const m = /^(prohibited|additive|additive_level|additive_not_for_bad|over_upper|over_upper_sex|within|low_content|low|no_upper|child_over|form_not_allowed|sport_only|amount_check):(.+)$/.exec(code || "");
+    const m = /^(prohibited|additive|additive_level|additive_not_for_bad|over_upper|over_upper_sex|over_upper_possible|within|low_content|low|no_upper|child_over|child_over_possible|form_not_allowed|sport_only|amount_check|salt_check|label_pct_salt):(.+)$/.exec(code || "");
     if (!m) return null;
     const type = m[1] === "prohibited" ? "p" : m[1].startsWith("additive") ? "a" : "n";
     return el("a", { class: "ref-link", href: `#ref/${type}/${encodeURIComponent(m[2])}` }, "Требования в справочнике →");
