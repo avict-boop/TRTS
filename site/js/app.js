@@ -12,7 +12,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-30.2";
+  const APP_VERSION = "2026-11-30.3";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -204,7 +204,8 @@
   // проверку делает engine.js по справочникам. Ключ хранится только в localStorage этого браузера.
   const OPENROUTER = "https://openrouter.ai/api/v1";
   let RULES = null, serverVision = null;
-  dataReady.then(() => fetch("data/rules.json").then((r) => r.json()).then((r) => { RULES = r; initModels(); })).catch(() => {});
+  // правила уже загружены вместе со справочниками (dataReady) — второй запрос не нужен
+  dataReady.then(() => { RULES = window.BAD.data.rules; initModels(); }).catch(() => {});
 
   // распознавание — только ИИ (OpenRouter или сервер приложения); «На устройстве» убрано: таблицы этикеток читались с ошибками
   function recogMode() { return document.querySelector('input[name="recog"]:checked')?.value || "ai"; }
@@ -242,16 +243,22 @@
   async function initModels() {
     const cfg = RULES.ai_ocr, sel = $("ai-model");
     const wanted = store.get("aiModel", cfg.default_model);
-    let models = [];
-    try {
-      const t = performance.now();
-      const res = await fetch(`${OPENROUTER}/models`);
-      const all = (await res.json()).data || [];
-      models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"));
-      dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс)`);
-    } catch (e) {
-      dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
-    }
+    // полный список OpenRouter — около 800 КБ; храним только модели с изображениями (несколько КБ) и обновляем раз в сутки
+    const cached = store.get("aiModels", null);
+    let models = cached && Array.isArray(cached.list) ? cached.list : [];
+    if (!cached || Date.now() - cached.t > 864e5 || !models.length) {
+      try {
+        const t = performance.now();
+        const res = await fetch(`${OPENROUTER}/models`);
+        const all = (await res.json()).data || [];
+        models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"))
+          .map((m) => ({ id: m.id, name: m.name, created: m.created, pricing: m.pricing ? { prompt: +m.pricing.prompt, completion: +m.pricing.completion } : null }));
+        store.set("aiModels", { t: Date.now(), list: models });
+        dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс), сохранено на сутки`);
+      } catch (e) {
+        dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
+      }
+    } else dbg(`OpenRouter: список моделей из памяти браузера (${models.length}, обновится через сутки)`);
     const rank = (id) => { const i = cfg.preferred_models.findIndex((p) => id === p || id.startsWith(p)); return i < 0 ? 99 : i; };
     models.sort((a, b) => rank(a.id) - rank(b.id) || (b.created || 0) - (a.created || 0));
     if (!models.some((m) => m.id === wanted)) models.unshift({ id: wanted, name: wanted });
@@ -312,7 +319,7 @@
 
   async function recognizeAI(file, status) {
     await dataReady;
-    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const key = $("ai-key").value.trim();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше."), { needKey: true });
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
@@ -385,7 +392,7 @@
   /** Фото и тексты одного продукта → анкета. → { data, checks, log }. Журнал log — всё, что было отправлено и получено. */
   async function extractWithAI({ files = [], texts = [], sides = null }, status) {
     await dataReady;
-    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const key = $("ai-key").value.trim();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter»."), { needKey: true });
     const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
@@ -1589,7 +1596,7 @@
     const text = lastProduct ? lastProduct.label_text : "";
     const key = $("ai-key").value.trim();
     if (!key) { showError("Для проверки текста нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
-    if (!RULES) RULES = await fetch("data/rules.json").then((r) => r.json());
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
     aiText = { busy: true }; refreshFixedBox();
     const body = (strict) => ({ model, temperature: 0, max_tokens: cfg.max_tokens,
