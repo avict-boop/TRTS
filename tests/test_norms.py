@@ -120,8 +120,9 @@ def test_real_label_passes_labeling():
     from pathlib import Path
     text = (Path(__file__).parent / "fixtures" / "proceive_ai.txt").read_text(encoding="utf-8")
     r = analyze(product_from_text(text))
-    # маркировка полная; единственное замечание — % АУП витамина C посчитан от устаревшего АУП (80 мг вместо 90)
-    assert [f.code for f in r.findings if f.code.startswith("label")] == ["label_pct_mismatch:vit_c"]
+    # маркировка полная; % на этикетке посчитаны от АУП Решения № 299, а по ТР ТС 022, ст. 4.9, п. 9–10 — от прил. 2
+    # (одно замечание на все вещества); витамин C (225% от 80 мг) не сходится ни с одним основанием
+    assert sorted(f.code for f in r.findings if f.code.startswith("label")) == ["label_pct_basis", "label_pct_mismatch:vit_c"]
 
 
 def test_label_pct_parsed_after_te_and_parentheses():
@@ -139,12 +140,19 @@ def test_tech_additive_is_not_nutrient_source():
     assert "no_amount" in {f.code for f in r2.findings}
 
 
-def test_label_pct_outdated_adequate():
-    """Количество верное, а % АУП на этикетке посчитан от другого АУП → замечание; совпадает → нет."""
-    bad = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 225%"))
-    assert any(f.code == "label_pct_mismatch:vit_c" and "200% АУП" in f.message for f in bad.findings)
-    ok = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 200%\nСелен | 50 мкг | 67%"))
-    assert not [f for f in ok.findings if f.code.startswith("label_pct_mismatch")]   # селен: АУП для мужчин 75 мкг
+def test_label_pct_basis_by_law():
+    """% на этикетке БАД — от прил. 2 ТР ТС 022 (ст. 4.9, п. 9–10); вещества нет в прил. 2 — от АУП Решения № 299;
+    для детей — от потребности возрастной группы (п. 9, абз. 2)."""
+    ok = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 300%\nСелен | 50 мкг | 71%\nКоэнзим Q10 | 100 мг | 333%"))
+    assert not [f for f in ok.findings if f.code.startswith("label_pct_")]
+    aup = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 200%\nЦинк | 15 мг | 125%"))   # от АУП Решения № 299
+    f = [f for f in aup.findings if f.code.startswith("label_pct_")]
+    assert [x.code for x in f] == ["label_pct_basis"]
+    assert "Витамин C — 200% → 300%" in f[0].message and "Цинк — 125% → 100%" in f[0].message
+    bad = analyze(product_from_text("Состав:\nВитамин C | 180 мг | 225%"))                     # ни от одного основания
+    assert any(f.code == "label_pct_mismatch:vit_c" and "300%" in f.message for f in bad.findings)
+    kid = analyze(product_from_text("Состав:\nВитамин C | 50 мг | 83%", label_text="Детям с 3 до 6 лет по 1 таблетке"))
+    assert [f.code for f in kid.findings if f.code.startswith("label_pct_")] == ["label_pct_basis"]   # 50 мг детям 3–6 лет — не 83%
 
 
 def test_label_pct_required():

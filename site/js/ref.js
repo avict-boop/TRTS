@@ -115,6 +115,7 @@
     kids.push(table(
       row("Группа", n.group),
       row("Адекватный уровень (АУП)", n.adequate_by_sex ? bySex(n.adequate_by_sex) : n.adequate != null ? `${fmt(n.adequate)} ${u} в сутки` : "не установлен"),
+      row("Для % на этикетке (ТР ТС 022, прил. 2)", d.rules.label_reference && d.rules.label_reference.values[n.id] != null ? `${fmt(d.rules.label_reference.values[n.id])} ${u}` : null),
       row("Верхний допустимый уровень (ВДУ)", n.upper_by_sex ? bySex(n.upper_by_sex) : n.upper != null ? `${fmt(n.upper)} ${u} в сутки` : "не установлен"),
       row("ВДУ в СПП для спортсменов", n.upper_sport ? `${fmt(n.upper_sport)} ${u}` : null),
       row("Ограничение", n.sport_only ? "только в специализированной продукции для питания спортсменов" : null),

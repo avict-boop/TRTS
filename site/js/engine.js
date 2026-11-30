@@ -610,6 +610,7 @@
           add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
             "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
         cur = sources(p.ingredients);
+        pctBasis = new Map();
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
           checkProhibited(ing, add, actives);
@@ -618,6 +619,7 @@
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount, aud);
         }
         for (const g of cur.groups.values()) checkDose(g, p, add, nutrientsOut, aud);
+        reportPctBasis(add);
         checkFullText(p, add, findings);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
         else add("info", "label_missing", "Текст этикетки не передан — проверка маркировки не выполнялась");
@@ -768,33 +770,24 @@
       }
       const e = cur.src.get(ing) || { v: value, lo: value, hi: value, salt: null, role: "count", n };
       const loV = e.lo, hiV = e.hi;
-      if (ing.label_pct && n.adequate) {
-        // АУП может различаться для мужчин и женщин (селен, железо) — берём ближайший
-        const levels = n.adequate_by_sex ? Object.values(n.adequate_by_sex) : [n.adequate];
+      const [legal, other] = pctRefs(n, aud);
+      if (ing.label_pct && legal.length) {
+        // основание для % — см. pctRefs; для сверки числа с фото годится любое из оснований (и устаревшее)
         const near = (x) => Math.min(Math.max(x, loV), hiV);   // ближайшее к x количество вещества (для соли — диапазон)
-        const expected = levels.map((a) => (ing.label_pct / 100) * a)
+        const expected = [...legal, ...other].map(([a]) => (ing.label_pct / 100) * a)
           .reduce((best, x) => (Math.abs(near(x) - x) / x < Math.abs(near(best) - best) / best ? x : best));
         const dev = Math.abs(near(expected) - expected) / expected;
-        log(`  сверка с % АУП на этикетке: ${ing.label_pct}% → ≈${expected} ${n.unit}, распознано ${loV}–${hiV} (расхождение ${Math.round(dev * 100)}%)`);
+        log(`  сверка с % на этикетке: ${ing.label_pct}% → ≈${expected} ${n.unit}, распознано ${loV}–${hiV} (расхождение ${Math.round(dev * 100)}%)`);
         if (e.salt && e.salt.fraction && dev > OCR_CHECK_TOLERANCE && Math.abs(value - expected) / expected <= 0.05)
           add("warning", `label_pct_salt:${n.id}`,
-            `«${ing.name}»: ${ing.label_pct}% АУП на этикетке посчитаны от массы соли (${fmt(ing.amount)} ${ing.unit}), ` +
+            `«${ing.name}»: ${ing.label_pct}% на этикетке посчитаны от массы соли (${fmt(ing.amount)} ${ing.unit}), ` +
             `а не от количества вещества «${n.name}» (${amountRange(loV, hiV, n.unit, true)}). % нужно пересчитать`,
             { ingredient: ing.name, basis: SALT_BASIS });
         else if (dev > OCR_CHECK_TOLERANCE)
           add("warning", `amount_check:${n.id}`,
             `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
             `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
-        else if (loV === hiV) {
-          // количество верное, а % на этикетке посчитан от другого (устаревшего) АУП
-          const level = (expected * 100) / ing.label_pct, real = (100 * loV) / level, mm = rules.label_pct_mismatch;
-          if (Math.abs(real - ing.label_pct) >= mm.min_points && Math.abs(real - ing.label_pct) / real > mm.min_relative)
-            add("warning", `label_pct_mismatch:${n.id}`,
-              `${n.name}: на этикетке ${fmt(ing.label_pct)}% АУП, а по действующим нормам ` +
-              `${fmt(ing.amount)} ${ing.unit} — это ${Math.round(real)}% АУП (АУП ${fmt(level)} ${n.unit}). ` +
-              "Вероятно, на этикетке использован устаревший АУП — % нужно пересчитать",
-              { ingredient: ing.name, basis: mm.basis });
-        }
+        else if (loV === hiV) checkLabelPct(n, ing, loV, legal, other, add);
       }
       if (e.salt) checkSalt(n, ing, e, add);
       if (e.role !== "count") {
@@ -804,6 +797,56 @@
       }
       if (!cur.groups.has(n.id)) cur.groups.set(n.id, { n, items: [] });
       cur.groups.get(n.id).items.push(e);
+    }
+    /** От чего считать «% от суточной потребности» на этикетке БАД (ТР ТС 022, ст. 4.9, п. 9–10) — как _pct_refs в analyzer.py. */
+    function pctRefs(n, aud) {
+      const tr = rules.label_reference.values[n.id];
+      const aup = n.adequate_by_sex ? Object.values(n.adequate_by_sex) : n.adequate ? [n.adequate] : [];
+      let child = [];
+      const norms = aud.kind === "child" ? special.child_norms[n.id] : null;
+      if (norms) {
+        const a = aud.min_age, b = aud.max_age;
+        const groups = a < 3 ? ["1-2"] : Object.keys(CHILD_GROUPS).filter((g) => CHILD_GROUPS[g][0] < b && CHILD_GROUPS[g][1] > a);
+        child = groups.filter((g) => g in norms).map((g) => [norms[g], "basis_child"]);
+      }
+      const trs = tr ? [[tr, "basis"]] : [], aups = aup.map((v) => [v, "basis_aup"]);
+      const legal = child.length ? child : trs.length ? trs : aups;
+      return [legal, [...trs, ...aups].filter((r) => !legal.some((l) => l[0] === r[0] && l[1] === r[1]))];
+    }
+    /** % на этикетке против основания по ТР ТС 022 (количество распознано верно — проверено выше). */
+    function checkLabelPct(n, ing, amount, legal, other, add) {
+      const mm = rules.label_pct_mismatch, p = ing.label_pct;
+      const fits = (ref) => { const real = (100 * amount) / ref; return Math.abs(real - p) < mm.min_points || Math.abs(real - p) / real <= mm.min_relative; };
+      if (legal.some(([a]) => fits(a))) return;
+      const [ref, key] = legal.reduce((best, r) => (Math.abs((100 * amount) / r[0] - p) < Math.abs((100 * amount) / best[0] - p) ? r : best));
+      const real = (100 * amount) / ref;
+      const what = { basis: "средней суточной потребности по прил. 2 ТР ТС 022",
+        basis_aup: "АУП по прил. 5 Решения № 299 (в прил. 2 ТР ТС 022 этого вещества нет)",
+        basis_child: "суточной потребности детей этого возраста (продукция для детей)" }[key];
+      const used = other.find(([a]) => fits(a));
+      if (used) {
+        // посчитано от другого основания (обычно АУП Решения № 299) — одно замечание на все вещества, см. reportPctBasis
+        const k = used[1] + "|" + key;
+        if (!pctBasis.has(k)) pctBasis.set(k, []);
+        pctBasis.get(k).push(`${n.name} — ${fmt(p)}% → ${Math.round(real)}%`);
+        return;
+      }
+      add("warning", `label_pct_mismatch:${n.id}`,
+        `${n.name}: на этикетке ${fmt(p)}%, а ${fmt(ing.amount)} ${ing.unit} — это ${Math.round(real)}% ${what} (${fmt(ref)} ${n.unit}). % нужно пересчитать`,
+        { ingredient: ing.name, basis: mm[key] });
+    }
+    let pctBasis = new Map();
+    function reportPctBasis(add) {
+      const mm = rules.label_pct_mismatch;
+      const src = { basis: "средней суточной потребности по прил. 2 ТР ТС 022", basis_aup: "АУП по прил. 5 Решения № 299" };
+      const need = { basis: "средняя суточная потребность по прил. 2 ТР ТС 022",
+        basis_child: "суточная потребность детей этого возраста (продукция для детей, п. 9, абз. 2)" };
+      for (const [k, rows] of pctBasis) {
+        const [used, key] = k.split("|");
+        add("warning", "label_pct_basis",
+          `% от суточной потребности на этикетке посчитаны от ${src[used]}. По ТР ТС 022, ст. 4.9, п. 9–10 основание — ` +
+          `${need[key]}; правильные значения: ${rows.join("; ")}`, { basis: mm[key] });
+      }
     }
     /** Масса соли вместо массы вещества: пересчитать по доле; если рядом указан пересчёт — сверить. */
     function checkSalt(n, ing, e, add) {

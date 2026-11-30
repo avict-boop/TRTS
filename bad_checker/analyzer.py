@@ -354,6 +354,7 @@ class Analyzer:
                 "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
         self._src = self._sources(product.ingredients)
         self._groups: dict[str, dict] = {}
+        self._pct_basis: dict[tuple, list] = {}
         for ing in product.ingredients:
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
             self._check_prohibited(ing, report)
@@ -363,6 +364,7 @@ class Analyzer:
             self._check_nutrient(ing, product, report)
         for g in self._groups.values():
             self._check_dose(g, product, report)
+        self._report_pct_basis(report)
 
         self._check_full_text(product, report)
         if product.label_text:
@@ -442,6 +444,62 @@ class Analyzer:
         self._has_child = {id(ings[i]) for i in range(len(ings) - 1)
                            if ings[i].amount is not None and self._child_row(ings[i + 1]) and find_nutrient(ings[i + 1].name)}
         return src
+
+    def _pct_refs(self, nutrient: dict) -> tuple[list, list]:
+        """От чего считать «% от суточной потребности» на этикетке БАД (ТР ТС 022, ст. 4.9, п. 9–10).
+
+        legal — основание по регламенту: продукция для детей — потребность этой возрастной группы (п. 9, абз. 2);
+        иначе — средняя суточная потребность по прил. 2 ТР ТС 022; вещества нет в прил. 2 — АУП прил. 5 Решения № 299.
+        other — другие встречающиеся основания (чтобы объяснить, от чего посчитан % на этикетке)."""
+        aud = getattr(self, "_aud", {"kind": "adult"})
+        tr = _RULES["label_reference"]["values"].get(nutrient["id"])
+        aup = list((nutrient.get("adequate_by_sex") or {}).values()) or ([nutrient["adequate"]] if nutrient.get("adequate") else [])
+        child = []
+        norms = _SPECIAL["child_norms"].get(nutrient["id"]) if aud["kind"] == "child" else None
+        if norms:
+            a, b = aud["min_age"], aud["max_age"]
+            groups = ["1-2"] if a < 3 else [g for g, (lo, hi) in CHILD_GROUPS.items() if lo < b and hi > a]
+            child = [(norms[g], "basis_child") for g in groups if g in norms]
+        trs = [(tr, "basis")] if tr else []
+        aups = [(v, "basis_aup") for v in aup]
+        legal = child or trs or aups
+        return legal, [r for r in trs + aups if r not in legal]
+
+    def _check_label_pct(self, nutrient, ing, amount, legal, other, report) -> None:
+        """% на этикетке против основания по ТР ТС 022 (количество распознано верно — проверено выше)."""
+        mm = _RULES["label_pct_mismatch"]
+        p = ing.label_pct
+        fits = lambda ref: (lambda real: abs(real - p) < mm["min_points"] or abs(real - p) / real <= mm["min_relative"])(100 * amount / ref)
+        if any(fits(a) for a, _ in legal):
+            return
+        ref, key = min(legal, key=lambda r: abs(100 * amount / r[0] - p))
+        real = 100 * amount / ref
+        unit = nutrient["unit"]
+        what = {"basis": "средней суточной потребности по прил. 2 ТР ТС 022",
+                "basis_aup": "АУП по прил. 5 Решения № 299 (в прил. 2 ТР ТС 022 этого вещества нет)",
+                "basis_child": "суточной потребности детей этого возраста (продукция для детей)"}[key]
+        used = next(((a, k) for a, k in other if fits(a)), None)
+        if used:
+            # посчитано от другого основания (обычно АУП Решения № 299) — одно замечание на все вещества, см. _report_pct_basis
+            self._pct_basis.setdefault((used[1], key), []).append(f"{nutrient['name']} — {_fmt(p)}% → {round_half_up(real):g}%")
+            return
+        report.findings.append(Finding(
+            Level.WARNING, f"label_pct_mismatch:{nutrient['id']}",
+            f"{nutrient['name']}: на этикетке {_fmt(p)}%, а {_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}% "
+            f"{what} ({_fmt(ref)} {unit}). % нужно пересчитать",
+            ingredient=ing.name, basis=mm[key]))
+
+    def _report_pct_basis(self, report) -> None:
+        """% на этикетке посчитаны от другого основания, чем требует ТР ТС 022, ст. 4.9, п. 9–10 — одним замечанием."""
+        mm = _RULES["label_pct_mismatch"]
+        src = {"basis": "средней суточной потребности по прил. 2 ТР ТС 022", "basis_aup": "АУП по прил. 5 Решения № 299"}
+        need = {"basis": "средняя суточная потребность по прил. 2 ТР ТС 022",
+                "basis_child": "суточная потребность детей этого возраста (продукция для детей, п. 9, абз. 2)"}
+        for (used, key), rows in self._pct_basis.items():
+            report.findings.append(Finding(
+                Level.WARNING, "label_pct_basis",
+                f"% от суточной потребности на этикетке посчитаны от {src[used]}. По ТР ТС 022, ст. 4.9, п. 9–10 основание — "
+                f"{need[key]}; правильные значения: {'; '.join(rows)}", basis=mm[key]))
 
     def _check_salt(self, nutrient, ing, e, report) -> None:
         """Масса соли вместо массы вещества: пересчитать по доле; если рядом указан пересчёт — сверить."""
@@ -716,18 +774,18 @@ class Analyzer:
 
         e = getattr(self, "_src", {}).get(id(ing)) or {"v": value, "lo": value, "hi": value, "salt": None, "role": "count", "n": nutrient}
         lo_v, hi_v = e["lo"], e["hi"]
-        if ing.label_pct and nutrient["adequate"]:
-            # АУП может различаться для мужчин и женщин (селен, железо) — берём ближайший
-            levels = list((nutrient.get("adequate_by_sex") or {}).values()) or [nutrient["adequate"]]
+        legal, other = self._pct_refs(nutrient)
+        if ing.label_pct and legal:
+            # основание для % — см. _pct_refs; для сверки числа с фото годится любое из оснований (и устаревшее)
             near = lambda x: min(max(x, lo_v), hi_v)      # ближайшее к x количество вещества (для соли — диапазон)
-            expected = min((ing.label_pct / 100 * a for a in levels), key=lambda x: abs(near(x) - x) / x)
+            expected = min((ing.label_pct / 100 * a for a, _ in legal + other), key=lambda x: abs(near(x) - x) / x)
             dev = abs(near(expected) - expected) / expected
-            log.debug("  сверка с %% АУП на этикетке: %g%% → ≈%g %s, распознано %g–%g (расхождение %.0f%%)",
+            log.debug("  сверка с %% на этикетке: %g%% → ≈%g %s, распознано %g–%g (расхождение %.0f%%)",
                       ing.label_pct, expected, nutrient["unit"], lo_v, hi_v, dev * 100)
             if e["salt"] and e["salt"]["fraction"] and dev > OCR_CHECK_TOLERANCE and abs(value - expected) / expected <= 0.05:
                 report.findings.append(Finding(
                     Level.WARNING, f"label_pct_salt:{nutrient['id']}",
-                    f"«{ing.name}»: {ing.label_pct:g}% АУП на этикетке посчитаны от массы соли ({_fmt(ing.amount)} {ing.unit}), "
+                    f"«{ing.name}»: {ing.label_pct:g}% на этикетке посчитаны от массы соли ({_fmt(ing.amount)} {ing.unit}), "
                     f"а не от количества вещества «{nutrient['name']}» ({amount_range(lo_v, hi_v, nutrient['unit'], True)}). % нужно пересчитать",
                     ingredient=ing.name, basis=SALT_BASIS))
             elif dev > OCR_CHECK_TOLERANCE:
@@ -737,17 +795,7 @@ class Analyzer:
                     f"соответствуют ≈{_fmt(expected)} {nutrient['unit']}. Проверьте число на фото и исправьте текст",
                     ingredient=ing.name))
             elif lo_v == hi_v:
-                # количество верное, а % на этикетке посчитан от другого (устаревшего) АУП
-                level = expected * 100 / ing.label_pct   # АУП, ближайший к указанному на этикетке
-                real = 100 * lo_v / level
-                mm = _RULES["label_pct_mismatch"]
-                if abs(real - ing.label_pct) >= mm["min_points"] and abs(real - ing.label_pct) / real > mm["min_relative"]:
-                    report.findings.append(Finding(
-                        Level.WARNING, f"label_pct_mismatch:{nutrient['id']}",
-                        f"{nutrient['name']}: на этикетке {_fmt(ing.label_pct)}% АУП, а по действующим нормам "
-                        f"{_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}% АУП (АУП {_fmt(level)} {nutrient['unit']}). "
-                        "Вероятно, на этикетке использован устаревший АУП — % нужно пересчитать",
-                        ingredient=ing.name, basis=mm["basis"]))
+                self._check_label_pct(nutrient, ing, lo_v, legal, other, report)
         if e["salt"]:
             self._check_salt(nutrient, ing, e, report)
         if e["role"] != "count":
