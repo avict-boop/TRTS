@@ -62,7 +62,8 @@
         if (f) edits.push({ pos: k < 0 ? 0 : lineEnd(text, k), len: 0, s: "\n" + f, order: edits.length });
         continue;
       }
-      if (it.status !== "fail") continue;
+      if (it.status === "advice" && it.missing && it.fix && it.where !== "none") { /* вставить, как и ошибку */ }
+      else if (it.status !== "fail") continue;
       if (!it.missing || !it.fix || it.where === "none") { manual.push({ title: it.title, message: it.message, fix: it.fix }); continue; }
       let pos, s = fresh(it.fix);
       if (!s) continue;

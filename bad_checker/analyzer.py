@@ -276,7 +276,7 @@ class Analyzer:
             report.findings.append(Finding(
                 Level.INFO, "audience_sport",
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
-                "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 8"))
+                "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
         for ing in product.ingredients:
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
             self._check_prohibited(ing, report)
@@ -666,7 +666,7 @@ class Analyzer:
                 Level.INFO, f"low:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — {pct(res.pct_adequate)}% адекватного уровня (<15%); "
                 f"заявлять продукт «источником» этого вещества нельзя",
-                ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.4, п. 13; Приложение 2"))
+                ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)"))
 
     def _check_full_text(self, product: Product, report: Report) -> None:
         """Ищет запрещённые компоненты в тексте этикетки, если их нет в списке состава."""
@@ -719,7 +719,7 @@ class Analyzer:
                 report.findings.append(Finding(Level.WARNING, "label_pct", pct_rule["message"], basis=pct_rule["basis"]))
         if sport and not re.search(r"длительн\w* (применения|приема|курса)|продолжительн\w* (применения|приема|курса)|курс", text):
             report.findings.append(Finding(Level.WARNING, "label_sport_duration",
-                                           "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 8, п. 9"))
+                                           "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 7, п. 9"))
         self._check_sgr(label, report)
         for p in MEDICAL_CLAIMS:
             m = re.search(p, text)
@@ -740,7 +740,7 @@ class Analyzer:
                 report.findings.append(Finding(
                     Level.WARNING, "sgr_malformed",
                     f"Номер СГР «{bad}» не соответствует формату RU.77.99.11.003.R.000000.01.24",
-                    basis="Решение Комиссии ТС № 299, гл. I; ТР ТС 021/2011, ст. 24"))
+                    basis="ТР ТС 021/2011, ст. 24; форма свидетельства — Решение Коллегии ЕЭК от 30.06.2017 № 80 (с 01.06.2019, вместо формы из Решения Комиссии ТС № 299)"))
             return
         for n in numbers:
             problems = n.problems()

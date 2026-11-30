@@ -519,7 +519,7 @@
             `): применены требования к БАД для детей («${aud.evidence.slice(0, 60)}»)`, { basis: CHILD_BASIS });
         else if (aud.kind === "sport")
           add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
-            "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 8" });
+            "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
           checkProhibited(ing, add, actives);
@@ -765,7 +765,7 @@
         add("info", `low:${n.id}`,
           `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% адекватного уровня (<15%); ` +
           "заявлять продукт «источником» этого вещества нельзя",
-          { ingredient: ing.name, basis: "ТР ТС 022/2011, ст. 4.4, п. 13; Приложение 2" });
+          { ingredient: ing.name, basis: "ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)" });
     }
     function checkFullText(p, add, findings) {
       if (!p.label_text) return;
@@ -1009,7 +1009,8 @@
       const comp = p.ingredients.length ? normalize(p.ingredients.map((i) => i.raw || i.name).join(" ; ")) : t;
       const ctx = { country: null, foreign: false, raw: String(label || "") };
       return LC.items.map((item) => {
-        const res = skip.has(item.id) ? { status: "na" } : LT[item.type](item, t, comp, p, ctx);
+        let res = skip.has(item.id) ? { status: "na" } : LT[item.type](item, t, comp, p, ctx);
+        if (item.soft && res.status === "fail") res = { ...res, status: "advice" };   // документ не требует безусловно — рекомендация
         let msg = res.message;
         if (msg == null && ["fail", "advice", "manual", "info"].includes(res.status)) msg = item.message || "";
         return { id: item.id, group: item.group, title: item.title, status: res.status, message: msg || "", evidence: res.evidence || "",
@@ -1017,7 +1018,7 @@
           where: item.where || "none", verify: !!item.verify,
           // ответственность (КоАП РФ) — для ошибок и рекомендаций
           liability: ["fail", "advice"].includes(res.status) ? ("liability" in item ? item.liability : item.group !== "manual" ? LC.liability_default || "" : "") : "",
-          missing: res.status === "fail" && !!res.missing };   // сведений нет совсем — формулировку можно вставить в текст
+          missing: (res.status === "fail" || res.status === "advice") && !!res.missing };   // сведений нет совсем — формулировку можно вставить в текст
       });
     }
 
@@ -1044,7 +1045,7 @@
         if (!m) add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis });
       }
       if (sport && !/длительн[\p{L}]* (применения|приема|курса)|продолжительн[\p{L}]* (применения|приема|курса)|курс/u.test(t))
-        add("warning", "label_sport_duration", "Не указаны условия и длительность применения", { basis: "ТР ТС 027/2012, ст. 8, п. 9" });
+        add("warning", "label_sport_duration", "Не указаны условия и длительность применения", { basis: "ТР ТС 027/2012, ст. 7, п. 9" });
       checkSgr(label, add);
       for (const re of claims) {
         const m = re.exec(t);
@@ -1060,7 +1061,7 @@
       if (!numbers.length) {
         const bad = malformedSgr(label);
         if (bad) add("warning", "sgr_malformed", `Номер СГР «${bad}» не соответствует формату RU.77.99.11.003.R.000000.01.24`,
-          { basis: "Решение Комиссии ТС № 299, гл. I; ТР ТС 021/2011, ст. 24" });
+          { basis: "ТР ТС 021/2011, ст. 24; форма свидетельства — Решение Коллегии ЕЭК от 30.06.2017 № 80 (с 01.06.2019, вместо формы из Решения Комиссии ТС № 299)" });
         return;
       }
       for (const n of numbers) {

@@ -71,6 +71,8 @@ class LabelChecker:
         out = []
         for item in self.cfg["items"]:
             res = {"status": "na"} if item["id"] in skip else getattr(self, "_" + item["type"])(item, t, comp, product, ctx)
+            if item.get("soft") and res["status"] == "fail":   # документ не требует безусловно — рекомендация
+                res = {**res, "status": "advice"}
             msg = res.get("message")
             if msg is None and res["status"] in ("fail", "advice", "manual", "info"):
                 msg = item.get("message", "")
@@ -82,7 +84,7 @@ class LabelChecker:
                         "liability": (item["liability"] if "liability" in item else self.cfg.get("liability_default", "") if item["group"] != "manual" else "")
                         if res["status"] in ("fail", "advice") else "",
                         # сведений нет совсем — готовую формулировку можно вставить в текст этикетки
-                        "missing": res["status"] == "fail" and bool(res.get("missing"))})
+                        "missing": res["status"] in ("fail", "advice") and bool(res.get("missing"))})
         return out
 
     @staticmethod
