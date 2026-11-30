@@ -1,0 +1,113 @@
+  // ---------- отчёт: PDF / Word ---------------------------------------------------------
+  // iPhone (особенно сайт, установленный на экран «Домой») не даёт скачать файл, если между нажатием
+  // и сохранением прошло время. Поэтому файлы готовятся заранее, сразу после проверки, а по нажатию
+  // отдаются без ожидания: на iPhone — через системное меню «Поделиться» (там «Сохранить в Файлы»),
+  // на Android и компьютере — обычным скачиванием.
+  const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const MIME = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  let files = {};                         // kind → { promise, out: { blob, name, file, url } }
+  function resetFiles() {
+    for (const f of Object.values(files)) if (f.out) URL.revokeObjectURL(f.out.url);
+    files = {};
+  }
+  /** Подготовить файл (один раз на результат). */
+  function prepare(kind) {
+    if (files[kind]) return files[kind].promise;
+    const entry = files[kind] = {};
+    const forReport = report, t = performance.now();
+    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta()).then(({ blob, name }) => {
+      if (forReport !== report) throw new Error("Результат изменился — повторите");
+      const file = new File([blob], name, { type: MIME[kind] });
+      entry.out = { blob, name, file, url: URL.createObjectURL(file) };
+      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
+      return entry.out;
+    }).catch((e) => { delete files[kind]; throw e; });
+    return entry.promise;
+  }
+  /** Отдать готовый файл — вызывается прямо в обработчике нажатия, без ожидания. */
+  const KIND_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Excel", zip: "архив" };
+  async function deliver(kind, out, viaShare, st = $("export-status")) {
+    const canShareFile = navigator.canShare && navigator.share && navigator.canShare({ files: [out.file] });
+    if (canShareFile && (viaShare || IS_IOS || STANDALONE)) {
+      try {
+        await navigator.share({ files: [out.file], title: out.name });
+        dbg(`Отчёт ${kind.toUpperCase()} передан через «Поделиться»`);
+        return showExportDone(kind, out, "", st);
+      } catch (e) {
+        if (e && e.name === "AbortError") return showExportDone(kind, out, "", st);   // пользователь закрыл меню
+        dbg(`«Поделиться» недоступно (${e && e.name}): скачиваю обычным способом`, "warn");
+      }
+    }
+    const a = el("a", { href: out.url, download: out.name });
+    document.body.append(a); a.click(); a.remove();
+    dbg(`Отчёт ${kind.toUpperCase()}: скачивание ${out.name}`);
+    showExportDone(kind, out, `Сохранено: ${out.name}`, st);
+  }
+  /** Под кнопками — что произошло и запасная ссылка «Открыть», если файл не сохранился. */
+  function showExportDone(kind, out, msg, st = $("export-status")) {
+    const label = KIND_LABEL[kind] || "файл";
+    st.replaceChildren(...[msg ? el("span", {}, msg + ". ") : null,
+      el("a", { href: out.url, target: "_blank", rel: "noopener", download: IS_IOS ? null : out.name }, `Открыть ${label}`),
+      el("span", {}, IS_IOS ? " — если файл не сохранился: откройте и нажмите «Поделиться» → «Сохранить в Файлы»." : " — если файл не скачался.")].filter(Boolean));
+  }
+  async function exportReport(kind, viaShare = false) {
+    const st = $("export-status");
+    const ready = files[kind] && files[kind].out;
+    if (ready) return deliver(kind, ready, viaShare);              // файл уже готов — сразу, в рамках нажатия
+    const btns = [...document.querySelectorAll(".export-btns button")];
+    btns.forEach((b) => (b.disabled = true));
+    st.textContent = kind === "pdf" ? "Готовлю PDF…" : "Готовлю документ Word…";
+    try {
+      const out = await prepare(kind);
+      if (IS_IOS || STANDALONE) {
+        // после ожидания iPhone уже не считает действие нажатием пользователя — нужна ещё одна кнопка
+        st.replaceChildren(el("span", {}, "Файл готов. "), el("button", { type: "button", class: "btn primary small",
+          onclick: () => deliver(kind, out, viaShare) }, kind === "pdf" ? "Сохранить PDF" : "Сохранить Word"));
+        st.querySelector("button").focus();
+      } else deliver(kind, out, viaShare);
+    } catch (e) {
+      dbg(`Отчёт не создан: ${e.stack || e.message}`, "error");
+      st.textContent = ""; showError(e.message || String(e));
+    } finally { btns.forEach((b) => (b.disabled = false)); }
+  }
+  /** Сразу после проверки — подготовить PDF и Word в фоне, чтобы нажатие сохраняло мгновенно. */
+  function prefetchFiles() {
+    resetFiles();
+    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, "warn")); };
+    (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(go);
+  }
+
+  /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
+  function reportMarkdown() {
+    const out = [BadEngine.toMarkdown(report)];
+    const fx = fixedFor(report, lastProduct, labelTypos);
+    if (fx && fx.edits) out.push("", "## Исправленный текст этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
+      fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
+    if (fx && fx.manual.length) out.push("", "### Исправить вручную", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
+    if (aiText && aiText.data) {
+      const d = aiText.data;
+      out.push("", "## Проверка текста ИИ", "");
+      if (d.typos.length) out.push("**Опечатки:**", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""}`), "");
+      if (d.translation.length) out.push("**Перевод:**", ...d.translation.map((x) => `- ${x}`), "");
+      if (d.unclear.length) out.push("**Неясные формулировки:**", ...d.unclear.map((x) => `- ${x}`), "");
+      if (!d.typos.length && !d.translation.length && !d.unclear.length) out.push("Замечаний нет.");
+    }
+    const dbt = aiDoubts();
+    if (dbt.length) out.push("", "## Сомнения ИИ при распознавании", "", ...dbt.map((x) => `- ${x}`));
+    return out.join("\n");
+  }
+  async function shareReport() {
+    if (navigator.share && navigator.canShare) return exportReport("pdf", true);
+    const md = reportMarkdown();
+    try {
+      await navigator.clipboard.writeText(md);
+      showError(""); $("export-status").textContent = "Отчёт скопирован в буфер обмена.";
+    } catch { downloadReport(); }
+  }
+  function downloadReport() {
+    const a = el("a", { href: URL.createObjectURL(new Blob([reportMarkdown()], { type: "text/markdown" })),
+      download: "анализ-бад.md" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }

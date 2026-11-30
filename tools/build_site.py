@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def build(dest: Path) -> Path:
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(ROOT / "site", dest)
+    # части интерфейса (site/js/app/*.js) уже собраны в js/app.js (tools/build_app.py) — на сайт не нужны
+    shutil.copytree(ROOT / "site", dest, ignore=lambda d, names: ["app"] if Path(d) == ROOT / "site" / "js" else [])
     (dest / "data").mkdir(exist_ok=True)
     for f in (ROOT / "bad_checker" / "data").glob("*.json"):
         shutil.copy2(f, dest / "data" / f.name)

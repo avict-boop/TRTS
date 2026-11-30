@@ -1,3 +1,5 @@
+/* Сгенерировано tools/build_app.py из site/js/app/*.js — не править вручную: правьте части. */
+// ===== 00-core.js =====
 /* Интерфейс анализатора БАД: фото → распознавание ИИ (анкета) → проверка (engine.js). */
 (function () {
   "use strict";
@@ -12,7 +14,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-11-30.3";
+  const APP_VERSION = "2026-11-30.4";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -74,7 +76,7 @@
     $("err").replaceChildren(msg ? el("div", { class: "error" }, msg) : "");
     if (msg) $("err").scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" });
   }
-
+// ===== 10-recognition.js =====
   // ---------- распознавание фото ---------------------------------------------
 
   /** Метка ориентации EXIF из JPEG (1 — без поворота, 6 — повернуть на 90°, 3 — 180°, 8 — 270°). Только для журнала. */
@@ -532,7 +534,7 @@
       showError(`Не удалось прочитать «${f.name}»: ${e.message}`);
     }
   }
-
+// ===== 20-look.js =====
   // ---------- шаги: источник → инструмент → проверка текста → результат -----------------
   // ---------- оформление: цветовая схема и тема (css/palettes.css) -----------------------------
   const PALETTES = ["navy", "indigo", "graphite", "green"];
@@ -584,7 +586,7 @@
   $("set-intro").addEventListener("click", openIntro);
   // не в автотестах (браузер под управлением программы) и не по ссылке-приглашению синхронизации
   if (!store.get("introSeen", false) && !navigator.webdriver && !/sync=|debug/.test(location.hash)) setTimeout(openIntro, 400);
-
+// ===== 30-history.js =====
   // ---------- каркас приложения: верхняя панель, разделы, история ---------------------------
   const EMPTY_RESULT = $("result").innerHTML;
   const APP = window.APP = {
@@ -919,7 +921,7 @@
     $("result").prepend(el("div", { class: "stale-note", role: "status" }, "Данные изменены — результат ниже устарел. ",
       el("button", { type: "button", class: "btn primary small", onclick: () => $("go").click() }, "Проверить заново")));
   });
-
+// ===== 40-wizard.js =====
   // ---------- просмотр фото: сверить цифры с распознанным ---------------------------------
   let zoom = 1;
   function setZoom(z, cx = 0.5, cy = 0.5) {
@@ -1160,7 +1162,7 @@
       "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
       "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.");
   });
-
+// ===== 50-review.js =====
   // ---------- шаг 3: распознанное в виде таблицы и разделов -------------------------------
   const UNITS = ["мг", "мкг", "г", "МЕ", "КОЕ"];
   const HEADER_RE = /^\s*([A-Za-zА-ЯЁа-яё][^:]{1,60}?)\s*:\s*(.*)$/u;
@@ -1387,7 +1389,7 @@
     checkRegistry(report, product);
   }
   $("go").addEventListener("click", run);
-
+// ===== 60-result.js =====
   // ---------- СГР: Единый реестр ЕАЭС ------------------------------------------------------
   // Реестр (nsi.eaeunion.org) не отвечает на запросы из браузера с чужого сайта, поэтому запрос идёт через
   // свой сервер (/api/registry) или прокси (rules.json → registry.proxy_url). Без них — ссылка для ручной проверки.
@@ -1824,6 +1826,7 @@
     const fx = BadLabelFix.build(product.label_text, r.label_checks, { ingredients: product.ingredients, typos });
     return fx.edits ? fx.plain : "";
   }
+// ===== 70-export.js =====
   // ---------- отчёт: PDF / Word ---------------------------------------------------------
   // iPhone (особенно сайт, установленный на экран «Домой») не даёт скачать файл, если между нажатием
   // и сохранением прошло время. Поэтому файлы готовятся заранее, сразу после проверки, а по нажатию
@@ -1937,7 +1940,7 @@
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
-
+// ===== 80-api.js =====
   // ---------- для пакетной проверки (js/batch.js) -----------------------------------------
   /** Текст этикетки → продукт и результат проверки (название — из «…» на этикетке или имени файла). */
   async function analyzeText(text, { name } = {}) {

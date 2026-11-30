@@ -1,0 +1,457 @@
+  // ---------- распознавание фото ---------------------------------------------
+
+  /** Метка ориентации EXIF из JPEG (1 — без поворота, 6 — повернуть на 90°, 3 — 180°, 8 — 270°). Только для журнала. */
+  async function exifOrientation(file) {
+    try {
+      const v = new DataView(await file.slice(0, 128 * 1024).arrayBuffer());
+      if (v.getUint16(0) !== 0xffd8) return null;
+      for (let off = 2; off + 4 < v.byteLength;) {
+        const marker = v.getUint16(off), len = v.getUint16(off + 2);
+        if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) {
+          const t = off + 10, le = v.getUint16(t) === 0x4949;
+          const ifd = t + v.getUint32(t + 4, le), n = v.getUint16(ifd, le);
+          for (let i = 0; i < n; i++) {
+            const e = ifd + 2 + i * 12;
+            if (v.getUint16(e, le) === 0x0112) return v.getUint16(e + 8, le);
+          }
+          return null;
+        }
+        off += 2 + len;
+      }
+    } catch { /* не JPEG или повреждён */ }
+    return null;
+  }
+
+  /** Открыть фото. <img> учитывает EXIF-поворот во всех современных браузерах (в отличие от createImageBitmap в Safari). */
+  async function loadBitmap(file) {
+    const orient = await exifOrientation(file);
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = url;
+      await img.decode();
+      dbg(`Фото открыто: ${img.naturalWidth}×${img.naturalHeight}, EXIF-ориентация ${orient ?? "нет"}`);
+      return img;
+    } catch (e) {
+      dbg(`Не удалось открыть фото через <img> (${e.message}) — пробую createImageBitmap`, "warn");
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => null);
+      if (bmp) return bmp;
+      const heic = /hei[cf]/i.test(file.type || file.name || "");
+      throw new Error(heic ? "Этот браузер не умеет открывать фото HEIC. Сохраните фото как JPEG или сделайте снимок кнопкой «Сфотографировать»."
+        : "Не удалось открыть фото. Попробуйте другое фото или формат JPEG/PNG.");
+    }
+  }
+  const imgW = (img) => img.naturalWidth || img.width, imgH = (img) => img.naturalHeight || img.height;
+
+  /** Найти светлую область с текстом (наклейку) — тот же алгоритм, что find_label_box в ocr.py. */
+  function findLabelBox(img) {
+    const k0 = Math.min(1, 400 / Math.max(imgW(img), imgH(img)));
+    const w = Math.max(1, Math.round(imgW(img) * k0)), h = Math.max(1, Math.round(imgH(img) * k0));
+    const c = el("canvas"); c.width = w; c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+    let lo = 255, hi = 0;
+    for (let i = 0; i < w * h; i++) {
+      const v = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
+      g[i] = v; if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    const thr = lo + (hi - lo) * 0.66, rows = [], cols = [];
+    for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) n += g[y * w + x] > thr; if (n / w > 0.45) rows.push(y); }
+    for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < h; y++) n += g[y * w + x] > thr; if (n / h > 0.45) cols.push(x); }
+    if (!rows.length || !cols.length) { dbg("Светлая область не найдена — обрезка не нужна"); return null; }
+    const k = imgW(img) / w;
+    const box = [Math.floor(cols[0] * k), Math.floor(rows[0] * k),
+      Math.ceil((cols[cols.length - 1] + 1) * k), Math.ceil((rows[rows.length - 1] + 1) * k)];
+    const share = ((box[2] - box[0]) * (box[3] - box[1])) / (imgW(img) * imgH(img));
+    if (!(share > 0.12 && share < 0.92)) {
+      dbg(`Светлая область ${box.join(",")} занимает ${Math.round(share * 100)}% фото — обрезка не делается`);
+      return null;
+    }
+    dbg(`Найдена этикетка: x ${box[0]}–${box[2]}, y ${box[1]}–${box[3]} (${Math.round(share * 100)}% площади фото)`);
+    return box;
+  }
+
+  const letters = (t) => (t.match(/\p{L}/gu) || []).length;
+  const MIN_LETTERS = 80; // меньше — считаем, что текст не распознан, и пробуем по-другому
+
+  /** Распознать одно фото выбранным способом → { text, note }. Без привязки к экрану. */
+  async function ocrToText(file, mode, ui) {
+    const status = { set textContent(v) { ui.status(v); } };
+    const t0 = performance.now();
+    const r = mode === "server" ? await recognizeServer(file, status) : await recognizeAI(file, status);
+    dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
+    dbg(`Текст от ИИ:\n${r.text}`);
+    return r;
+  }
+
+  /** Шаг 2 мастера: распознать выбранное фото и перейти к проверке текста. */
+  async function recognize(file) {
+    const status = $("ocr-status"), bar = $("ocr-progress"), fill = bar.firstElementChild;
+    const btn = $("recognize-btn");
+    btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
+    const mode = recogMode();
+    bar.hidden = true; fill.style.width = "0%";
+    status.textContent = "Готовлю фото…";
+    try {
+      if (mode === "ai") {
+        try {
+          const ex = await extractWithAI({ files: [file] }, status);
+          store.set("recogChosen", true);
+          status.textContent = ex.note;
+          await toReviewAI(ex);
+          return;
+        } catch (e) {
+          if (e.needKey || !e.aiLog || !e.parse) throw e;
+          dbg("ИИ не вернул анкету — распознаю старым способом (переписать текст) и разбираю правилами", "warn");
+        }
+      }
+      const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
+      store.set("recogChosen", true);
+      status.textContent = r.note;
+      toReview(r.text, r.note);
+    } catch (e) {
+      status.textContent = "";
+      dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
+      showError(e.message || String(e));
+      if (e.needKey) { $("ai-key").scrollIntoView({ block: "center" }); $("ai-key").focus({ preventScroll: true }); }
+    } finally {
+      setTimeout(() => { bar.hidden = true; }, 600);
+      btn.disabled = false; btn.textContent = "Распознать";
+    }
+  }
+
+  // ---------- распознавание через ИИ (OpenRouter) ------------------------------------
+  // Модель только переписывает текст этикетки (инструкция — rules.json → ai_ocr.prompt);
+  // проверку делает engine.js по справочникам. Ключ хранится только в localStorage этого браузера.
+  const OPENROUTER = "https://openrouter.ai/api/v1";
+  let RULES = null, serverVision = null;
+  // правила уже загружены вместе со справочниками (dataReady) — второй запрос не нужен
+  dataReady.then(() => { RULES = window.BAD.data.rules; initModels(); }).catch(() => {});
+
+  // распознавание — только ИИ (OpenRouter или сервер приложения); «На устройстве» убрано: таблицы этикеток читались с ошибками
+  function recogMode() { return document.querySelector('input[name="recog"]:checked')?.value || "ai"; }
+  function applyRecogMode() {
+    const mode = recogMode();
+    store.set("recog", mode);
+    $("ai-settings").hidden = mode !== "ai";
+    $("privacy").textContent = mode === "server" ? "Фото отправляются для распознавания на сервер приложения (и провайдеру модели ИИ)."
+      : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
+    dbg(`Способ распознавания: ${mode === "server" ? "ИИ на сервере" : "ИИ через OpenRouter"}`);
+  }
+  for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", () => { store.set("recogChosen", true); applyRecogMode(); });
+  $("ai-key").value = store.get("aiKey", "");
+  // Ключ сохраняется сразу при вводе (не только при уходе из поля) — вводить его нужно один раз в браузере
+  $("ai-key").addEventListener("input", () => store.set("aiKey", $("ai-key").value.trim()));
+  $("ai-key").addEventListener("change", () => { store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`); });
+  $("ai-model").addEventListener("change", () => { store.set("aiModel", $("ai-model").value); dbg(`Модель: ${$("ai-model").value}`); });
+  {
+    const saved = store.get("recog", "ai");
+    const radio = (saved !== "local" && $("recog-" + saved)) || $("recog-ai");
+    radio.checked = true;
+    applyRecogMode();
+  }
+  // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
+  fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+    if (h && h.registry && h.registry.available) { serverApi = "api"; dbg("Сервер приложения: реестр СГР и синхронизация истории доступны"); syncSoon(); if (APP.view === "history") renderHistory(); }
+    if (h && h.vision && h.vision.available) {
+      serverVision = h.vision;
+      $("recog-server-wrap").hidden = false;
+      dbg(`Сервер умеет распознавать через ИИ (модель ${h.vision.model})`);
+      if (store.get("recog", null) == null || store.get("recog") === "server") { $("recog-server").checked = true; applyRecogMode(); }
+    }
+  }).catch(() => {});
+
+  async function initModels() {
+    const cfg = RULES.ai_ocr, sel = $("ai-model");
+    const wanted = store.get("aiModel", cfg.default_model);
+    // полный список OpenRouter — около 800 КБ; храним только модели с изображениями (несколько КБ) и обновляем раз в сутки
+    const cached = store.get("aiModels", null);
+    let models = cached && Array.isArray(cached.list) ? cached.list : [];
+    if (!cached || Date.now() - cached.t > 864e5 || !models.length) {
+      try {
+        const t = performance.now();
+        const res = await fetch(`${OPENROUTER}/models`);
+        const all = (await res.json()).data || [];
+        models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"))
+          .map((m) => ({ id: m.id, name: m.name, created: m.created, pricing: m.pricing ? { prompt: +m.pricing.prompt, completion: +m.pricing.completion } : null }));
+        store.set("aiModels", { t: Date.now(), list: models });
+        dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс), сохранено на сутки`);
+      } catch (e) {
+        dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
+      }
+    } else dbg(`OpenRouter: список моделей из памяти браузера (${models.length}, обновится через сутки)`);
+    const rank = (id) => { const i = cfg.preferred_models.findIndex((p) => id === p || id.startsWith(p)); return i < 0 ? 99 : i; };
+    models.sort((a, b) => rank(a.id) - rank(b.id) || (b.created || 0) - (a.created || 0));
+    if (!models.some((m) => m.id === wanted)) models.unshift({ id: wanted, name: wanted });
+    const price = (m) => m.pricing ? ` — $${(m.pricing.prompt * 1e6).toFixed(2)} / $${(m.pricing.completion * 1e6).toFixed(2)} за 1 млн токенов` : "";
+    sel.replaceChildren(...models.map((m) => {
+      const o = el("option", { value: m.id }, `${m.name || m.id}${price(m)}`);
+      if (m.id === wanted) o.selected = true;
+      return o;
+    }));
+  }
+
+  /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
+  /** Фото для ИИ: обрезка по этикетке и уменьшение до max_image_side. Длинный скриншот (страница сайта) сжимать нельзя —
+      мелкий текст станет нечитаемым; его режем на части по высоте с перекрытием и отправляем все части одним запросом. */
+  async function prepareImageForAI(file, useCrop = true) {
+    const img = await loadBitmap(file);
+    dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
+    const found = useCrop ? findLabelBox(img) : null;
+    const box = found || [0, 0, imgW(img), imgH(img)];
+    const cw = box[2] - box[0], ch = box[3] - box[1];
+    const side = RULES.ai_ocr.max_image_side, cfg = RULES.ai_ocr.tiles;
+    const render = (sx, sy, sw, sh, k) => {
+      const c = el("canvas"); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, box[0] + sx, box[1] + sy, sw, sh, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality);
+    };
+    if (!found && ch / cw > cfg.min_ratio) {
+      // масштаб: ширина части до cfg.width; если частей нужно больше cfg.max — уменьшаем ровно до покрытия всей высоты
+      const fit = side * ((cfg.max - 1) * (1 - cfg.overlap) + 1) / ch;
+      const k = Math.min(1, cfg.width / cw, fit), tileH = Math.floor(side / k), step = Math.floor(tileH * (1 - cfg.overlap));
+      const n = Math.max(1, Math.ceil((ch - tileH) / step) + 1);
+      if (n > 1) {
+        const urls = [];
+        for (let i = 0; i < n; i++) {
+          const y = Math.min(i * step, ch - tileH);
+          urls.push(render(0, y, cw, tileH, k));
+        }
+        dbg(`Для ИИ: длинный скриншот ${cw}×${ch} — ${n} частей ${Math.round(cw * k)}×${Math.round(tileH * k)}, перекрытие ${Math.round(cfg.overlap * 100)}%, ` +
+          `${Math.round(urls.reduce((sum, u) => sum + u.length, 0) * 3 / 4 / 1024)} КБ`);
+        return { url: urls, cropped: false };
+      }
+    }
+    const k = Math.min(1, side / Math.max(cw, ch));
+    const url = render(0, 0, cw, ch, k);
+    dbg(`Для ИИ: ${found ? "обрезка" : "всё фото"}, ${Math.round(cw * k)}×${Math.round(ch * k)}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
+    return { url, cropped: !!found };
+  }
+
+  const AI_ERRORS = {
+    401: "Неверный или отозванный ключ OpenRouter.",
+    402: "На счёте OpenRouter недостаточно средств.",
+    403: "OpenRouter отказал в доступе: ключ ограничен или модель недоступна.",
+    404: "Модель не найдена — выберите другую.",
+    408: "OpenRouter: превышено время ожидания.",
+    429: "Слишком много запросов к OpenRouter — повторите через минуту.",
+  };
+
+  async function recognizeAI(file, status) {
+    await dataReady;
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
+    const key = $("ai-key").value.trim();
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше."), { needKey: true });
+    const model = $("ai-model").value || RULES.ai_ocr.default_model;
+    let img = await prepareImageForAI(file);
+    let r = await callAI(key, model, img.url, status);
+    if (letters(r.text) < MIN_LETTERS && img.cropped) {
+      dbg(`ИИ вернул мало текста (${letters(r.text)} букв) — повторяю со всем фото`, "warn");
+      status.textContent = "Мало текста — повторяю со всем фото…";
+      img = await prepareImageForAI(file, false);
+      const r2 = await callAI(key, model, img.url, status);
+      if (letters(r2.text) > letters(r.text)) r = r2;
+    }
+    if (letters(r.text) < 15) throw new Error("ИИ не нашёл текста на фото. Проверьте, что этикетка в кадре и читается, или выберите другую модель.");
+    return r;
+  }
+
+  async function callAI(key, model, image, status) {
+    status.textContent = "Распознаю с помощью ИИ… (обычно 5–20 секунд)";
+    dbg(`=== Распознавание ИИ: модель ${model} ===`);
+    const t = performance.now();
+    let res;
+    try {
+      res = await fetch(`${OPENROUTER}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" },
+        body: JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
+          { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
+          ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }),
+      });
+    } catch (e) {
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
+    }
+    const bodyText = await res.text();
+    dbg(`OpenRouter: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
+    let data = null;
+    try { data = JSON.parse(bodyText); } catch { /* не JSON */ }
+    if (!res.ok || !data || data.error) {
+      dbg(`Ответ OpenRouter с ошибкой: ${bodyText.slice(0, 600)}`, "error");
+      throw new Error(AI_ERRORS[res.status] || `OpenRouter: ${data?.error?.message || `ошибка ${res.status}`}`);
+    }
+    const u = data.usage || {};
+    dbg(`Модель ${data.model || model}: токены ${u.prompt_tokens} → ${u.completion_tokens}, стоимость $${u.cost ?? "?"}`);
+    let text = (data.choices?.[0]?.message?.content || "").trim();
+    const fence = text.match(/^```[\w-]*\n([\s\S]*?)\n?```$/);
+    if (fence) text = fence[1].trim();
+    dbg(`Ответ модели (${text.length} символов):\n${text}`);
+    return { text, note: `Распознано ИИ (${(data.model || model).split("/").pop()}, $${u.cost != null ? (+u.cost).toFixed(3) : "?"}).` };
+  }
+
+  // ---------- ИИ заполняет анкету (rules.json → ai_extract) — с подробным журналом для отладки ----------
+  /** POST к OpenRouter → { res, data, text, ms }. */
+  async function postAI(key, body) {
+    const t = performance.now();
+    let res;
+    try {
+      res = await fetch(`${OPENROUTER}/chat/completions`, { method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body: JSON.stringify(body) });
+    } catch (e) {
+      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* не JSON */ }
+    return { res, data, text, ms: Math.round(performance.now() - t) };
+  }
+  const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
+    `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;
+  /** Фото и тексты одного продукта → анкета. → { data, checks, log }. Журнал log — всё, что было отправлено и получено. */
+  async function extractWithAI({ files = [], texts = [], sides = null }, status) {
+    await dataReady;
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
+    const key = $("ai-key").value.trim();
+    if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter»."), { needKey: true });
+    const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
+    const images = [];
+    status.textContent = "Готовлю фото для ИИ…";
+    const sideNotes = [];
+    for (const [fi, f] of files.entries()) {
+      const img = await prepareImageForAI(f), urls = [].concat(img.url);
+      if (sides) sideNotes.push(`Изображение ${images.length + 1}${urls.length > 1 ? `–${images.length + urls.length}` : ""} — ${sides[fi] || "сторона упаковки"}`);
+      images.push(...urls);
+      log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
+        sent_kb: Math.round(urls.reduce((s, u) => s + u.length, 0) * 3 / 4 / 1024) });
+    }
+    const tilesNote = sides ? `${cfg.package_note}\n${sideNotes.join("\n")}`
+      : images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
+    if (sides) log.request.package_sides = sideNotes;
+    dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
+    status.textContent = sides ? `ИИ читает упаковку (${files.length} фото) и заполняет анкету… (обычно 30–90 секунд)`
+      : "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
+    // упаковка — текст всех сторон: ответ длиннее, лимит выше
+    let maxTokens = sides ? cfg.max_tokens_package || 20000 : cfg.max_tokens;
+    let strict = true;
+    const make = () => Object.assign(BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict), { max_tokens: maxTokens });
+    let body = make();
+    log.request.strict_schema = true; log.request.max_tokens = maxTokens;
+    let r = await postAI(key, body);
+    if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
+      dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
+      strict = false; body = make();
+      log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
+      r = await postAI(key, body);
+    }
+    // ответ обрезан по лимиту — один повтор с большим лимитом (иначе JSON анкеты не закончен)
+    const fin = (x) => x.data && x.data.choices && x.data.choices[0] && x.data.choices[0].finish_reason;
+    if (r.res.ok && fin(r) === "length" && maxTokens < (cfg.max_tokens_retry || 32000)) {
+      const was = maxTokens;
+      maxTokens = Math.min(cfg.max_tokens_retry || 32000, maxTokens * 2);
+      dbg(`ИИ: ответ обрезан по лимиту ${was} токенов — повторяю с лимитом ${maxTokens}`, "warn");
+      status.textContent = "Ответ ИИ оказался длинным — повторяю запрос с большим лимитом…";
+      log.request.retry_max_tokens = maxTokens;
+      r = await postAI(key, make());
+    }
+    const u = (r.data && r.data.usage) || {};
+    log.response = { http: r.res.status, ms: r.ms, model: r.data && r.data.model, provider: r.data && r.data.provider,
+      finish_reason: r.data && r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason,
+      prompt_tokens: u.prompt_tokens, completion_tokens: u.completion_tokens, cost: u.cost };
+    dbg(`ИИ: HTTP ${r.res.status} за ${r.ms} мс; модель ${log.response.model || model} (${log.response.provider || "?"}); токены ${u.prompt_tokens} → ${u.completion_tokens}; ` +
+      `стоимость $${u.cost ?? "?"}; завершение: ${log.response.finish_reason || "?"}`);
+    if (!r.res.ok || !r.data || r.data.error) {
+      dbg(`Ответ OpenRouter с ошибкой: ${r.text.slice(0, 800)}`, "error");
+      throw Object.assign(new Error(AI_ERRORS[r.res.status] || `OpenRouter: ${r.data?.error?.message || `ошибка ${r.res.status}`}`), { aiLog: log });
+    }
+    const content = r.data.choices?.[0]?.message?.content || "";
+    log.response.raw = content;
+    dbg(`ИИ: сырой ответ (${content.length} символов):\n${content}`);
+    if (log.response.finish_reason === "length") dbg("ИИ: ответ обрезан по лимиту токенов (max_tokens) — анкета может быть неполной", "warn");
+    const parsed = BadAIExtract.parseReply(content);
+    if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
+    if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");
+    const data = parsed.data;
+    log.data = data;
+    const checks = BadAIExtract.validate(data, cfg);
+    log.checks = checks;
+    dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
+      `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
+    for (const a of data.actives || [])
+      dbg(`  ИИ: «${a.name}» [${a.name_ru}] = ${a.amount ?? "—"} ${a.unit || ""}${a.alt ? ` (${a.alt})` : ""}${a.percent != null ? `, ${a.percent}% ${a.percent_basis}` : ""} ← «${a.evidence}»`);
+    dbg(`  ИИ: приём — ${data.dosing?.units_per_intake ?? "?"} × ${data.dosing?.intakes_per_day ?? "?"} в день (${data.dosing?.unit_name || "?"}), для: ${data.dosing?.audience || "—"} ← «${data.dosing?.evidence || ""}»`);
+    dbg(`  ИИ: количества указаны — ${data.amount_basis?.kind}${data.amount_basis?.units ? ` (${data.amount_basis.units} ед.)` : ""} ← «${data.amount_basis?.evidence || ""}»`);
+    for (const c of checks) dbg(`  проверка ответа ИИ [${c.level}] ${c.field}: ${c.message}`, c.level === "warning" ? "warn" : "info");
+    return { data, checks, log, note: aiNote(log) };
+  }
+  /** Анкета → продукт для движка (+ журнал сопоставления и сравнение с разбором правилами). */
+  function productFromAI(ex) {
+    const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
+    for (const l of p.log) dbg(`  → ${l}`);
+    const cmp = BadAIExtract.compareWithParser(p, engine.productFromText(ex.data.transcript || ""), engine);
+    dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
+    ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
+    ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,
+      ingredients: p.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) };
+    return p;
+  }
+
+  async function recognizeServer(file, status) {
+    status.textContent = "Распознаю с помощью ИИ на сервере…";
+    const { url: image } = await prepareImageForAI(file);
+    const t = performance.now();
+    const res = await fetch("api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image, recognizer: "ai", debug: true }) });
+    const data = await res.json().catch(() => ({}));
+    dbg(`Сервер: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
+    for (const line of data.debug_log || []) dbg(`[сервер] ${line}`);
+    if (!res.ok) throw new Error(data.error || `Ошибка сервера ${res.status}`);
+    return { text: data.ocr_text || "", note: `Распознано ИИ на сервере (${serverVision?.model || "модель сервера"}).` };
+  }
+
+  for (const id of ["camera", "gallery"]) {
+    $(id).addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      dbg(`Выбран файл (${id === "camera" ? "камера" : "файл"}): ${f ? `${f.name || "без имени"}, ${f.type || "тип неизвестен"}, ${(f.size / 1024).toFixed(0)} КБ` : "НЕТ ФАЙЛА"}`);
+      e.target.value = "";
+      if (!f) return;
+      showError("");
+      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) fromText(await f.text(), `Текст из файла «${f.name}».`);
+      else if (/\.(pdf|docx)$/i.test(f.name || "") || /pdf|officedocument\.wordprocessing/.test(f.type)) await fromLayout(f);
+      else toTool(f, id === "camera" ? "камера" : "файл");
+    });
+  }
+
+  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); PDF-скан — как фото. */
+  async function fromLayout(f) {
+    try {
+      const r = await BadIntake.fromFiles([f], window.BadBatch.libs);
+      const src = r.items.flatMap((i) => i.sources);
+      const texts = src.filter((x) => x.kind === "text").map((x) => x.text), image = src.find((x) => x.kind === "image");
+      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.join("").length} символов), изображений ${src.length - texts.length}${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
+      if (texts.length) {
+        const all = texts.join("\n\n");
+        await fromText(all, `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`);
+        // в макете название обычно — первая строка (без кавычек); нужно для проверки «компоненты из названия есть в составе»
+        const first = (all.split("\n").map((l) => l.trim()).find(Boolean) || "");
+        if (!$("pname").value.trim() && first.length <= 60 && !/[:;]|^(бад|биологически|состав)/iu.test(first)) $("pname").value = toReview.autoName = first;
+      }
+      else if (image) {
+        // текст переведён в кривые (или это скан) — читать придётся с картинки
+        toTool(image.file, "макет (PDF без текстового слоя)");
+        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому этикетка распознаётся как картинка. ` +
+          "Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.";
+        $("layout-note").textContent = layoutNote; $("layout-note").hidden = false;
+        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страницу как изображение`, "warn");
+      }
+      else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
+    } catch (e) {
+      dbg(`Макет не прочитан: ${e.stack || e.message}`, "error");
+      showError(`Не удалось прочитать «${f.name}»: ${e.message}`);
+    }
+  }

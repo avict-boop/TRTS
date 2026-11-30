@@ -124,3 +124,12 @@ def test_report_export_assets():
     assert "js/export.js" in (SITE / "sw.js").read_text(encoding="utf-8")
     app = (SITE / "js" / "app.js").read_text(encoding="utf-8")
     assert 'exportReport("pdf")' in app and 'exportReport("docx")' in app
+
+
+def test_app_js_built_from_parts():
+    """site/js/app.js собран из частей site/js/app/*.js (python tools/build_app.py)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_app", ROOT / "tools" / "build_app.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert (ROOT / "site" / "js" / "app.js").read_text(encoding="utf-8") == mod.build(), "запустите python tools/build_app.py"
