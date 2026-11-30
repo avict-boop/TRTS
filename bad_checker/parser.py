@@ -30,6 +30,8 @@ AMOUNT_RE = re.compile(
 
 def _strip_latin_accents(text: str) -> str:
     """é → e, ä → a, ß → ss; кириллицу (й) не трогает."""
+    if text.isascii() or not any("\u00c0" <= ch <= "\u024f" for ch in text):   # нет латиницы с надстрочными знаками — быстро
+        return text
     out = []
     for ch in text:
         d = unicodedata.normalize("NFKD", ch)

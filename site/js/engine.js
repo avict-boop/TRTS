@@ -472,7 +472,7 @@
       const short = /^([abcdekавсдек])\s?(\d{0,2})$/u.exec(t);
       if (short) t = "витамин " + ({ а: "a", в: "b", с: "c", д: "d", е: "e", к: "k" }[short[1]] || short[1]) + short[2];   // русские «В6», «Д3» — как латинские
       else if (/^q\s?10$/u.test(t)) t = "коэнзим q10";
-      for (const [re, n, alias] of nutrientAliases) if (re.test(t)) return [n, alias];
+      for (const [re, n, alias] of nutrientAliases) if (t.includes(alias) && re.test(t)) return [n, alias];   // сначала подстрока — быстро
       return [null, null];
     }
     const findNutrient = (name) => matchNutrient(name)[0];

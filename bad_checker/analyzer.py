@@ -146,6 +146,7 @@ def partial_row_hint(name: str) -> tuple[str, str | None] | None:
     return None
 
 
+@lru_cache(maxsize=4096)
 def match_nutrient(name: str) -> tuple[dict, str] | tuple[None, None]:
     """Найти нормируемое вещество по названию; вернуть (вещество, сработавший синоним)."""
     text = normalize(name)
@@ -155,11 +156,18 @@ def match_nutrient(name: str) -> tuple[dict, str] | tuple[None, None]:
         text = "витамин " + short.group(1).translate(str.maketrans("авсдек", "abcdek")) + short.group(2)
     elif re.fullmatch(r"q\s?10", text):
         text = "коэнзим q10"
-    for alias, nutrient in _nutrient_aliases():
-        # после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
-        if re.search(r"(?<![а-яa-z])" + re.escape(alias) + r"(?![a-z0-9])(?![а-я]{3})", text):
+    for alias, rx, nutrient in _nutrient_patterns():
+        # сначала быстрая проверка подстроки, затем границы слова по шаблону
+        if alias in text and rx.search(text):
             return nutrient, alias
     return None, None
+
+
+@lru_cache(maxsize=None)
+def _nutrient_patterns():
+    """Синонимы с заранее скомпилированными шаблонами (≈ 2 000 штук: кэш модуля re их не вмещает)."""
+    # после синонима — не больше двух русских букв окончания («лютеина»), но не другое слово («меди» ≠ «медицинский»)
+    return [(a, re.compile(r"(?<![а-яa-z])" + re.escape(a) + r"(?![a-z0-9])(?![а-я]{3})"), n) for a, n in _nutrient_aliases()]
 
 
 def find_nutrient(name: str) -> dict | None:
@@ -262,7 +270,7 @@ class Analyzer:
         # активные компоненты (для правила «не в однокомпонентных БАД»): с количеством, нормируемые БАВ, растения из перечня
         self._actives = sum(1 for i in product.ingredients if i.amount is not None
                             or (find_nutrient(i.name) or {}).get("min_15")
-                            or any(p.search(normalize(i.raw or i.name)) for _, pats, _ in _prohibited_patterns() for p in pats))
+                            or any(p.search(t) for t in [normalize(i.raw or i.name)] for _, pats, _ in _prohibited_patterns() for p in pats))
         log.debug("Активных компонентов: %d", self._actives)
         self._aud = product.audience or detect_audience(product.label_text)
         log.debug("Аудитория: %s", self._aud)
