@@ -129,9 +129,15 @@ def fix_nutrients(d):
     return d
 
 
+# исключение «кроме …» относится только к названному виду: «кроме Каладиума съедобного C. esculentum (корневище)»
+EXCEPT_SPECIES = {"p121": ["съедобн", "esculent"]}
+
+
 def fix_prohibited(d):
     items = d["items"]
     for i, p in enumerate(items):
+        if p["id"] in EXCEPT_SPECIES:
+            p["except_species"] = EXCEPT_SPECIES[p["id"]]
         if p["id"] in LATIN_SOURCE:
             p["latin_source"] = LATIN_SOURCE[p["id"]]
         if p["id"] in LATIN_ALIASES:

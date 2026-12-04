@@ -215,7 +215,7 @@ for row in annex:
     if entry_id in old:
         o = old[entry_id]
         item["aliases"] = o["aliases"] + [a for a in GENITIVE.get(entry_id, []) if a not in o["aliases"]]
-        for k in ("iu_to_unit",):
+        for k in ("iu_to_unit", "upper_by_source"):
             if k in o: item[k] = o[k]
         if unit != o["unit"]:   # витамин A: в документе мг РЭ, в справочнике мкг — оставим мкг
             k = F[unit] / F[o["unit"]]

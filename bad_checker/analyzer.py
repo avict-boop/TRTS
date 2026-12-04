@@ -122,6 +122,15 @@ def _ru_pattern(name: str) -> re.Pattern:
     return re.compile(r"(?<![а-яa-z0-9])" + r"[\s-]+".join(parts))
 
 
+def _plant_word(word: str) -> re.Pattern:
+    """Русское название растения в любом падеже: короткое слово тоже («анис» → «аниса», «аниса обыкновенного»)."""
+    w = normalize(word)
+    st = _stem(w)
+    if st != w or len(w) > 4:
+        return re.compile(r"(?<![а-яa-z0-9])" + re.escape(st) + r"[а-яa-z]*")
+    return re.compile(r"(?<![а-яa-z0-9])" + re.escape(w) + r"(?:а|у|ом|е|ы|и|ов|ей)?(?![а-яa-z0-9])")
+
+
 def _latin_pattern(name: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9])" + re.escape(normalize(name)) + r"(?![a-z0-9])")
 
@@ -403,7 +412,8 @@ def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
     «Витамин B6 (пиридоксина гидрохлорид)»), или есть «в пересчете на…», количество — для самого вещества."""
     if is_elemental(ing):
         return None
-    outer = outer_name(ing.name)
+    # валентность в скобках — часть названия соли: «железа (II) фосфат» ≠ «железа фосфат» (FePO4, железо III)
+    outer = outer_name(re.sub(r"\(\s*(i{1,3}|iv)\s*\)", r" \1 ", normalize(ing.name)))
     for s, rx in _SALTS:
         if s["nutrient"] == nutrient["id"] and rx.search(outer):
             return s
@@ -449,8 +459,11 @@ def pct_range(res: NutrientResult, of: str = "adequate") -> str:
 def detect_audience(label: str) -> dict:
     """Для кого продукт: взрослые, дети (возраст из рекомендаций) или СПП для спортсменов (ТР ТС 027/2012)."""
     text = normalize(label or "")
-    if re.search(_SPECIAL["sport_phrase"], text) and not re.search(r"биологически активн\w* добавк", text):
-        return {"kind": "sport", "evidence": re.search(_SPECIAL["sport_phrase"], text).group(0)}
+    sport = re.search(_SPECIAL["sport_phrase"], text)
+    bad = re.search(r"биологически активн\w* добавк|(?<![а-яa-z])бад(?![а-яa-z])", text)
+    if sport and not bad:
+        return {"kind": "sport", "evidence": sport.group(0)}
+    conflict = {"category_conflict": f"{bad.group(0)} + {sport.group(0)}"} if sport else {}
     m, f = _SEX_M.search(text), _SEX_F.search(text)
     sex = {"sex": "m" if m else "f"} if bool(m) != bool(f) else {}     # для мужчин / для женщин (оба — не уточнено)
     # делим до нормализации: она убирает переносы; точка между цифрами («1.5 года») — не конец предложения
@@ -462,8 +475,8 @@ def detect_audience(label: str) -> dict:
                 break       # «взрослым и детям старше 14 лет» — нормы для взрослых
             return {"kind": "child", "min_age": age if age is not None else 3.0, "age_assumed": age is None,
                     "max_age": float(b.group(1)) if b else (18.0 if age is not None and age >= 14 else 14.0),
-                    "evidence": sent.strip()[:120], **sex}
-    return {"kind": "adult", **sex}
+                    "evidence": sent.strip()[:120], **sex, **conflict}
+    return {"kind": "adult", **sex, **conflict}
 
 
 class Analyzer:
@@ -491,9 +504,12 @@ class Analyzer:
         self._with_amount = {n["id"] for i in product.ingredients if i.amount is not None
                              for n in [find_nutrient(i.name)] if n}
         # активные компоненты (для правила «не в однокомпонентных БАД»): с количеством, нормируемые БАВ, растения из перечня
-        self._actives = sum(1 for i in product.ingredients if i.amount is not None
+        # носители и наполнители (вода, мальтодекстрин, оболочка капсулы…) — не активные компоненты, даже с количеством
+        carrier = re.compile(_RULES["carrier_pattern"])
+        self._actives = sum(1 for i in product.ingredients
+                            if not (carrier.search(normalize(i.name)) and not find_nutrient(i.name)) and (i.amount is not None
                             or (find_nutrient(i.name) or {}).get("min_15")
-                            or any(p.search(t) for t in [normalize(i.raw or i.name)] for _, pats, _ in _prohibited_patterns() for p in pats))
+                            or any(p.search(t) for t in [normalize(i.raw or i.name)] for _, pats, _ in _prohibited_patterns() for p in pats)))
         log.debug("Активных компонентов: %d", self._actives)
         self._aud = product.audience or detect_audience(product.label_text)
         log.debug("Аудитория: %s", self._aud)
@@ -509,7 +525,13 @@ class Analyzer:
                     f"Продукт для детей с {_fmt(round(a['min_age'] * 12))} мес.: нормативы п. 55 для БАД установлены для детей "
                     f"с 1,5 лет (до 3 лет — не более 50% потребности); на более ранний возраст они не распространяются. "
                     f"Допустимость и дозы — только по документам изготовителя и экспертизе", basis=CHILD_BASIS))
-        elif self._aud["kind"] == "sport":
+        if self._aud.get("category_conflict"):
+            report.findings.append(Finding(
+                Level.WARNING, "audience_conflict",
+                f"На этикетке заявлены две категории — БАД и специализированная пищевая продукция для питания спортсменов "
+                f"(«{self._aud['category_conflict']}»). Применены нормы для БАД (ВДУ для СПП не используются). "
+                f"Категорию уточните по СГР", basis="ТР ТС 021/2011, ст. 4; ТР ТС 027/2012, ст. 7"))
+        if self._aud["kind"] == "sport":
             report.findings.append(Finding(
                 Level.INFO, "audience_sport",
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
@@ -964,11 +986,23 @@ class Analyzer:
         name, cat, parts = ing.name, item.get("category", "компонент"), item.get("parts") or "—"
         if sev == Level.INFO:
             return sev, f"«{name}»: {item['note']}"
+        via = item.get("viability")
+        if via and not re.search(via["live"], text):
+            if re.search(via["inactive"], text):
+                return Level.INFO, (f"«{name}»: указано, что микроорганизмы нежизнеспособны (инактивированы) — запрет "
+                                    f"п. {item.get('section', '—')} относится к жизнеспособным. Подтвердите документами изготовителя")
+            return Level.WARNING, (f"Компонент «{name}» ({cat}): в БАД запрещены {item['note'][0].lower() + item['note'][1:]}. "
+                                   f"Жизнеспособны ли микроорганизмы, в составе не указано — уточните по документам изготовителя")
         whole, banned, allowed = _item_parts(item["id"])
         mentioned = parts_in(text)
         log.debug("    части: запрещено всё=%s, запрещены %s, кроме %s; в составе указаны %s",
                   whole, sorted(banned), sorted(allowed), sorted(mentioned))
         labels = ", ".join(_PART_LABELS[k] for k in sorted(mentioned)) if mentioned else ""
+        species = item.get("except_species")
+        if allowed and species and not any(sp in text for sp in species):
+            # исключение — только для названного вида («кроме Каладиума съедобного (корневище)»), а здесь другой или не указан
+            return Level.CRITICAL, (f"Компонент «{name}» ({cat}) запрещён для использования в БАД: {parts}. "
+                                    f"Исключение относится только к указанному в нём виду — вид в составе не тот или не назван. {item['note']}")
         part_ok = False
         if allowed and mentioned & allowed and not (mentioned - allowed):
             part_ok = True
@@ -1122,6 +1156,8 @@ class Analyzer:
                 log.debug("  в строке после него указано нормируемое вещество — проверяется оно")
             elif _group_member(ing.name):
                 log.debug("  входит в норматив суммы «%s» — проверяется сумма", _group_member(ing.name)["id"])
+            elif re.search(_RULES["carrier_pattern"], normalize(ing.name)):
+                log.debug("  носитель / наполнитель — не нормируется")
             elif ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
                 report.findings.append(Finding(
                     Level.INFO, "unknown_ingredient",
@@ -1131,6 +1167,13 @@ class Analyzer:
         log.debug("  нормируемое вещество: %s (синоним «%s»)", nutrient["id"], alias)
         aud = getattr(self, "_aud", {"kind": "adult"})
         self._check_form(nutrient, ing, report, aud)
+        if (aud["kind"] == "sport" and nutrient.get("group") in _SPECIAL["sport_listed_groups"]
+                and nutrient["id"] not in _SPECIAL["forms_sport"]):
+            report.findings.append(Finding(
+                Level.WARNING, f"sport_not_listed:{nutrient['id']}",
+                f"«{ing.name}»: {nutrient['name']} нет в перечне веществ и их форм для специализированной пищевой продукции "
+                f"для питания спортсменов (прил. 11). Основание для внесения уточните по СГР",
+                ingredient=ing.name, basis="Единые сан.-эпид. требования, гл. II, разд. 1, прил. 11"))
         if aud["kind"] == "child":
             self._check_child_allowed(nutrient, ing, report, aud)
         if ing.amount is None or ing.unit is None:
@@ -1208,9 +1251,10 @@ class Analyzer:
                 or SALT_RE.search(name_n)):
             return
         under3 = aud["kind"] == "child" and aud["min_age"] < 3
-        table = _SPECIAL["forms_child_under3" if under3 else "forms_adult"]
+        sport = aud["kind"] == "sport"
+        table = _SPECIAL["forms_child_under3" if under3 else "forms_sport" if sport else "forms_adult"]
         entry = table.get(nutrient["id"])
-        annex = "прил. 9" if under3 else "прил. 7"
+        annex = "прил. 9" if under3 else "прил. 11" if sport else "прил. 7"
         if not entry:
             return
         ok = form_allowed(ing.name, entry["forms"])
@@ -1219,7 +1263,8 @@ class Analyzer:
             report.findings.append(Finding(
                 Level.WARNING, f"form_not_allowed:{nutrient['id']}",
                 f"«{ing.name}»: эта форма вещества «{nutrient['name']}» не входит в перечень форм для БАД "
-                f"{'для детей от 1,5 до 3 лет' if under3 else 'для взрослых'}. Разрешены: {', '.join(entry['forms'][:6])}…",
+                f"{'для детей от 1,5 до 3 лет' if under3 else 'для спортсменов (СПП)' if sport else 'для взрослых'}. "
+                f"Разрешены: {', '.join(entry['forms'][:6])}…",
                 ingredient=ing.name, basis=f"Единые сан.-эпид. требования, гл. II, разд. 1, {annex}"))
 
     def _check_child_allowed(self, nutrient, ing, report, aud) -> None:
@@ -1279,7 +1324,7 @@ class Analyzer:
     def _check_child_plant(self, ing, report) -> None:
         """Растительное сырьё в детских БАД: до 3 лет — только укроп, фенхель, ромашка; 3–14 лет — только прил. 10."""
         text = normalize(ing.raw or ing.name)
-        listed = [p for p in _SPECIAL["plants_children"] if _ru_pattern(p["ru"].split()[0]).search(text) or
+        listed = [p for p in _SPECIAL["plants_children"] if _plant_word(p["ru"].split()[0]).search(text) or
                   (p["latin"] and re.search(r"(?<![a-z])" + re.escape(normalize(p["latin"]).split()[0]), text))]
         if not (_PLANT_WORDS.search(text) or listed) or find_nutrient(ing.name):
             return
@@ -1288,6 +1333,18 @@ class Analyzer:
             ok = any(re.search(r"(?<![а-яa-z])" + re.escape(_stem(w)), text) for w in _SPECIAL["plants_under3"])
         else:
             ok = bool(listed)
+            allowed = set().union(*(parts_in(normalize(p["parts"])) for p in listed)) if listed else set()
+            mentioned = parts_in(text)
+            if ok and allowed and mentioned and not (mentioned & allowed):
+                # «Анис (корни)»: в прил. 10 для аниса — только плоды
+                log.debug("  растительное сырьё для детей: часть растения не та (%s, а в прил. 10 — %s)", sorted(mentioned), sorted(allowed))
+                report.findings.append(Finding(
+                    Level.WARNING, "child_plant",
+                    f"«{ing.name}»: в БАД для детей от 3 до 14 лет из этого растения допускается только "
+                    f"{', '.join(p['parts'] for p in listed)} (прил. 10), а в составе указана другая часть "
+                    f"({', '.join(_PART_LABELS[k] for k in sorted(mentioned))})",
+                    ingredient=ing.name, basis="Единые сан.-эпид. требования, гл. II, разд. 1, п. 55, прил. 10"))
+                return
         log.debug("  растительное сырьё для детей: %s", "разрешено" if ok else "НЕТ в перечне")
         if not ok:
             report.findings.append(Finding(
@@ -1325,10 +1382,12 @@ class Analyzer:
 
     def _low_possible(self, nutrient, res, amount_str, ing, report) -> None:
         """Наибольшее возможное количество ≥ 15% АУП, а наименьшее — ниже: требование может быть не выполнено."""
-        if nutrient.get("min_15") and nutrient.get("adequate") and 0 < 100 * res.low / nutrient["adequate"] < 15 <= res.pct_adequate:
+        if nutrient.get("min_15") and nutrient.get("adequate") and 0 <= 100 * res.low / nutrient["adequate"] < 15 <= res.pct_adequate:
+            # наименьшее 0 — доля вещества в соли неизвестна (хелат, «аминокислотный комплекс»): содержание тоже может быть мало
+            when = "доля вещества в соли неизвестна — содержание может быть" if res.low <= 0 else "при наименьшей доле вещества в соли содержание"
             report.findings.append(Finding(
                 Level.INFO, f"low_possible:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% АУП: при наименьшей доле вещества в соли содержание "
+                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% АУП: {when} "
                 f"ниже 15% АУП ({_fmt(nutrient['adequate'] * 0.15)} {nutrient['unit']}). Уточните форму соли "
                 "и укажите количество вещества",
                 ingredient=ing.name, basis=MIN15_BASIS))

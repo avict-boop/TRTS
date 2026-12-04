@@ -117,7 +117,7 @@ out = {
 _old = f"{sys.argv[1]}/bad_checker/data/special.json"
 if __import__("os").path.exists(_old):
     prev = json.load(open(_old))
-    for key in ("group_sums", "child_under3_bad_excluded", "forms_not_allowed"):
+    for key in ("group_sums", "child_under3_bad_excluded", "forms_not_allowed", "forms_sport", "sport_listed_groups"):
         if key in prev:
             out[key] = prev[key]
     out["_meta"] = {**prev.get("_meta", {}), **out["_meta"]}

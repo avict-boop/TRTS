@@ -293,3 +293,33 @@ def codes(text, label):
 def test_norm_probes(text, label, want, not_want):
     got = codes(text, label)
     assert want <= got and not (not_want & got), got
+
+
+@pytest.mark.parametrize("text,label,want,not_want", [
+    ("Мельдоний 50 мг", "Взрослым.", {"c:prohibited:meldonium"}, set()),
+    ("Инактивированные дрожжи Candida utilis 50 мг", "Взрослым.", {"i:prohibited:micro_candida"}, {"c:prohibited:micro_candida"}),
+    ("Аспергиллус 50 мг", "Взрослым.", {"w:prohibited:micro_candida"}, set()),               # жизнеспособность не указана
+    ("Живые культуры Candida 10 мг", "Взрослым.", {"c:prohibited:micro_candida"}, set()),
+    ("Каладиум двухцветный (корневище) 30 мг", "Взрослым.", {"c:prohibited:p121"}, set()),   # исключение — другой вид
+    ("Каладиум съедобный (корневище) 30 мг", "Взрослым.", {"i:prohibited:p121"}, set()),
+    ("Анис обыкновенный (корни) 10 мг", "Детям от 4 до 6 лет.", {"w:child_plant"}, set()),    # в прил. 10 — только плоды
+    ("Экстракт плодов аниса обыкновенного 10 мг", "Детям от 4 до 6 лет.", set(), {"w:child_plant"}),
+    ("Корень женьшеня 50 мг\nВода очищенная (технологический носитель) 100 мг", "Взрослым.", {"w:prohibited:s7"},
+     {"i:unknown_ingredient"}),                                                               # вода — не второй компонент
+    ("Кофеин 180 мг", "Специализированная пищевая продукция для питания спортсменов.", {"o:within:caffeine"}, set()),
+    ("Бор (борная кислота) 2 мг", "Специализированная пищевая продукция для питания спортсменов.", {"w:sport_not_listed:boron"}, set()),
+    ("Калия оротат 300 мг", "Взрослым.", {"o:within:orotic_acid"}, {"i:unknown_ingredient"}),
+    ("Магния хелат 100 мг", "Взрослым.", {"i:low_possible:magnesium"}, set()),                # доля неизвестна: 0–100 мг
+])
+def test_norm_probes_composition(text, label, want, not_want):
+    lbl = label if label.startswith("Специализ") else B + label
+    got = {f.level.value[0] + ":" + f.code for f in analyze(product_from_text("Состав:\n" + text, label_text=lbl)).findings}
+    assert want <= got and not (not_want & got), got
+
+
+def test_category_conflict_and_iron_ii_phosphate():
+    r = analyze(product_from_text("Состав:\nКофеин 180 мг", label_text="БАД. Специализированная пищевая продукция для питания спортсменов."))
+    got = {f.code for f in r.findings}
+    assert "audience_conflict" in got and "audience_sport" not in got and "over_upper:caffeine" in got   # нормы БАД: 150 мг
+    fe = analyze(product_from_text("Состав:\nЖелеза (II) фосфат 100 мг", label_text=B + "Взрослым.")).nutrients[0]
+    assert (round(fe.daily_min, 1), round(fe.daily_amount, 1)) == (33.4, 46.9)                         # Fe3(PO4)2·8H2O … безводный

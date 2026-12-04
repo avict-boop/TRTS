@@ -156,13 +156,15 @@ EXTRA = [
  {"id": "endocrine_organs", "names": ["надпочечники", "гипофиз", "щитовидная железа животных", "паращитовидная железа", "тимус", "вилочковая железа", "половые железы животных", "семенники", "яичники животных", "плацента животных"], "latin": ["adrenal", "pituitary", "thyroid gland", "thymus", "orchic", "ovary", "glandular"], "parts": "—", "category": "органы эндокринной системы животных", "section": "1.5", "note": "Гормоны животного происхождения и органы эндокринной системы животных при наличии гормональной активности", "severity": "critical"},
  {"id": "micro_bacillus", "names": ["бациллы"], "latin": ["bacillus coagulans", "bacillus subtilis", "bacillus licheniformis", "bacillus cereus", "bacillus polymyxa", "bacillus polimyxa", "bacillus megaterium", "bacillus megatherium", "bacillus thuringiensis", "lactobacillus coagulans", "b. coagulans", "b. subtilis", "b. licheniformis", "b. cereus", "clostridium", "bacillus"], "parts": "—", "category": "микроорганизм", "section": "1.7", "note": "Спорообразующие микроорганизмы родов Bacillus (в т.ч. B. coagulans, B. subtilis) и Clostridium запрещены в БАД", "severity": "critical"},
  {"id": "micro_other", "names": ["энтерококк", "энтерококки", "кишечная палочка"], "latin": ["enterococcus", "escherichia", "e. coli", "corynebacterium", "enterococcus faecium", "enterococcus faecalis"], "parts": "—", "category": "микроорганизм", "section": "1.7", "note": "Микроорганизмы родов Escherichia, Enterococcus, Corynebacterium запрещены в БАД", "severity": "critical"},
- {"id": "micro_candida", "names": ["кандида"], "latin": ["candida", "streptomyces", "aspergillus", "penicillium"], "parts": "—", "category": "грибы", "section": "1.8", "note": "Жизнеспособные дрожжеподобные грибы рода Candida, актиномицеты, стрептомицеты, микроскопические плесневые грибы", "severity": "critical"},
+ {"id": "micro_candida", "names": ["кандида", "аспергилл", "пеницилл", "стрептомицет", "актиномицет"], "latin": ["candida", "streptomyces", "aspergillus", "penicillium"], "parts": "—", "category": "грибы", "section": "1.8", "note": "Жизнеспособные дрожжеподобные грибы рода Candida, актиномицеты, стрептомицеты, микроскопические плесневые грибы", "severity": "critical",
+  # п. 1.8 — о жизнеспособных организмах: инактивированные (автолизат, экстракт) — не под запретом; без указания — уточнить
+  "viability": {"inactive": "инактивирован|неживы|нежизнеспособн|убиты|автолизат|экстракт|ферментированн\\w* продукт|inactivated|heat[- ]killed", "live": "(?<![а-я])живы|(?<!не)жизнеспособн|(?<![а-я])кое(?![а-я])|cfu|пробиотик"}},
 ]
 for e in EXTRA:
     e["basis"] = BASIS.format(sec=e["section"])
     items.append(e)
 # п. 55 Единых требований: психотропные, наркотические, ядовитые, сильнодействующие и допинговые (WADA)
-KEEP = {"dmaa", "dnp", "sibutramine", "sildenafil", "hormones", "human_tissue"}
+KEEP = {"dmaa", "dnp", "sibutramine", "sildenafil", "meldonium", "hormones", "human_tissue"}
 for k in KEEP:
     if k in old:
         o = dict(old[k]); o.pop("severity", None)
