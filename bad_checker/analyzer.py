@@ -32,6 +32,21 @@ OCR_CHECK_TOLERANCE = 0.35
 # «(агент антислеживающий)», «(носитель)» … — пищевая добавка, а не источник нутриента
 _TECH_FUNCTION_RE = re.compile(_RULES["tech_function"]["pattern"], re.I)
 # E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
+@lru_cache(maxsize=None)
+def _group_patterns():
+    return [(g, [re.compile(p) for p in g.get("patterns", [])]) for g in load_db("special").get("group_sums", [])]
+
+
+def _group_member(name: str) -> dict | None:
+    """Вещество без собственного норматива, входящее в норматив суммы (метионин, цистин)."""
+    t = normalize(name)
+    return next((g for g, pats in _group_patterns() if any(p.search(t) for p in pats)), None)
+
+
+def find_nutrient_by_id(nid: str) -> dict | None:
+    return next((n for n in load_db("nutrients")["items"] if n["id"] == nid), None)
+
+
 _CONC_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
 
 
@@ -478,6 +493,7 @@ class Analyzer:
             self._check_nutrient(ing, product, report)
         for g in self._groups.values():
             self._check_dose(g, product, report)
+        self._check_group_sums(product, report)
         self._report_pct_basis(report)
 
         self._check_full_text(product, report)
@@ -698,6 +714,50 @@ class Analyzer:
                for b, rows in blocks.items() if any(not r["secondary"] for r in rows)]
         out += [{"rows": [e], "lo": e["lo"], "hi": e["hi"], "where": f"«{e['ing'].name}»"} for e in items if e["role"] == "total"]
         return out
+
+    def _check_group_sums(self, product: Product, report: Report) -> None:
+        """Нормативы для суммы веществ (прил. 5): ПНЖК ω-3 = ЭПК + ДГК + альфа-линоленовая; метионин + цистин.
+        Указанный на этикетке итог группы не складывается с её частями — берётся большее."""
+        k = product.units_per_day if product.amounts_per_unit else 1
+        got = {r.nutrient_id: r for r in report.nutrients}
+        for g in load_db("special").get("group_sums", []):
+            n = self._effective(find_nutrient_by_id(g["id"]))
+            if not n or n.get("upper") is None:
+                continue
+            unit, parts = n["unit"], []
+            for mid in g.get("members", []):
+                r = got.get(mid)
+                if r:
+                    f = MASS_FACTORS[r.unit] / MASS_FACTORS[unit]
+                    parts.append((r.name, r.daily_min * f, r.daily_amount * f))
+            for ing in product.ingredients:
+                if ing.amount is not None and ing.unit in MASS_FACTORS and _group_member(ing.name) is g:
+                    v = ing.amount * MASS_FACTORS[ing.unit] / MASS_FACTORS[unit] * k
+                    parts.append((ing.name, v, v))
+            if not parts:
+                continue
+            lo, hi = sum(p[1] for p in parts), sum(p[2] for p in parts)
+            own = got.get(g["id"])
+            if own and own.daily_min >= lo:      # итог группы на этикетке не меньше суммы частей — он уже проверен
+                continue
+            what = " + ".join(f"{name} {amount_range(a, b, unit, a != b)}" for name, a, b in parts)
+            log.debug("Сумма «%s»: %s = %s; ВДУ %s", n["name"], what, amount_range(lo, hi, unit), n["upper"])
+            upper = f"{_fmt(n['upper'])} {unit}"
+            if lo > n["upper"]:
+                report.findings.append(Finding(
+                    Level.CRITICAL, f"over_upper:{g['id']}",
+                    f"{n['name']}: сумма {amount_range(lo, hi, unit, lo != hi)}/сут ({what}) — верхний допустимый уровень "
+                    f"для суммы ({upper}) превышен {times(lo / n['upper'])}", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
+            elif hi > n["upper"]:
+                report.findings.append(Finding(
+                    Level.WARNING, f"over_upper_possible:{g['id']}",
+                    f"{n['name']}: сумма до {amount_range(hi, hi, unit)}/сут ({what}) может превышать верхний допустимый уровень "
+                    f"для суммы ({upper})", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
+            else:
+                report.findings.append(Finding(
+                    Level.OK, f"within:{g['id']}",
+                    f"{n['name']}: сумма {amount_range(lo, hi, unit, lo != hi)}/сут ({what}) — в пределах верхнего допустимого "
+                    f"уровня для суммы ({upper})", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
 
     def _effective(self, nutrient: dict) -> dict:
         aud = getattr(self, "_aud", {"kind": "adult"})
@@ -982,6 +1042,8 @@ class Analyzer:
                     ingredient=ing.name))
             elif id(ing) in getattr(self, "_has_child", set()):
                 log.debug("  в строке после него указано нормируемое вещество — проверяется оно")
+            elif _group_member(ing.name):
+                log.debug("  входит в норматив суммы «%s» — проверяется сумма", _group_member(ing.name)["id"])
             elif ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
                 report.findings.append(Finding(
                     Level.INFO, "unknown_ingredient",

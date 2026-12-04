@@ -80,6 +80,8 @@ EXTRA = {
  "Глицин": ("glycine", ["глицин", "glycine", "glisin"]),
  "Аргинин": ("arginine", ["аргинин", "l-аргинин", "arginine", "l-arginine"]),
  "Глутамин": ("glutamine", ["глутамин", "l-глутамин", "glutamine", "l-glutamine"]),
+ "Глутаминовая кислота": ("glutamic_acid", ["глутаминовая кислота", "l-глутаминовая кислота", "glutamic acid", "l-glutamic acid"]),
+ "Глюкозаминоглюканы": ("glycosaminoglycans", ["глюкозаминоглюканы", "глюкозаминогликаны", "гликозаминогликаны", "glycosaminoglycans"]),
  "Орнитин": ("ornithine", ["орнитин", "l-орнитин", "ornithine"]),
  "Лизин": ("lysine", ["лизин", "l-лизин", "lysine", "l-lysine"]),
  "Триптофан": ("tryptophan", ["триптофан", "l-триптофан", "tryptophan", "l-tryptophan"]),
@@ -182,7 +184,8 @@ for row in annex:
     unit = au if au in F or au == "КОЕ" else "мг"
     conv = lambda v, un: None if v is None else (v if un == unit or unit == "КОЕ" else v * F[un] / F[unit])
     entry_id, aliases = None, []
-    extra = next((v for k, v in EXTRA.items() if name.startswith(k) or k.startswith(name)), None)
+    # точное совпадение названия, а не префикс: «Глутамин» ≠ «Глутаминовая кислота», «Глюкозамин» ≠ «Глюкозаминоглюканы»
+    extra = EXTRA.get(name) or next((v for k, v in EXTRA.items() if re.sub(r"\s*\(.*?\)", "", k) == re.sub(r"\s*\(.*?\)", "", name)), None)
     if name in MAP:
         entry_id = MAP[name]
     elif extra:
@@ -191,8 +194,8 @@ for row in annex:
         base = re.sub(r"\s*\(.*?\)", "", name).strip()
         entry_id = "x_" + re.sub(r"\W+", "_", base.lower()).strip("_")[:40]
         aliases = [base.lower()]
-    if entry_id in seen:
-        continue
+    if entry_id in seen:                   # одна запись на строку прил. 5: повтор id — ошибка сопоставления, а не повод пропустить строку
+        sys.exit(f"Повтор id {entry_id} для строки «{name}» — проверьте MAP/EXTRA")
     seen.add(entry_id)
     item = {"id": entry_id, "name": re.sub(r"^(В т\.ч\.|в том числе)\s*", "", name).strip(), "group": g, "unit": unit,
             "adequate": conv(a, au), "upper": conv(u, uu),

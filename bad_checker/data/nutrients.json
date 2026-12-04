@@ -227,7 +227,7 @@
    "min_15": false
   },
   {
-   "id": "glutamine",
+   "id": "glutamic_acid",
    "name": "Глутаминовая кислота",
    "group": "Заменимые аминокислоты",
    "unit": "г",
@@ -239,10 +239,30 @@
    },
    "aliases": [
     "глутаминовая кислота",
-    "l-glutamine",
+    "l-глутаминовая кислота",
+    "glutamic acid",
+    "l-glutamic acid"
+   ],
+   "min_15": false
+  },
+  {
+   "id": "glutamine",
+   "name": "Глутамин",
+   "group": "Заменимые аминокислоты",
+   "unit": "г",
+   "adequate": 0.5,
+   "upper": 1.0,
+   "source_text": {
+    "adequate": "0,5 г",
+    "upper": "1,0 г (в СПП для спортсменов - 5 г)"
+   },
+   "upper_sport": 5.0,
+   "aliases": [
+    "глутамин",
     "l-глутамин",
     "glutamine",
-    "глутамин"
+    "l-glutamine",
+    "глутамина"
    ],
    "min_15": false
   },
@@ -942,6 +962,25 @@
    "min_15": true
   },
   {
+   "id": "glycosaminoglycans",
+   "name": "Глюкозаминоглюканы",
+   "group": "Производные моносахаридов",
+   "unit": "мг",
+   "adequate": 300,
+   "upper": 600,
+   "source_text": {
+    "adequate": "300 мг",
+    "upper": "600 мг"
+   },
+   "aliases": [
+    "глюкозаминоглюканы",
+    "глюкозаминогликаны",
+    "гликозаминогликаны",
+    "glycosaminoglycans"
+   ],
+   "min_15": true
+  },
+  {
    "id": "chondroitin",
    "name": "Хондроитинсульфат",
    "group": "Производные моносахаридов",
@@ -962,7 +1001,10 @@
     "condroitina",
     "软骨素",
     "kondroitin",
-    "kondroitin sulfat"
+    "kondroitin sulfat",
+    "хондроитинсульфат",
+    "хондроитинсульфат натрия",
+    "хондроитина сульфат натрия"
    ],
    "min_15": true
   },

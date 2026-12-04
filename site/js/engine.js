@@ -712,6 +712,7 @@
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount, aud);
         }
         for (const g of cur.groups.values()) checkDose(g, p, add, nutrientsOut, aud);
+        checkGroupSums(p, add, nutrientsOut, aud);
         reportPctBasis(add);
         checkFullText(p, add, findings);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
@@ -890,6 +891,7 @@
               : `Строка с количеством ${amt} распознана без названия вещества («${ing.name}»). `) +
             "Сверьте с этикеткой и исправьте название на шаге «Текст»: иначе вещество не проверяется по нормам", { ingredient: ing.name });
         } else if (cur.hasChild.has(ing)) log("  в строке после него указано нормируемое вещество — проверяется оно");
+        else if (groupMember(ing.name)) log(`  входит в норматив суммы «${groupMember(ing.name).id}» — проверяется сумма`);
         else if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
           add("info", "unknown_ingredient",
             `«${ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе`,
@@ -1040,6 +1042,43 @@
       return a === b ? String(b) : `${a}–${b}`;
     };
     /** Сумма вещества из всех источников за сутки → ВДУ, 15% АУП, нормы для детей. */
+    // нормативы для суммы веществ (прил. 5): ПНЖК ω-3 = ЭПК + ДГК + альфа-линоленовая; метионин + цистин
+    const GROUP_SUMS = (special.group_sums || []).map((g) => [g, (g.patterns || []).map((x) => pyRe(x))]);
+    /** Вещество без собственного норматива, входящее в норматив суммы (метионин, цистин). */
+    const groupMember = (name) => { const t = normalize(name); const hit = GROUP_SUMS.find(([, pats]) => pats.some((re) => re.test(t))); return hit ? hit[0] : null; };
+    /** Указанный на этикетке итог группы не складывается с её частями — берётся большее. */
+    function checkGroupSums(p, add, out, aud) {
+      const k = p.amounts_per_unit ? p.units_per_day : 1;
+      const got = new Map(out.map((r) => [r.nutrient_id, r]));
+      for (const [g] of GROUP_SUMS) {
+        let n = nutrientById.get(g.id);
+        if (!n) continue;
+        if (aud.kind === "sport" && n.upper_sport) n = { ...n, upper: n.upper_sport };
+        if (n.upper == null) continue;
+        const unit = n.unit, parts = [];
+        for (const mid of g.members || []) {
+          const r = got.get(mid);
+          if (r) { const f = MASS[r.unit] / MASS[unit]; parts.push([r.name, r.daily_min * f, r.daily_amount * f]); }
+        }
+        for (const ing of p.ingredients)
+          if (ing.amount != null && ing.unit in MASS && groupMember(ing.name) === g) { const v = (ing.amount * MASS[ing.unit]) / MASS[unit] * k; parts.push([ing.name, v, v]); }
+        if (!parts.length) continue;
+        const lo = parts.reduce((a, x) => a + x[1], 0), hi = parts.reduce((a, x) => a + x[2], 0);
+        const own = got.get(g.id);
+        if (own && own.daily_min >= lo) continue;      // итог группы на этикетке не меньше суммы частей — он уже проверен
+        const what = parts.map(([nm, a, b]) => `${nm} ${amountRange(a, b, unit, a !== b)}`).join(" + ");
+        log(`Сумма «${n.name}»: ${what} = ${amountRange(lo, hi, unit)}; ВДУ ${n.upper}`);
+        const upper = `${fmt(n.upper)} ${unit}`, who = parts.map((x) => x[0]).join(" + ");
+        if (lo > n.upper)
+          add("critical", `over_upper:${g.id}`, `${n.name}: сумма ${amountRange(lo, hi, unit, lo !== hi)}/сут (${what}) — верхний допустимый уровень ` +
+            `для суммы (${upper}) превышен ${times(lo / n.upper)}`, { ingredient: who, basis: g.basis });
+        else if (hi > n.upper)
+          add("warning", `over_upper_possible:${g.id}`, `${n.name}: сумма до ${amountRange(hi, hi, unit)}/сут (${what}) может превышать верхний допустимый уровень ` +
+            `для суммы (${upper})`, { ingredient: who, basis: g.basis });
+        else add("ok", `within:${g.id}`, `${n.name}: сумма ${amountRange(lo, hi, unit, lo !== hi)}/сут (${what}) — в пределах верхнего допустимого ` +
+            `уровня для суммы (${upper})`, { ingredient: who, basis: g.basis });
+      }
+    }
     function checkDose(g, p, add, out, aud) {
       let n = g.n;
       const allItems = g.items, unit = n.unit;
