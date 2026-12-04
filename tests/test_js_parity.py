@@ -96,6 +96,17 @@ CASES = [
                "images": ["апельсин", "листья мяты"], "legibility": ["состав напечатан очень мелко на сгибе"],
                "names": ["Витамин С", "«Витамин С Форте»", "Vitamin C"]},
      "label_text": "Биологически активная добавка к пище. Состав: аскорбиновая кислота, ароматизатор «Апельсин». Дата изготовления: см. на дне."},
+    # аудит 2026-12-04: суммирование по источникам и разделам, гидраты, итоговые строки, вторичные вещества, МЕ витамина E
+    {"text": "Состав:\nМагний (из цитрата) 100 мг\nМагний (из бисглицината) 100 мг\nВитамин C 100 мг\nВитамин C 100,5 мг\nЦинк 0,01 г\nЦинк 10 мг"},
+    {"text": "Состав:\nMagnesium citrate 500 mg\nMagnesium (as magnesium bisglycinate) 100 mg\nМагния хлорид гексагидрат 1000 мг\n"
+             "Магния сульфат 7-водный 500 мг\nМарганца сульфат·H2O 5 мг"},
+    {"text": "Состав:\nМагния цитрат 500 мг\nМагния лактат 600 мг\nв пересчете на магний 150 мг\nВитамин E 10 мг (в т.ч. d-альфа-токоферол 5 мг)\n"
+             "Кальций (из карбоната) 300 мг\nКальций (из цитрата) 200 мг\nКальций всего 600 мг"},
+    {"text": "Состав: магния цитрат 500 мг; витамин C 100 мг; кальция аскорбат 500 мг; кальция карбонат 300 мг.\n"
+             "При употреблении БАД будет поступать:\nМагний 80 мг\nВитамин C 600 мг\nКальций 170 мг"},
+    {"text": "Состав:\nМагния цитрат 6000 мг\nВитамин E 100 МЕ\nd-альфа-токоферол 50 МЕ\nРетинола пальмитат 1 мг\nПиридоксаль-5-фосфат 10 мг\n"
+             "Кальция L-метилфолат 400 мкг\nТиамина бромид 2 мг\nХрома пиколинат 100 мкг"},
+    {"text": "Состав: магний 100 мг\nСодержание в 1 таблетке:\nМагний 150 мг\nЦинк 1 мг"},
 ]
 
 
@@ -107,8 +118,8 @@ def python_result(c):
     p.facts = c.get("facts")
     r = analyze(p)
     return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
-            "ingredients": [[i.name, i.amount, i.unit, i.label_pct] for i in p.ingredients],
-            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6)] for n in r.nutrients],
+            "ingredients": [[i.name, i.amount, i.unit, i.label_pct, i.block] for i in p.ingredients],
+            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6), round(n.low, 6)] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings),
             "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"], i["liability"]] for i in r.label_checks]}
 

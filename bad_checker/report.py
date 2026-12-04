@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from .models import Level, Report, times
+from .models import Level, NutrientResult, Report, pct, times
 
 ORDER = [Level.CRITICAL, Level.WARNING, Level.INFO, Level.OK]
 DISCLAIMER = ("Результат носит справочный характер и не заменяет экспертизу и государственную регистрацию (СГР). "
@@ -38,6 +38,34 @@ def _label_lines(report: Report, md: bool = False) -> list[str]:
     return out + [""]
 
 
+def over_state(n: NutrientResult) -> str | None:
+    """"over" — ВДУ превышен даже наименьшим возможным количеством; "maybe" — только наибольшим; None — не превышен."""
+    if not n.upper:
+        return None
+    return "over" if n.ratio_upper_min > 1 else "maybe" if n.ratio_upper > 1 else None
+
+
+def dose_text(n: NutrientResult) -> str:
+    """«80 мг», «52–81 мг», «до 500 мг» — как doseText в engine.js."""
+    f = lambda x: f"{x:.4g}"
+    lo, hi = n.low, n.daily_amount
+    return (f"{f(lo)}–{f(hi)}" if lo > 0 else f"до {f(hi)}") + f" {n.unit}" if hi - lo > 1e-9 * max(hi, 1) else f"{f(hi)} {n.unit}"
+
+
+def pct_text(n: NutrientResult, of: str = "upper") -> str:
+    ref = n.upper if of == "upper" else n.adequate
+    if not ref:
+        return "—"
+    a, b = pct(100 * n.low / ref), pct(100 * n.daily_amount / ref)
+    return f"{b}" if a == b else f"{a}–{b}"
+
+
+def over_text(n: NutrientResult) -> str:
+    st = over_state(n)
+    return (f"превышен {times(n.ratio_upper_min)}" if st == "over" else
+            f"может быть превышен (наибольшее количество — выше {times(n.ratio_upper)})" if st == "maybe" else "")
+
+
 def _sorted(report: Report):
     return sorted(report.findings, key=lambda f: ORDER.index(f.level))
 
@@ -60,9 +88,8 @@ def to_text(report: Report) -> str:
         lines.append("Нормируемые вещества (в сутки):")
         lines.append(f"  {'Вещество':<28}{'Доза':>12}  {'% АУП':>7}  {'% ВДУ':>7}  {'Превышение ВДУ':<14}")
         for n in report.nutrients:
-            over = times(n.ratio_upper) if n.ratio_upper > 1 else "—"
-            lines.append(f"  {n.name[:27]:<28}{n.daily_amount:>9.4g} {n.unit:<3}"
-                         f"{n.pct_adequate:>7.0f}%  {'—' if n.upper is None else f'{n.pct_upper:.0f}%':>7}  {over}")
+            lines.append(f"  {n.name[:27]:<28}{dose_text(n):>14}"
+                         f"{pct_text(n, 'adequate') + '%':>9}  {'—' if n.upper is None else pct_text(n) + '%':>8}  {over_text(n) or '—'}")
         lines.append("")
     label_ids = {i["id"] for i in report.label_checks}
     for f in _sorted(report):
@@ -81,8 +108,8 @@ def to_markdown(report: Report) -> str:
     if report.nutrients:
         out += ["| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|"]
         for n in report.nutrients:
-            over = f"**{times(n.ratio_upper)}**" if n.ratio_upper > 1 else "—"
-            out.append(f"| {n.name} | {n.daily_amount:.4g} {n.unit} | {n.pct_adequate:.0f}% | {'не уст.' if n.upper is None else f'{n.pct_upper:.0f}%'} | {over} |")
+            over = f"**{over_text(n)}**" if over_text(n) else "—"
+            out.append(f"| {n.name} | {dose_text(n)} | {pct_text(n, 'adequate')}% | {'не уст.' if n.upper is None else pct_text(n) + '%'} | {over} |")
         out.append("")
     out.append("## Результаты проверки\n")
     label_ids = {i["id"] for i in report.label_checks}

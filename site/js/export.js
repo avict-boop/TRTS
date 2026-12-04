@@ -17,12 +17,12 @@
     const c = r.counts;
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
     const doses = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper).map((n) => {
-      const over = n.ratio_upper > 1;
-      return { name: n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: `${num(n.daily_amount)} ${n.unit}`,
+      const st = root.BadEngine.overState(n), over = st === "over";
+      return { name: n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)),
         adequate: n.adequate == null ? "не уст." : `${num(n.adequate)} ${n.unit}`,
         upper: n.upper == null ? "не уст." : `${num(n.upper)} ${n.unit}`,
-        pctUpper: n.upper == null ? "—" : pct(n.pct_upper), over,
-        status: over ? `Превышена ${times(n.ratio_upper)}` : n.upper == null ? "ВДУ не установлен" : "В пределах нормы" };
+        pctUpper: n.upper == null ? "—" : root.BadEngine.pctText(n) + "%", over, maybe: st === "maybe",
+        status: st ? "ВДУ " + root.BadEngine.overText(n) : n.upper == null ? "ВДУ не установлен" : "В пределах нормы" };
     });
     const LC = (r.label_checks || []).filter((i) => i.status !== "na");
     const LC_IDS = new Set(LC.map((i) => i.id));
@@ -112,11 +112,11 @@
       content.push({ table: { headerRows: 1, dontBreakRows: true, widths: ["*", 54, 48, 52, 38, 104],
         body: [head(["Вещество", "В сутки", "АУП", "ВДУ", "% ВДУ", "Оценка"]),
           ...m.doses.map((d) => {
-            const fill = d.over ? hex("criticalBg") : null;
+            const fill = d.over ? hex("criticalBg") : d.maybe ? hex("warningBg") : null;
             return [cell([{ text: d.name, bold: true }, d.ingredient ? { text: "\n" + d.ingredient, fontSize: 8, color: hex("muted") } : ""], { fillColor: fill }),
               cell(d.daily, { alignment: "right", fillColor: fill, bold: d.over }), cell(d.adequate, { alignment: "right", fillColor: fill }),
               cell(d.upper, { alignment: "right", fillColor: fill }), cell(d.pctUpper, { alignment: "right", fillColor: fill, bold: d.over, color: d.over ? hex("critical") : null }),
-              cell(d.status, { alignment: "right", fillColor: fill, bold: d.over, color: d.over ? hex("critical") : hex("muted"), fontSize: 8.5 })];
+              cell(d.status, { alignment: "right", fillColor: fill, bold: d.over || d.maybe, color: d.over ? hex("critical") : d.maybe ? hex("warning") : hex("muted"), fontSize: 8.5 })];
           })] }, layout, margin: [0, 0, 0, 6] });
     }
     if (m.groups.length) {
@@ -259,12 +259,12 @@
       children.push(table([
         ["Вещество", "В сутки", "АУП", "ВДУ", "% ВДУ", "Оценка"].map((t, i) => th(t, W[i], i > 0)),
         ...m.doses.map((d) => {
-          const fill = d.over ? COLORS.criticalBg : undefined, R = AlignmentType.RIGHT;
+          const fill = d.over ? COLORS.criticalBg : d.maybe ? COLORS.warningBg : undefined, R = AlignmentType.RIGHT;
           return [
             tc([p(run(d.name, { bold: true })), ...(d.ingredient ? [p(run(d.ingredient, { size: 16, color: COLORS.muted }))] : [])], { fill, w: W[0] }),
             tc(run(d.daily, { bold: d.over }), { fill, w: W[1], align: R }), tc(d.adequate, { fill, w: W[2], align: R }), tc(d.upper, { fill, w: W[3], align: R }),
             tc(run(d.pctUpper, { bold: d.over, color: d.over ? COLORS.critical : undefined }), { fill, w: W[4], align: R }),
-            tc(run(d.status, { bold: d.over, size: 18, color: d.over ? COLORS.critical : COLORS.muted }), { fill, w: W[5], align: R }),
+            tc(run(d.status, { bold: d.over || d.maybe, size: 18, color: d.over ? COLORS.critical : d.maybe ? COLORS.warning : COLORS.muted }), { fill, w: W[5], align: R }),
           ];
         })], W, true));
     }

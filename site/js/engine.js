@@ -171,29 +171,41 @@
       text = joinHyphenated(String(text));
       const lines = text.split(/\r?\n/).map((l) => l.replace(headSticky, ""));
       const result = [];
+      // раздел этикетки: 0 — перечень «Состав», дальше — таблицы содержания (см. Ingredient.block в models.py)
+      let block = 0;
+      const newBlock = () => { if (result.some((i) => i.block === block)) block++; };
+      const push = (ings) => { for (const i of ings) { i.block = block; result.push(i); } };
       if ((text.match(/;/g) || []).length >= 3) {
         let end = lines.findIndex((l, i) => /\.$/.test(l.trimEnd()) && lines.slice(0, i + 1).join(" ").includes(";"));
         if (end < 0) end = lines.reduce((acc, l, i) => (l.includes(";") ? i : acc), -1);
         const region = lines.slice(0, end + 1).join(" "), rest = lines.slice(end + 1);
         L(`Состав списком через «;»: строки 1–${end + 1} склеены, ${rest.length} строк после списка`);
         // Делим по «;» и по запятым вне скобок (не «1,5»): OCR часто путает «;» и «,»
-        for (const part of region.split(/;|,(?!\d)(?![^();]*\))/u)) result.push(...splitSegment(part));
+        for (const part of region.split(/;|,(?!\d)(?![^();]*\))/u)) push(splitSegment(part));
+        newBlock();                               // строки после перечня — таблица содержания: другой раздел
         for (const line of rest) {
+          if (contentHead.test(line)) newBlock();
           for (const ing of splitSegment(line)) {
-            if (ing.amount != null) result.push(ing);
+            if (ing.amount != null) push([ing]);
             else { L(`  строка без количества после списка пропущена: «${line.trim().slice(0, 80)}»`); break; }
           }
         }
       } else {
         L(`Состав построчно: ${lines.length} строк`);
-        for (const line of lines) for (const part of line.split(";")) {
-          // перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
-          const pieces = part.includes(",") && !AMOUNT_RE.test(normalizeAmounts(part)) ? splitTopLevel(part) : [part];
-          for (const piece of pieces) result.push(...splitSegment(piece));
+        for (const line of lines) {
+          if (contentHead.test(line)) {
+            newBlock();                           // таблица содержания — другой раздел этикетки
+            if (!AMOUNT_RE.test(normalizeAmounts(line))) continue;
+          }
+          for (const part of line.split(";")) {
+            // перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
+            const pieces = part.includes(",") && !AMOUNT_RE.test(normalizeAmounts(part)) ? splitTopLevel(part) : [part];
+            for (const piece of pieces) push(splitSegment(piece));
+          }
         }
       }
       for (const i of result) L(`  компонент: «${i.name}» → ${i.amount == null ? "—" : i.amount} ${i.unit || ""}` +
-        (i.label_pct == null ? "" : ` (на этикетке ${i.label_pct}% АУП)`));
+        (i.label_pct == null ? "" : ` (на этикетке ${i.label_pct}% АУП)`) + (i.block ? ` [раздел ${i.block}]` : ""));
       return result;
     }
     /** Строки от start до следующего раздела этикетки («Рекомендации…», «Противопоказания…»).
@@ -202,7 +214,7 @@
       const block = [];
       for (let i = start; i < lines.length; i++) {
         if (block.length && section.test(lines[i])) return [block, i];
-        if (table && contentSkip.test(lines[i])) continue;
+        if (table && i > start && contentSkip.test(lines[i])) continue;   // заголовок таблицы оставляем: по нему разбор отделяет раздел
         block.push(lines[i]);
       }
       return [block, lines.length];
@@ -461,6 +473,7 @@
     const aliasVariants = (a) => /[a-zа-я0-9]-[a-zа-я0-9]/u.test(a)
       ? [...new Set([a, a.replace(/(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])/gu, ""), a.replace(/(?<=[a-zа-я0-9])-(?=[a-zа-я0-9])/gu, " ")])] : [a];
     const seenAlias = new Set();
+    const nutrientById = new Map(nutrients.items.map((n) => [n.id, n]));
     const nutrientAliases = nutrients.items
       .flatMap((n) => n.aliases.flatMap((a) => aliasVariants(normalize(a)).map((v) => [v, n])))
       .filter(([v, n]) => { const k = v + "\u0000" + n.id; if (seenAlias.has(k)) return false; seenAlias.add(k); return true; })
@@ -490,9 +503,52 @@
     const SALT_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5 — нормы для самого " +
       "вещества; прил. 7 — формы; доля вещества в соли — расчёт по химической формуле";
     const SALT_TOLERANCE = 0.15;
+    const AMOUNT_TOLERANCE = 0.02;   // расхождение разделов этикетки без солей (округление)
+    const AMOUNT_BASIS = "ТР ТС 022/2011, ст. 4.9 — количество биологически активных веществ в маркировке БАД; " +
+      "нормы — Единые сан.-эпид. требования (Решение № 299), прил. 5";
     /** Название без текста в скобках: «Цинк (оксид цинка)» → «цинк». */
     const outerName = (name) => normalize(name).replace(/\([^()]*\)/g, " ").replace(/[()]/g, " ").replace(/\s+/g, " ").trim();
-    const isElemental = (ing) => { const t = normalize(ing.raw || ing.name) + " " + normalize(ing.name); return rules.elemental_markers.some((m) => t.includes(m)); };
+    /** Название строки; исходный текст — только если в нём одно количество (как _name_text в analyzer.py). */
+    function nameText(ing) {
+      let t = normalize(ing.name);
+      const raw = normalize(ing.raw || "");
+      if (raw && raw !== t && (normalizeAmounts(raw).match(AMOUNT_RE_G) || []).length <= 1) t += " " + raw;
+      return t;
+    }
+    const isElemental = (ing) => { const t = nameText(ing); return rules.elemental_markers.some((m) => t.includes(m)); };
+    // строка — уточнение предыдущей; итоговая строка «всего/итого»; вода в названии соли; витамин E в МЕ
+    const CHILD_LEAD = /^(?:\(|(?:в т\.?\s?ч\.?|в том числе|в пересчете на|из них|из которых|including|of which|incl\.)(?![а-яa-z]))/u;
+    const TOTAL_RE = /(?<![а-яa-z])(всего|итого|общее содержание|суммарно|в сумме|total)(?![а-яa-z])/u;
+    const M_H2O = 18.015;
+    const HYDRATE_RE = new RegExp(
+      "(?<![а-яa-z])(моно|ди|три|тетра|пента|гекса|гепта|окта|нона|дека|mono|di|tri|tetra|penta|hexa|hepta|octa|nona|deca)-?(?:гидрат|hydrat)" +
+      "|(?<![а-яa-z])(одно|двух|дву|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)водн" +
+      "|(?<![\\d.,])(\\d{1,2})\\s*-?\\s*(?:водн|h2o)" +
+      "|[·*×]\\s*(h2o)" +
+      "|(безводн|anhydr)", "u");
+    const HYDRATE_N = { моно: 1, ди: 2, три: 3, тетра: 4, пента: 5, гекса: 6, гепта: 7, окта: 8, нона: 9, дека: 10,
+      mono: 1, di: 2, tri: 3, tetra: 4, penta: 5, hexa: 6, hepta: 7, octa: 8, nona: 9, deca: 10,
+      одно: 1, двух: 2, дву: 2, трех: 3, четырех: 4, пяти: 5, шести: 6, семи: 7, восьми: 8, девяти: 9, десяти: 10 };
+    const VIT_E_IU = [0.45, 0.67];
+    const VIT_E_NATURAL = /(?<![a-zа-я])d-?(?:альфа|alpha|α)|(?<![a-zа-я])rrr|природн|натуральн|natural/u;
+    const VIT_E_SYNTH = /(?<![a-zа-я])dl-?(?:альфа|alpha|α)?|all-rac|синтетич|synthetic/u;
+    function hydrate(name) {
+      const m = HYDRATE_RE.exec(normalize(name));
+      if (!m) return null;
+      if (m[1] || m[2]) return HYDRATE_N[m[1] || m[2]];
+      if (m[3]) return +m[3];
+      return m[4] ? 1 : 0;
+    }
+    /** Доля вещества в соли [от, до]; если на этикетке назван гидрат — доля для него. */
+    function saltFraction(s, ing) {
+      const f = s.fraction;
+      const w = f ? hydrate(ing.name) : null;
+      if (w == null) return f;
+      const forms = (s.forms || []).filter(([wt]) => wt === w).map(([, x]) => x);
+      if (forms.length) return [Math.min(...forms), Math.max(...forms)];
+      if (s.base) { const x = Math.round((s.base[0] / (s.base[1] + w * M_H2O)) * 1e4) / 1e4; return [x, x]; }
+      return f;
+    }
     function saltInfo(n, ing) {
       if (isElemental(ing)) return null;
       const outer = outerName(ing.name);
@@ -524,41 +580,70 @@
       }
       return out;
     }
-    /** Строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «(куркуминоиды 475 мг)», «в т.ч. магний 80 мг». */
-    const childRow = (ing) => normalize(ing.name).startsWith("(") || isElemental(ing);
-    /** Количество каждого вещества на приём [от, до] и роль строки: count / parent / same / dup (см. analyzer.py). */
+    /** Строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «(куркуминоиды 475 мг)», «в т.ч. магний 80 мг».
+        «Магний (as magnesium bisglycinate) 100 мг» — не уточнение, а сам источник. */
+    const childRow = (ing) => CHILD_LEAD.test(normalize(ing.name));
+    /** Один источник вещества: количество на приём [от, до] с учётом доли в соли и МЕ витамина E. */
+    function source(i, ing, n, v) {
+      const s = ing.unit in MASS ? saltInfo(n, ing) : null;     // доля соли — только для массы, не для МЕ
+      const f = s ? saltFraction(s, ing) : [1, 1];
+      let lo = f ? v * f[0] : 0, hi = f ? v * f[1] : v;
+      if (n.id === "vit_e" && ing.unit === "МЕ" && n.iu_to_unit) {
+        const t = nameText(ing);
+        const k = VIT_E_SYNTH.test(t) ? [VIT_E_IU[0], VIT_E_IU[0]] : VIT_E_NATURAL.test(t) ? [VIT_E_IU[1], VIT_E_IU[1]] : VIT_E_IU;
+        lo = ing.amount * k[0]; hi = ing.amount * k[1];
+      }
+      const total = TOTAL_RE.test(normalize(ing.name));
+      return { i, ing, n, v, salt: s, lo, hi, role: total ? "total" : "count", pair: null, parents: [],
+        label: ing.name.replace(/^[ (]+|[ (]+$/g, ""), block: ing.block || 0, secondary: false };
+    }
+    /** Источники каждого вещества и роли строк: count / parent / part / total (см. _sources в analyzer.py). */
     function sources(ings) {
       const src = new Map(), byI = [];
       ings.forEach((ing, i) => {
         const n = findNutrient(ing.name);
         const v = n && ing.amount != null && ing.unit ? convert(ing.amount, ing.unit, n) : null;
-        if (v == null) { byI.push(null); return; }
-        const s = saltInfo(n, ing), f = s ? s.fraction : [1, 1];
-        const e = { i, ing, n, v, salt: s, lo: f ? v * f[0] : 0, hi: f ? v * f[1] : v, role: "count", pair: null, label: ing.name.replace(/^[ (]+|[ (]+$/g, "") };
-        src.set(ing, e); byI.push(e);
+        const e = v != null ? source(i, ing, n, v) : null;
+        if (e) src.set(ing, e);
+        byI.push(e);
       });
-      const es = byI.filter(Boolean);
-      for (const a of es) {
-        const b = byI[a.i + 1];
-        if (a.salt && b && !b.salt && b.n.id === a.n.id && childRow(b.ing)) { a.role = "parent"; a.pair = b; b.label = a.ing.name; }
-      }
-      for (const a of es) {
-        if (!a.salt || a.role !== "count") continue;
-        // не если у вещества в скобках названа другая соль: «Магний (бисглицинат) 450 мг» — отдельный источник
-        const b = es.find((b) => b !== a && !b.salt && b.role === "count" && b.n.id === a.n.id &&
-          [null, a.salt].includes(namedSalt(b.n, b.ing)) &&
-          a.lo * (1 - SALT_TOLERANCE) <= b.v && b.v <= a.hi * (1 + SALT_TOLERANCE));
-        if (b) { a.role = "same"; a.pair = b; }
-      }
-      es.forEach((a, k) => {
-        const b = es.slice(0, k).find((b) => a.role === "count" && b.role === "count" && a.n.id === b.n.id &&
-          Math.abs(a.lo - b.lo) <= 0.01 * Math.max(a.hi, b.hi) && Math.abs(a.hi - b.hi) <= 0.01 * Math.max(a.hi, b.hi));
-        if (b) { a.role = "dup"; a.pair = b; }
+      byI.forEach((b, k) => {
+        if (!b || b.salt || b.role !== "count" || !childRow(b.ing)) return;
+        const named = namedSalt(b.n, b.ing), paren = normalize(b.ing.name).startsWith("(");
+        const parents = [];
+        // к пересчёту относятся соли того же вещества строками выше (в скобках — только соседняя строка)
+        for (let j = k - 1; j >= 0 && byI[j] && byI[j].role === "count" && byI[j].n.id === b.n.id && byI[j].block === b.block; j--) {
+          const a = byI[j];
+          if (!a.salt) { if (!parents.length) { b.role = "part"; b.pair = a; } break; }   // «в т.ч.» к строке того же вещества
+          if (named != null && named !== a.salt) break;     // в уточнении названа другая соль — это не пересчёт этой
+          parents.push(a);
+          if (paren) break;
+        }
+        for (const a of parents) { a.role = "parent"; a.pair = b; }
+        if (parents.length) { b.parents = parents.reverse(); b.label = b.parents.map((a) => a.ing.name).join(" + "); }
       });
+      const groups = new Map();
+      for (const e of byI) {
+        if (!e) continue;
+        const extra = [];
+        const also = e.salt && e.salt.also && e.ing.unit in MASS && (e.role === "count" || e.role === "parent") ? e.salt.also : [];
+        for (const a of also) {
+          const n2 = nutrientById.get(a.nutrient);
+          const v2 = n2 ? convert(e.ing.amount, e.ing.unit, n2) : null;
+          if (v2 != null) extra.push({ ...source(e.i, e.ing, n2, v2), salt: { name: e.salt.name, fraction: a.fraction },
+            lo: v2 * a.fraction[0], hi: v2 * a.fraction[1], role: "count", secondary: true, label: `${n2.name} из «${e.ing.name}»` });
+        }
+        for (const x of [e, ...extra]) {
+          if (x.role !== "count" && x.role !== "total") continue;
+          if (!groups.has(x.n.id)) groups.set(x.n.id, { n: x.n, items: [] });
+          groups.get(x.n.id).items.push(x);
+        }
+      }
+      // у экстракта распознано вещество внутри: «Экстракт куркумы 500 мг (куркуминоиды 475 мг)» — экстракт не «неизвестен»
       const hasChild = new Set();
       for (let i = 0; i < ings.length - 1; i++)
         if (ings[i].amount != null && childRow(ings[i + 1]) && findNutrient(ings[i + 1].name)) hasChild.add(ings[i]);
-      return { src, hasChild, groups: new Map() };
+      return { src, hasChild, groups };
     }
     let cur = { src: new Map(), hasChild: new Set(), groups: new Map() };
     /** Строка с количеством, но название распознано не полностью: «и» (обрывок) или «агний» (≈ «магний»). */
@@ -748,10 +833,6 @@
         return;
       }
       log(`  нормируемое вещество: ${n.id} (синоним «${alias}»)`);
-      if (aud.kind === "sport" && n.upper_sport) {
-        log(`  СПП для спортсменов: ВДУ ${n.upper_sport} вместо ${n.upper}`);
-        n = { ...n, upper: n.upper_sport, upper_min: null, upper_by_sex: null };
-      }
       checkForm(n, ing, add, aud);
       if (aud.kind === "child") checkChildAllowed(n, ing, add, aud);
       if (ing.amount == null || !ing.unit) {
@@ -789,14 +870,9 @@
             `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
         else if (loV === hiV) checkLabelPct(n, ing, loV, legal, other, add);
       }
-      if (e.salt) checkSalt(n, ing, e, add);
-      if (e.role !== "count") {
-        log("  " + { parent: "масса соли — в сумму идёт указанный пересчёт",
-          same: `та же соль, что и «${e.pair ? e.pair.ing.name : ""}» — не суммируется`, dup: "повтор того же количества — не суммируется" }[e.role]);
-        return;
-      }
-      if (!cur.groups.has(n.id)) cur.groups.set(n.id, { n, items: [] });
-      cur.groups.get(n.id).items.push(e);
+      if (e.role === "parent") { if (e.salt) checkSaltPair(n, e, add); log("  масса соли — в сумму идёт указанный пересчёт"); }
+      else if (e.role === "part") log(`  часть строки «${e.pair.ing.name}» — уже входит в неё`);
+      else if (e.role === "total") log("  итоговая строка — сверяется с суммой, а не прибавляется");
     }
     /** От чего считать «% от суточной потребности» на этикетке БАД (ТР ТС 022, ст. 4.9, п. 9–10) — как _pct_refs в analyzer.py. */
     function pctRefs(n, aud) {
@@ -848,51 +924,109 @@
           `${need[key]}; правильные значения: ${rows.join("; ")}`, { basis: mm[key] });
       }
     }
-    /** Масса соли вместо массы вещества: пересчитать по доле; если рядом указан пересчёт — сверить. */
-    function checkSalt(n, ing, e, add) {
-      const s = e.salt, unit = n.unit, mass = `${fmt(ing.amount)} ${ing.unit}`;
-      if (e.role === "parent" || e.role === "same") {
-        const b = e.pair;
-        log(`  масса соли; количество вещества указано: «${b.ing.name}» ${fmt(b.v)} ${unit}`);
-        if (s.fraction && !(e.lo * (1 - SALT_TOLERANCE) <= b.v && b.v <= e.hi * (1 + SALT_TOLERANCE)))
-          add("warning", `salt_check:${n.id}`,
-            `«${ing.name}» ${mass}: в такой массе соли (${s.name}, доля вещества ${saltShare(s)}) — ` +
-            `${amountRange(e.lo, e.hi, unit, true)} вещества «${n.name}», а на этикетке указано ${fmt(b.v)} ${unit}. ` +
-            "Проверьте расчёт на этикетке", { ingredient: ing.name, basis: SALT_BASIS });
-        return;
+    /** Масса соли и рядом её пересчёт на вещество: сверить пересчёт с долей вещества в соли. */
+    function checkSaltPair(n, e, add) {
+      const b = e.pair;
+      if (b.parents[b.parents.length - 1] !== e) return;     // несколько солей с одним пересчётом — сверка один раз
+      const ps = b.parents, unit = n.unit;
+      const lo = ps.reduce((a, x) => a + x.lo, 0), hi = ps.reduce((a, x) => a + x.hi, 0);
+      log(`  масса соли; количество вещества указано: «${b.ing.name}» ${fmt(b.v)} ${unit}`);
+      if (ps.every((x) => x.salt.fraction) && !(lo * (1 - SALT_TOLERANCE) <= b.v && b.v <= hi * (1 + SALT_TOLERANCE))) {
+        const names = ps.map((x) => `«${x.ing.name}» ${fmt(x.ing.amount)} ${x.ing.unit}`).join(" + ");
+        const shares = ps.map((x) => `${x.salt.name} — ${saltShare(x.salt)}`).join(", ");
+        add("warning", `salt_check:${n.id}`,
+          `${names}: в такой массе соли (доля вещества: ${shares}) — ` +
+          `${amountRange(lo, hi, unit, true)} вещества «${n.name}», а на этикетке указано ${fmt(b.v)} ${unit}. ` +
+          "Проверьте расчёт на этикетке", { ingredient: ps[ps.length - 1].ing.name, basis: SALT_BASIS });
       }
-      if (e.role === "dup") return;
-      const msg = s.fraction
-        ? `«${ing.name}» ${mass} — масса соли, а не вещества «${n.name}». Вещества в ней ` +
-          `${amountRange(e.lo, e.hi, unit, true)} (доля ${saltShare(s)} по формуле` +
-          `${s.fraction[0] !== s.fraction[1] ? ", зависит от содержания воды в соли" : ""}); ` +
+    }
+    /** Масса соли вместо массы вещества: количество вещества посчитано по доле в соли. */
+    function checkSalt(n, e, add) {
+      const s = e.salt, ing = e.ing, unit = n.unit, mass = `${fmt(ing.amount)} ${ing.unit}`;
+      let msg;
+      if (s.fraction) {
+        const f = [e.lo / e.v, e.hi / e.v], w = hydrate(ing.name);
+        msg = `«${ing.name}» ${mass} — масса соли, а не вещества «${n.name}». Вещества в ней ` +
+          `${amountRange(e.lo, e.hi, unit, true)} (доля ${saltShare({ fraction: f })} по формуле` +
+          `${w ? `, ${w}-водная форма` : w === 0 ? ", безводная форма" : ""}` +
+          `${f[0] !== f[1] ? ", зависит от содержания воды и формы соли — не названы" : ""}); ` +
           "нормы установлены для самого вещества, дозы проверены по расчёту. " +
-          `Укажите на этикетке количество вещества («${n.name} … ${unit}» или «в пересчёте на …»)`
-        : `«${ing.name}» ${mass}: похоже, указана масса соединения, а не вещества «${n.name}»; доля вещества ` +
+          `Укажите на этикетке количество вещества («${n.name} … ${unit}» или «в пересчёте на …»)`;
+      } else
+        msg = `«${ing.name}» ${mass}: похоже, указана масса соединения, а не вещества «${n.name}»; доля вещества ` +
           "в этой форме не постоянна. Нормы установлены для самого вещества — укажите его количество. " +
           "До уточнения превышение оценено по массе соединения как наибольшему возможному значению";
       add("warning", "compound_mass", msg, { ingredient: ing.name, basis: SALT_BASIS });
     }
+    /** Что этикетка говорит о количестве вещества: сумма строк каждого раздела и каждая строка «всего/итого». */
+    function statements(items) {
+      const blocks = new Map();
+      for (const e of items) if (e.role === "count") { if (!blocks.has(e.block)) blocks.set(e.block, []); blocks.get(e.block).push(e); }
+      const out = [];
+      for (const [b, rows] of blocks) if (rows.some((r) => !r.secondary))
+        out.push({ rows, lo: rows.reduce((a, r) => a + r.lo, 0), hi: rows.reduce((a, r) => a + r.hi, 0),
+          where: b === 0 ? "перечень «Состав»" : "таблица содержания" });
+      for (const e of items) if (e.role === "total") out.push({ rows: [e], lo: e.lo, hi: e.hi, where: `«${e.ing.name}»` });
+      return out;
+    }
+    const pctRange = (res, of = "adequate") => {
+      const ref = of === "adequate" ? res.adequate : res.upper;
+      if (!ref) return "0";
+      const a = pct((100 * res.daily_min) / ref), b = pct((100 * res.daily_amount) / ref);
+      return a === b ? String(b) : `${a}–${b}`;
+    };
     /** Сумма вещества из всех источников за сутки → ВДУ, 15% АУП, нормы для детей. */
     function checkDose(g, p, add, out, aud) {
-      const n = g.n, items = g.items, unit = n.unit;
+      let n = g.n;
+      const allItems = g.items, unit = n.unit;
+      if (allItems.every((e) => e.secondary)) { log(`${n.name}: только в составе солей других веществ — в состав как самостоятельное вещество не входит`); return; }
+      if (aud.kind === "sport" && n.upper_sport) {
+        log(`  СПП для спортсменов: ВДУ ${n.upper_sport} вместо ${n.upper}`);
+        n = { ...n, upper: n.upper_sport, upper_min: null, upper_by_sex: null };
+      }
       const k = p.amounts_per_unit ? p.units_per_day : 1;
-      const lo = items.reduce((a, e) => a + e.lo, 0) * k, hi = items.reduce((a, e) => a + e.hi, 0) * k;
-      const approx = items.some((e) => e.salt);
+      const st = statements(allItems);
+      let conflict = false, chosen;
+      if (st.length === 1) chosen = st[0];
+      else {
+        // разные разделы этикетки об одном и том же: согласуются — берём самый точный; нет — замечание и диапазон
+        const tol = st.some((x) => x.rows.some((r) => r.lo !== r.hi)) ? SALT_TOLERANCE : AMOUNT_TOLERANCE;
+        conflict = !st.every((a, i) => st.slice(i + 1).every((b) => Math.max(a.lo, b.lo) <= Math.min(a.hi, b.hi) * (1 + tol) + 1e-9));
+        chosen = st.reduce((best, x) => (x.hi - x.lo < best.hi - best.lo ? x : best));
+        if (conflict) {
+          const rows = [...new Set(st.flatMap((x) => x.rows))];
+          chosen = { rows, lo: Math.min(...st.map((x) => x.lo)), hi: Math.max(...st.map((x) => x.hi)) };
+          add("warning", `amount_conflict:${n.id}`,
+            `${n.name}: разделы этикетки расходятся — ` +
+            st.map((x) => `${x.where}: ${amountRange(x.lo * k, x.hi * k, unit, x.lo !== x.hi)}/сут`).join("; ") +
+            ". Нормы проверены для всего диапазона; исправьте этикетку",
+            { ingredient: rows.map((r) => r.ing.name).join(" + "), basis: AMOUNT_BASIS });
+        } else log(`${n.name}: разделы этикетки согласуются (${st.map((x) => `${x.where} ${amountRange(x.lo, x.hi, unit)}`).join("; ")}) — взят самый точный: ${chosen.where}`);
+      }
+      for (const e of allItems)       // масса соли: указать количество вещества — если его нет в другом разделе
+        if (e.salt && !e.secondary && e.role === "count") {
+          if (!conflict && !chosen.rows.includes(e) && chosen.lo === chosen.hi) log(`  «${e.ing.name}» — масса соли; количество вещества указано в разделе «${chosen.where}»`);
+          else checkSalt(n, e, add);
+        }
+      const items = chosen.rows;
+      const lo = chosen.lo * k, hi = chosen.hi * k;
+      const approx = items.some((e) => e.salt || e.lo !== e.hi);
       const ing = items.length === 1 ? items[0].ing : { name: items.map((e) => e.ing.name).join(" + ") };
       log(`${n.name}: ${amountRange(lo, hi, unit, approx)}/сут${items.length > 1 ? ` (источников: ${items.length})` : ""}; АУП ${n.adequate}, ВДУ ${n.upper}`);
-      const mk = (daily) => ({
+      const mk = (daily, min = daily) => ({
         nutrient_id: n.id, name: n.name, ingredient: ing.name, daily_amount: daily, unit,
-        adequate: n.adequate, upper: n.upper,
+        adequate: n.adequate, upper: n.upper, daily_min: min,
         pct_adequate: n.adequate ? (100 * daily) / n.adequate : 0, pct_upper: n.upper ? (100 * daily) / n.upper : 0,
         ratio_adequate: n.adequate ? daily / n.adequate : 0, ratio_upper: n.upper ? daily / n.upper : 0,
+        ratio_upper_min: n.upper ? min / n.upper : 0,
       });
-      const res = mk(hi), resLo = mk(lo);
+      const res = mk(hi, lo), resLo = mk(lo);
       out.push(res);
       const basis = nutrients._meta.short_source;
       let amountStr = amountRange(lo, hi, unit, approx) + "/сут";
-      if (items.length > 1)
-        amountStr += " (сумма: " + items.map((e) => `${e.label} ${amountRange(e.lo * k, e.hi * k, unit, !!e.salt)}`).join(" + ") + ")";
+      if (conflict) amountStr += " (по разным разделам этикетки)";
+      else if (items.length > 1)
+        amountStr += " (сумма: " + items.map((e) => `${e.label} ${amountRange(e.lo * k, e.hi * k, unit, e.lo !== e.hi || !!e.salt)}`).join(" + ") + ")";
       if (aud.kind === "child") checkChildDose(n, res, amountStr, ing, add, aud, resLo);
       if (n.sport_only && aud.kind === "sport") log("  только для СПП для спортсменов — продукт и есть СПП для спортсменов");
       else if (n.sport_only)
@@ -900,9 +1034,10 @@
           "для питания спортсменов, а не в БАД общего назначения", { ingredient: ing.name, basis });
       if (n.upper == null) {
         if (n.adequate && res.pct_adequate < 15 && n.min_15) { lowContent(n, res, amountStr, ing, add); return; }
+        lowPossible(n, res, amountStr, ing, add);
         const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
         add("info", `no_upper:${n.id}`,
-          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП${over}; ` +
+          `${n.name}: ${amountStr} — ${pctRange(res)}% АУП${over}; ` +
           "верхний допустимый уровень в справочнике не установлен — превышение не оценивалось",
           { ingredient: ing.name, basis });
         return;
@@ -910,13 +1045,14 @@
       const upper = `${fmt(n.upper)} ${unit}`;
       if (lo > n.upper) {
         add("critical", `over_upper:${n.id}`,
-          `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) превышен ${times(resLo.ratio_upper)}; ` +
-          `суточная потребность (${fmt(n.adequate)} ${unit}) превышена ${times(resLo.ratio_adequate)}`,
+          `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) превышен ${times(resLo.ratio_upper)}` +
+          `${lo < hi ? " даже при наименьшем возможном количестве" : ""}` +
+          (n.adequate ? `; суточная потребность (${fmt(n.adequate)} ${unit}) превышена ${times(resLo.ratio_adequate)}` : ""),
           { ingredient: ing.name, basis });
       } else if (hi > n.upper) {
         add("warning", `over_upper_possible:${n.id}`,
-          `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) может быть превышен: ` +
-          "количество вещества зависит от формы соли. Уточните форму соли и укажите количество вещества",
+          `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) может быть превышен ` +
+          `(наибольшее возможное количество — выше ${times(res.ratio_upper)}): количество вещества зависит от формы соли. Уточните форму соли и укажите количество вещества`,
           { ingredient: ing.name, basis });
       } else {
         const daily = hi;
@@ -932,23 +1068,33 @@
           warned = true;
         }
         if (n.adequate && res.pct_adequate < 15) { lowContent(n, res, amountStr, ing, add); return; }
+        lowPossible(n, res, amountStr, ing, add);
         if (!warned) {
           const over = res.ratio_adequate >= 1.05 ? `, выше суточной потребности ${times(res.ratio_adequate)}` : "";
           add("ok", `within:${n.id}`,
-            `${n.name}: ${amountStr} — ${n.adequate ? `${pct(res.pct_adequate)}% АУП` : "АУП не установлен"}${over}; не превышает ВДУ ${upper} (${pct(res.pct_upper)}% ВДУ)`,
+            `${n.name}: ${amountStr} — ${n.adequate ? `${pctRange(res)}% АУП` : "АУП не установлен"}${over}; не превышает ВДУ ${upper} (${pctRange(res, "upper")}% ВДУ)`,
             { ingredient: ing.name, basis });
         }
       }
     }
+    /** Наибольшее возможное количество ≥ 15% АУП, а наименьшее — ниже: требование может быть не выполнено. */
+    function lowPossible(n, res, amountStr, ing, add) {
+      const loPct = n.adequate ? (100 * res.daily_min) / n.adequate : 0;
+      if (n.min_15 && n.adequate && loPct > 0 && loPct < 15 && 15 <= res.pct_adequate)
+        add("info", `low_possible:${n.id}`,
+          `${n.name}: ${amountStr} — ${pctRange(res)}% АУП: при наименьшей доле вещества в соли содержание ` +
+          `ниже 15% АУП (${fmt(n.adequate * 0.15)} ${n.unit}). Уточните форму соли и укажите количество вещества`,
+          { ingredient: ing.name, basis: MIN15_BASIS });
+    }
     function lowContent(n, res, amountStr, ing, add) {
       if (n.min_15)
         add("warning", `low_content:${n.id}`,
-          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% АУП. Содержание биологически активного ` +
+          `${n.name}: ${amountStr} — ${pctRange(res)}% АУП. Содержание биологически активного ` +
           `вещества в суточной дозе БАД должно быть не менее 15% АУП (${fmt(n.adequate * 0.15)} ${n.unit})`,
           { ingredient: ing.name, basis: MIN15_BASIS });
       else
         add("info", `low:${n.id}`,
-          `${n.name}: ${amountStr} — ${pct(res.pct_adequate)}% адекватного уровня (<15%); ` +
+          `${n.name}: ${amountStr} — ${pctRange(res)}% адекватного уровня (<15%); ` +
           "заявлять продукт «источником» этого вещества нельзя",
           { ingredient: ing.name, basis: "ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)" });
     }
@@ -1286,13 +1432,40 @@
     return { analyze, productFromText, findNutrient, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
   }
 
+  // ---------- доза в отчёте: диапазон [daily_min, daily_amount] и превышение ВДУ — несомненное или возможное ----------
+  const doseLow = (n) => (n.daily_min ?? n.daily_amount);
+  /** "over" — ВДУ превышен даже наименьшим возможным количеством; "maybe" — только наибольшим; null — не превышен. */
+  function overState(n) {
+    if (!n.upper) return null;
+    if (doseLow(n) / n.upper > 1) return "over";
+    return n.daily_amount / n.upper > 1 ? "maybe" : null;
+  }
+  /** «80 мг», «52–81 мг», «до 500 мг» (format — как печатать число). */
+  function doseText(n, format = (x) => String(+(+x).toPrecision(4))) {
+    const lo = doseLow(n), hi = n.daily_amount;
+    return (hi - lo > 1e-9 * Math.max(hi, 1) ? (lo > 0 ? `${format(lo)}–${format(hi)}` : `до ${format(hi)}`) : format(hi)) + " " + n.unit;
+  }
+  /** «12» или «12–25» — % от ВДУ (of = "upper") или АУП. */
+  function pctText(n, of = "upper") {
+    const ref = of === "upper" ? n.upper : n.adequate;
+    if (!ref) return "—";
+    const a = pct((100 * doseLow(n)) / ref), b = pct((100 * n.daily_amount) / ref);
+    return a === b ? `${b}` : `${a}–${b}`;
+  }
+  /** «превышен в 1,2 раза» / «может быть превышен (до 1,2 раза)» / "". */
+  function overText(n) {
+    const st = overState(n);
+    return st === "over" ? `превышен ${times(doseLow(n) / n.upper)}`
+      : st === "maybe" ? `может быть превышен (наибольшее количество — выше ${times(n.daily_amount / n.upper)})` : "";
+  }
+
   function toMarkdown(r) {
     const out = [`# Анализ БАД: ${r.product}`, "", `**Итог:** ${r.verdict}`, ""];
     if (r.nutrients.length) {
       out.push("| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|");
       for (const n of r.nutrients)
-        out.push(`| ${n.name} | ${+n.daily_amount.toPrecision(4)} ${n.unit} | ${pct(n.pct_adequate)}% | ${n.upper == null ? "не уст." : pct(n.pct_upper) + "%"} | ` +
-          `${n.ratio_upper > 1 ? "**" + times(n.ratio_upper) + "**" : "—"} |`);
+        out.push(`| ${n.name} | ${doseText(n)} | ${pctText(n, "adequate")}% | ${n.upper == null ? "не уст." : pctText(n) + "%"} | ` +
+          `${overState(n) ? "**" + overText(n) + "**" : "—"} |`);
       out.push("");
     }
     out.push("## Результаты проверки", "");
@@ -1314,5 +1487,6 @@
     return out.join("\n");
   }
 
-  return { createEngine, normalize, latinize, parseIngredient, findSgr, sgrProblems, times, toMarkdown, LEVEL_LABEL };
+  return { createEngine, normalize, latinize, parseIngredient, findSgr, sgrProblems, times, toMarkdown, LEVEL_LABEL,
+    overState, doseText, pctText, overText };
 });

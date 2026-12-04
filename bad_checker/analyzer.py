@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, pct, round_half_up, times
-from .parser import normalize, split_top_level
+from .parser import AMOUNT_RE, normalize, normalize_amounts, split_top_level
 from . import sgr
 from .labelcheck import LabelChecker
 
@@ -203,6 +203,9 @@ _NOT_SOURCE = re.compile(_SPECIAL["salt_not_source"])
 _SALTS = [(s, re.compile(s["pattern"])) for s in _SPECIAL["salts"]]
 SALT_BASIS = ("Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5 — нормы для самого "
               "вещества; прил. 7 — формы; доля вещества в соли — расчёт по химической формуле")
+AMOUNT_TOLERANCE = 0.02   # расхождение разделов этикетки без солей (округление)
+AMOUNT_BASIS = ("ТР ТС 022/2011, ст. 4.9 — количество биологически активных веществ в маркировке БАД; "
+                "нормы — Единые сан.-эпид. требования (Решение № 299), прил. 5")
 SALT_TOLERANCE = 0.15     # расхождение «соль ↔ пересчёт на этикетке» сверх диапазона доли (округление на этикетке)
 _FORM_SYN = _SPECIAL["form_synonyms"]
 _FORM_STOP = set(_SPECIAL["form_stopwords"])
@@ -246,10 +249,68 @@ def outer_name(name: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[()]", " ", t)).strip()
 
 
+def _name_text(ing: Ingredient) -> str:
+    """Название строки; исходный текст строки — только если в нём одно количество (иначе в нём и соседние строки:
+    «Магния цитрат 500 мг, в пересчете на магний 80 мг» — пометка «в пересчете» не о цитрате)."""
+    t = normalize(ing.name)
+    raw = normalize(ing.raw or "")
+    if raw and raw != t and len(list(AMOUNT_RE.finditer(normalize_amounts(raw)))) <= 1:
+        t += " " + raw
+    return t
+
+
 def is_elemental(ing: Ingredient) -> bool:
     """Количество указано для самого вещества: «в пересчете на магний», «элементарный», «as», «в т.ч.»."""
-    t = normalize(ing.raw or ing.name) + " " + normalize(ing.name)
+    t = _name_text(ing)
     return any(m in t for m in ELEMENTAL_MARKERS)
+
+
+# строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «в т.ч. магний 80 мг», «из них …»
+_CHILD_LEAD = re.compile(r"^(?:\(|(?:в т\.?\s?ч\.?|в том числе|в пересчете на|из них|из которых|including|of which|incl\.)(?![а-яa-z]))")
+# итоговая строка: сверяется с суммой, а не прибавляется к ней
+_TOTAL_RE = re.compile(r"(?<![а-яa-z])(всего|итого|общее содержание|суммарно|в сумме|total)(?![а-яa-z])")
+M_H2O = 18.015
+_HYDRATE_RE = re.compile(
+    r"(?<![а-яa-z])(моно|ди|три|тетра|пента|гекса|гепта|окта|нона|дека|mono|di|tri|tetra|penta|hexa|hepta|octa|nona|deca)-?(?:гидрат|hydrat)"
+    r"|(?<![а-яa-z])(одно|двух|дву|трех|четырех|пяти|шести|семи|восьми|девяти|десяти)водн"
+    r"|(?<![\d.,])(\d{1,2})\s*-?\s*(?:водн|h2o)"
+    r"|[·*×]\s*(h2o)"
+    r"|(безводн|anhydr)")
+_HYDRATE_N = {"моно": 1, "ди": 2, "три": 3, "тетра": 4, "пента": 5, "гекса": 6, "гепта": 7, "окта": 8, "нона": 9, "дека": 10,
+              "mono": 1, "di": 2, "tri": 3, "tetra": 4, "penta": 5, "hexa": 6, "hepta": 7, "octa": 8, "nona": 9, "deca": 10,
+              "одно": 1, "двух": 2, "дву": 2, "трех": 3, "четырех": 4, "пяти": 5, "шести": 6, "семи": 7, "восьми": 8,
+              "девяти": 9, "десяти": 10}
+# витамин E в МЕ: 1 МЕ = 0,67 мг α-токоферола (природный d-) или 0,45 мг (синтетический dl-); форма не названа — диапазон
+VIT_E_IU = (0.45, 0.67)
+_VIT_E_NATURAL = re.compile(r"(?<![a-zа-я])d-?(?:альфа|alpha|α)|(?<![a-zа-я])rrr|природн|натуральн|natural")
+_VIT_E_SYNTH = re.compile(r"(?<![a-zа-я])dl-?(?:альфа|alpha|α)?|all-rac|синтетич|synthetic")
+
+
+def hydrate(name: str) -> int | None:
+    """Вода, названная в названии соли: «гексагидрат», «6-водный», «·6H2O» → 6; «безводный» → 0; не названа — None."""
+    m = _HYDRATE_RE.search(normalize(name))
+    if not m:
+        return None
+    if m.group(1) or m.group(2):
+        return _HYDRATE_N[m.group(1) or m.group(2)]
+    if m.group(3):
+        return int(m.group(3))
+    return 1 if m.group(4) else 0
+
+
+def salt_fraction(s: dict, ing: Ingredient) -> list | None:
+    """Доля вещества в соли [от, до]; если на этикетке назван гидрат — доля для него."""
+    f = s.get("fraction")
+    w = hydrate(ing.name) if f else None
+    if w is None:
+        return f
+    forms = [x for wt, x in s.get("forms", []) if wt == w]
+    if forms:
+        return [min(forms), max(forms)]
+    if s.get("base"):
+        x = round(s["base"][0] / (s["base"][1] + w * M_H2O), 4)
+        return [x, x]
+    return f
 
 
 def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
@@ -292,6 +353,15 @@ def amount_range(lo: float, hi: float, unit: str, approx: bool = False) -> str:
     if lo <= 0:
         return f"до {_fmt(hi)} {unit}"
     return f"≈{_fmt(lo)}–{_fmt(hi)} {unit}"
+
+
+def pct_range(res: NutrientResult, of: str = "adequate") -> str:
+    """«25» или «12–25» — % от АУП/ВДУ для количества [от, до]."""
+    ref = res.adequate if of == "adequate" else res.upper
+    if not ref:
+        return "0"
+    a, b = pct(100 * res.low / ref), pct(100 * res.daily_amount / ref)
+    return str(b) if a == b else f"{a}–{b}"
 
 
 def detect_audience(label: str) -> dict:
@@ -353,7 +423,6 @@ class Analyzer:
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
                 "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
         self._src = self._sources(product.ingredients)
-        self._groups: dict[str, dict] = {}
         self._pct_basis: dict[tuple, list] = {}
         for ing in product.ingredients:
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
@@ -396,50 +465,83 @@ class Analyzer:
 
     @staticmethod
     def _child_row(ing: Ingredient) -> bool:
-        """Строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «(куркуминоиды 475 мг)», «в т.ч. магний 80 мг»."""
-        return normalize(ing.name).startswith("(") or is_elemental(ing)
+        """Строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «(куркуминоиды 475 мг)», «в т.ч. магний 80 мг».
+        «Магний (as magnesium bisglycinate) 100 мг» — не уточнение: это сам источник, количество указано для магния."""
+        return bool(_CHILD_LEAD.search(normalize(ing.name)))
+
+    @staticmethod
+    def _source(i: int, ing: Ingredient, n: dict, v: float) -> dict:
+        """Один источник вещества: количество на приём [от, до] с учётом доли в соли и МЕ витамина E."""
+        s = salt_info(n, ing) if ing.unit in MASS_FACTORS else None     # доля соли — только для массы, не для МЕ
+        f = salt_fraction(s, ing) if s else [1.0, 1.0]
+        lo, hi = (v * f[0], v * f[1]) if f else (0.0, v)
+        if n["id"] == "vit_e" and ing.unit == "МЕ" and n.get("iu_to_unit"):
+            t = _name_text(ing)
+            k = ((VIT_E_IU[0], VIT_E_IU[0]) if _VIT_E_SYNTH.search(t) else
+                 (VIT_E_IU[1], VIT_E_IU[1]) if _VIT_E_NATURAL.search(t) else VIT_E_IU)
+            lo, hi = ing.amount * k[0], ing.amount * k[1]
+        total = bool(_TOTAL_RE.search(normalize(ing.name)))
+        return {"i": i, "ing": ing, "n": n, "v": v, "salt": s, "lo": lo, "hi": hi, "role": "total" if total else "count",
+                "pair": None, "parents": [], "label": ing.name.strip(" ("), "block": ing.block, "secondary": False}
 
     def _sources(self, ings: list[Ingredient]) -> dict:
-        """Количество каждого вещества на приём: [от, до] с учётом доли в соли; роли строк:
-        count — входит в сумму; parent — масса соли, рядом указан пересчёт; same — та же соль, что и пересчёт в другом
-        месте состава; dup — повтор той же строки (перечень и таблица)."""
+        """Источники каждого вещества и роли строк (результат не зависит от порядка независимых строк).
+
+        count — самостоятельный источник: строки одного раздела этикетки складываются, даже с одинаковыми числами;
+        parent — масса соли, следующей строкой указан её пересчёт на вещество (в сумму идёт пересчёт);
+        part — «в т.ч.» к строке того же вещества (уже входит в неё); total — «всего/итого»: сверяется, не прибавляется.
+        Разные разделы (перечень «Состав» и таблица содержания) описывают одно и то же — сверяются в _check_dose.
+        Соль с двумя нормируемыми веществами (аскорбат кальция) даёт второе (secondary) — оно учитывается,
+        только если это вещество есть в составе и само по себе."""
         src, by_i = {}, []
         for i, ing in enumerate(ings):
             n = find_nutrient(ing.name)
             v = convert(ing.amount, ing.unit, n) if n and ing.amount is not None and ing.unit else None
-            if v is None:
-                by_i.append(None)
-                continue
-            s = salt_info(n, ing)
-            f = s["fraction"] if s else [1.0, 1.0]
-            e = {"i": i, "ing": ing, "n": n, "v": v, "salt": s, "lo": v * f[0] if f else 0.0, "hi": v * f[1] if f else v,
-                 "role": "count", "pair": None, "label": ing.name.strip(" (")}
-            src[id(ing)] = e
+            e = self._source(i, ing, n, v) if v is not None else None
+            if e:
+                src[id(ing)] = e
             by_i.append(e)
-        es = [e for e in by_i if e]
-        # пересчёт сразу после соли: «Магния цитрат 500 мг (в пересчете на магний 80 мг)»
-        for a in es:
-            b = by_i[a["i"] + 1] if a["i"] + 1 < len(by_i) else None
-            if a["salt"] and b and not b["salt"] and b["n"]["id"] == a["n"]["id"] and self._child_row(b["ing"]):
-                a["role"], a["pair"] = "parent", b
-                b["label"] = a["ing"].name     # в сумме: «Магния цитрат 50 мг», а не «(в пересчете на магний 50 мг»
-        # пересчёт в другом месте (соль в перечне, вещество в таблице): тот же магний, если число в пределах доли
-        # (не если у вещества в скобках названа другая соль: «Магний (бисглицинат) 450 мг» — отдельный источник)
-        for a in es:
-            if a["salt"] and a["role"] == "count":
-                for b in es:
-                    if (b is not a and not b["salt"] and b["role"] == "count" and b["n"]["id"] == a["n"]["id"]
-                            and _named_salt(b["n"], b["ing"]) in (None, a["salt"])
-                            and a["lo"] * (1 - SALT_TOLERANCE) <= b["v"] <= a["hi"] * (1 + SALT_TOLERANCE)):
-                        a["role"], a["pair"] = "same", b
-                        break
-        # повтор: то же количество того же вещества (перечень и таблица «Пищевая ценность»)
-        for k, a in enumerate(es):
-            for b in es[:k]:
-                if (a["role"] == "count" and b["role"] == "count" and a["n"]["id"] == b["n"]["id"]
-                        and abs(a["lo"] - b["lo"]) <= 0.01 * max(a["hi"], b["hi"]) and abs(a["hi"] - b["hi"]) <= 0.01 * max(a["hi"], b["hi"])):
-                    a["role"], a["pair"] = "dup", b
+        for k, b in enumerate(by_i):
+            if not b or b["salt"] or b["role"] != "count" or not self._child_row(b["ing"]):
+                continue
+            named = _named_salt(b["n"], b["ing"])
+            paren = normalize(b["ing"].name).startswith("(")
+            parents, j = [], k - 1
+            # к пересчёту относятся соли того же вещества строками выше (в скобках — только соседняя строка)
+            while j >= 0 and by_i[j] and by_i[j]["role"] == "count" and by_i[j]["n"]["id"] == b["n"]["id"] and by_i[j]["block"] == b["block"]:
+                a = by_i[j]
+                if not a["salt"]:
+                    if not parents:        # «Витамин E 10 мг (в т.ч. d-альфа-токоферол 5 мг)» — часть строки выше
+                        b["role"], b["pair"] = "part", a
                     break
+                if named is not None and named is not a["salt"]:
+                    break                  # в уточнении названа другая соль — это не пересчёт этой
+                parents.append(a)
+                if paren:
+                    break
+                j -= 1
+            for a in parents:
+                a["role"], a["pair"] = "parent", b
+            if parents:
+                b["parents"] = parents[::-1]
+                b["label"] = " + ".join(a["ing"].name for a in b["parents"])   # в сумме: «Магния цитрат 50 мг»
+        by_id = {n["id"]: n for n in load_db("nutrients")["items"]}
+        groups: dict[str, dict] = {}
+        for e in by_i:
+            if not e:
+                continue
+            extra = []
+            for a in (e["salt"] or {}).get("also", []) if e["ing"].unit in MASS_FACTORS and e["role"] in ("count", "parent") else []:
+                n2 = by_id.get(a["nutrient"])
+                v2 = convert(e["ing"].amount, e["ing"].unit, n2) if n2 else None
+                if v2 is not None:
+                    extra.append({**self._source(e["i"], e["ing"], n2, v2), "salt": {"name": e["salt"]["name"], "fraction": a["fraction"]},
+                                  "lo": v2 * a["fraction"][0], "hi": v2 * a["fraction"][1], "role": "count", "secondary": True,
+                                  "label": f"{n2['name']} из «{e['ing'].name}»"})
+            for x in [e] + extra:
+                if x["role"] in ("count", "total"):
+                    groups.setdefault(x["n"]["id"], {"n": x["n"], "items": []})["items"].append(x)
+        self._groups = groups
         # у экстракта распознано вещество внутри: «Экстракт куркумы 500 мг (куркуминоиды 475 мг)» — экстракт не «неизвестен»
         self._has_child = {id(ings[i]) for i in range(len(ings) - 1)
                            if ings[i].amount is not None and self._child_row(ings[i + 1]) and find_nutrient(ings[i + 1].name)}
@@ -501,27 +603,36 @@ class Analyzer:
                 f"% от суточной потребности на этикетке посчитаны от {src[used]}. По ТР ТС 022, ст. 4.9, п. 9–10 основание — "
                 f"{need[key]}; правильные значения: {'; '.join(rows)}", basis=mm[key]))
 
-    def _check_salt(self, nutrient, ing, e, report) -> None:
-        """Масса соли вместо массы вещества: пересчитать по доле; если рядом указан пересчёт — сверить."""
-        s, unit, name = e["salt"], nutrient["unit"], nutrient["name"]
+    def _check_salt_pair(self, nutrient, e, report) -> None:
+        """Масса соли и рядом её пересчёт на вещество: сверить пересчёт с долей вещества в соли."""
+        b = e["pair"]
+        if b["parents"][-1] is not e:          # несколько солей с одним пересчётом — сверка один раз
+            return
+        ps, unit = b["parents"], nutrient["unit"]
+        lo, hi = sum(p["lo"] for p in ps), sum(p["hi"] for p in ps)
+        log.debug("  масса соли; количество вещества указано: «%s» %s %s", b["ing"].name, _fmt(b["v"]), unit)
+        if all(p["salt"]["fraction"] for p in ps) and not (lo * (1 - SALT_TOLERANCE) <= b["v"] <= hi * (1 + SALT_TOLERANCE)):
+            names = " + ".join(f"«{p['ing'].name}» {_fmt(p['ing'].amount)} {p['ing'].unit}" for p in ps)
+            shares = ", ".join(f"{p['salt']['name']} — {salt_share(p['salt'])}" for p in ps)
+            report.findings.append(Finding(
+                Level.WARNING, f"salt_check:{nutrient['id']}",
+                f"{names}: в такой массе соли (доля вещества: {shares}) — "
+                f"{amount_range(lo, hi, unit, True)} вещества «{nutrient['name']}», а на этикетке указано {_fmt(b['v'])} {unit}. "
+                "Проверьте расчёт на этикетке",
+                ingredient=ps[-1]["ing"].name, basis=SALT_BASIS))
+
+    def _check_salt(self, nutrient, e, report) -> None:
+        """Масса соли вместо массы вещества: количество вещества посчитано по доле в соли."""
+        s, ing, unit, name = e["salt"], e["ing"], nutrient["unit"], nutrient["name"]
         mass = f"{_fmt(ing.amount)} {ing.unit}"
-        if e["role"] in ("parent", "same"):
-            b = e["pair"]
-            log.debug("  масса соли; количество вещества указано: «%s» %s %s", b["ing"].name, _fmt(b["v"]), unit)
-            if s["fraction"] and not (e["lo"] * (1 - SALT_TOLERANCE) <= b["v"] <= e["hi"] * (1 + SALT_TOLERANCE)):
-                report.findings.append(Finding(
-                    Level.WARNING, f"salt_check:{nutrient['id']}",
-                    f"«{ing.name}» {mass}: в такой массе соли ({s['name']}, доля вещества {salt_share(s)}) — "
-                    f"{amount_range(e['lo'], e['hi'], unit, True)} вещества «{name}», а на этикетке указано {_fmt(b['v'])} {unit}. "
-                    "Проверьте расчёт на этикетке",
-                    ingredient=ing.name, basis=SALT_BASIS))
-            return
-        if e["role"] == "dup":
-            return
         if s["fraction"]:
+            f = [e["lo"] / e["v"], e["hi"] / e["v"]]
+            w = hydrate(ing.name)
+            share = salt_share({"fraction": f})
             msg = (f"«{ing.name}» {mass} — масса соли, а не вещества «{name}». Вещества в ней "
-                   f"{amount_range(e['lo'], e['hi'], unit, True)} (доля {salt_share(s)} по формуле"
-                   f"{', зависит от содержания воды в соли' if s['fraction'][0] != s['fraction'][1] else ''}); "
+                   f"{amount_range(e['lo'], e['hi'], unit, True)} (доля {share} по формуле"
+                   f"{f', {w}-водная форма' if w else ', безводная форма' if w == 0 else ''}"
+                   f"{', зависит от содержания воды и формы соли — не названы' if f[0] != f[1] else ''}); "
                    "нормы установлены для самого вещества, дозы проверены по расчёту. "
                    f"Укажите на этикетке количество вещества («{name} … {unit}» или «в пересчёте на …»)")
         else:
@@ -530,27 +641,82 @@ class Analyzer:
                    "До уточнения превышение оценено по массе соединения как наибольшему возможному значению")
         report.findings.append(Finding(Level.WARNING, "compound_mass", msg, ingredient=ing.name, basis=SALT_BASIS))
 
+    @staticmethod
+    def _statements(items: list[dict]) -> list[dict]:
+        """Что этикетка говорит о количестве вещества: сумма строк каждого раздела и каждая строка «всего/итого»."""
+        blocks: dict[int, list] = {}
+        for e in items:
+            if e["role"] == "count":
+                blocks.setdefault(e["block"], []).append(e)
+        out = [{"rows": rows, "lo": sum(r["lo"] for r in rows), "hi": sum(r["hi"] for r in rows),
+                "where": "перечень «Состав»" if b == 0 else "таблица содержания"}
+               for b, rows in blocks.items() if any(not r["secondary"] for r in rows)]
+        out += [{"rows": [e], "lo": e["lo"], "hi": e["hi"], "where": f"«{e['ing'].name}»"} for e in items if e["role"] == "total"]
+        return out
+
+    def _effective(self, nutrient: dict) -> dict:
+        aud = getattr(self, "_aud", {"kind": "adult"})
+        if aud["kind"] == "sport" and nutrient.get("upper_sport"):
+            log.debug("  СПП для спортсменов: ВДУ %s вместо %s", nutrient["upper_sport"], nutrient["upper"])
+            return {**nutrient, "upper": nutrient["upper_sport"], "upper_min": None, "upper_by_sex": None}
+        return nutrient
+
     def _check_dose(self, g: dict, product: Product, report: Report) -> None:
         """Сумма вещества из всех источников за сутки → ВДУ, 15% АУП, нормы для детей."""
-        nutrient, items = g["n"], g["items"]
+        nutrient, all_items = self._effective(g["n"]), g["items"]
+        if all(e["secondary"] for e in all_items):
+            log.debug("%s: только в составе солей других веществ — в состав как самостоятельное вещество не входит", nutrient["name"])
+            return
         k = product.units_per_day if product.amounts_per_unit else 1
-        lo, hi = sum(e["lo"] for e in items) * k, sum(e["hi"] for e in items) * k
-        approx = any(e["salt"] for e in items)
         unit = nutrient["unit"]
+        st = self._statements(all_items)
+        conflict = False
+        if len(st) == 1:
+            chosen = st[0]
+        else:
+            # разные разделы этикетки об одном и том же: согласуются — берём самый точный; нет — замечание и диапазон
+            tol = SALT_TOLERANCE if any(r["lo"] != r["hi"] for x in st for r in x["rows"]) else AMOUNT_TOLERANCE
+            conflict = not all(max(a["lo"], b["lo"]) <= min(a["hi"], b["hi"]) * (1 + tol) + 1e-9
+                               for i, a in enumerate(st) for b in st[i + 1:])
+            chosen = min(st, key=lambda x: x["hi"] - x["lo"])
+            if conflict:
+                rows = [r for x in st for r in x["rows"]]
+                chosen = {"rows": list({id(r): r for r in rows}.values()), "lo": min(x["lo"] for x in st), "hi": max(x["hi"] for x in st)}
+                report.findings.append(Finding(
+                    Level.WARNING, f"amount_conflict:{nutrient['id']}",
+                    f"{nutrient['name']}: разделы этикетки расходятся — " + "; ".join(
+                        f"{x['where']}: {amount_range(x['lo'] * k, x['hi'] * k, unit, x['lo'] != x['hi'])}/сут" for x in st) +
+                    ". Нормы проверены для всего диапазона; исправьте этикетку",
+                    ingredient=" + ".join(r["ing"].name for r in chosen["rows"]), basis=AMOUNT_BASIS))
+            else:
+                log.debug("%s: разделы этикетки согласуются (%s) — взят самый точный: %s", nutrient["name"],
+                          "; ".join(f"{x['where']} {amount_range(x['lo'], x['hi'], unit)}" for x in st), chosen["where"])
+        for e in all_items:      # масса соли: указать количество вещества — если его нет в другом разделе
+            if e["salt"] and not e["secondary"] and e["role"] == "count":
+                if not conflict and e not in chosen["rows"] and chosen["lo"] == chosen["hi"]:
+                    log.debug("  «%s» — масса соли; количество вещества указано в разделе «%s»", e["ing"].name, chosen["where"])
+                else:
+                    self._check_salt(nutrient, e, report)
+        items = chosen["rows"]
+        lo, hi = chosen["lo"] * k, chosen["hi"] * k
+        approx = any(e["salt"] or e["lo"] != e["hi"] for e in items)
         if len(items) == 1:
             ing = items[0]["ing"]
         else:
             ing = Ingredient(name=" + ".join(e["ing"].name for e in items))
         log.debug("%s: %s/сут%s; АУП %s, ВДУ %s", nutrient["name"], amount_range(lo, hi, unit, approx),
                   f" (источников: {len(items)})" if len(items) > 1 else "", nutrient["adequate"], nutrient["upper"])
-        res = NutrientResult(nutrient["id"], nutrient["name"], ing.name, hi, unit, nutrient["adequate"], nutrient["upper"])
+        res = NutrientResult(nutrient["id"], nutrient["name"], ing.name, hi, unit, nutrient["adequate"], nutrient["upper"],
+                             daily_min=lo)
         res_lo = NutrientResult(nutrient["id"], nutrient["name"], ing.name, lo, unit, nutrient["adequate"], nutrient["upper"])
         report.nutrients.append(res)
         basis = load_db("nutrients")["_meta"]["short_source"]
         amount_str = amount_range(lo, hi, unit, approx) + "/сут"
-        if len(items) > 1:
+        if conflict:
+            amount_str += " (по разным разделам этикетки)"
+        elif len(items) > 1:
             amount_str += " (сумма: " + " + ".join(
-                f"{e['label']} {amount_range(e['lo'] * k, e['hi'] * k, unit, bool(e['salt']))}" for e in items) + ")"
+                f"{e['label']} {amount_range(e['lo'] * k, e['hi'] * k, unit, e['lo'] != e['hi'] or bool(e['salt']))}" for e in items) + ")"
         aud = getattr(self, "_aud", {"kind": "adult"})
         if aud["kind"] == "child":
             self._check_child_dose(nutrient, res, amount_str, ing, report, aud, res_lo)
@@ -566,28 +732,29 @@ class Analyzer:
             if nutrient.get("adequate") and res.pct_adequate < 15 and nutrient.get("min_15"):
                 self._low_content(nutrient, res, amount_str, ing, report)
                 return
+            self._low_possible(nutrient, res, amount_str, ing, report)
             over_adequate = (f", выше суточной потребности {times(res.ratio_adequate)}"
                              if res.ratio_adequate >= 1.05 else "")
             report.findings.append(Finding(
                 Level.INFO, f"no_upper:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — {pct(res.pct_adequate)}% АУП{over_adequate}; "
+                f"{nutrient['name']}: {amount_str} — {pct_range(res, 'adequate')}% АУП{over_adequate}; "
                 f"верхний допустимый уровень в справочнике не установлен — превышение не оценивалось",
                 ingredient=ing.name, basis=basis))
             return
         upper = f"{_fmt(nutrient['upper'])} {unit}"
         if lo > nutrient["upper"]:
             extra = (f"; суточная потребность ({_fmt(nutrient['adequate'])} {unit}) "
-                     f"превышена {times(res_lo.ratio_adequate)}")
+                     f"превышена {times(res_lo.ratio_adequate)}") if nutrient.get("adequate") else ""
             report.findings.append(Finding(
                 Level.CRITICAL, f"over_upper:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — верхний допустимый уровень ({upper}) "
-                f"превышен {times(res_lo.ratio_upper)}{extra}",
+                f"превышен {times(res_lo.ratio_upper)}{' даже при наименьшем возможном количестве' if lo < hi else ''}{extra}",
                 ingredient=ing.name, basis=basis))
         elif hi > nutrient["upper"]:
             report.findings.append(Finding(
                 Level.WARNING, f"over_upper_possible:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — верхний допустимый уровень ({upper}) может быть превышен: "
-                f"количество вещества зависит от формы соли. Уточните форму соли и укажите количество вещества",
+                f"{nutrient['name']}: {amount_str} — верхний допустимый уровень ({upper}) может быть превышен "
+                f"(наибольшее возможное количество — выше {times(res.ratio_upper)}): количество вещества зависит от формы соли. Уточните форму соли и укажите количество вещества",
                 ingredient=ing.name, basis=basis))
         else:
             self._check_dose_within(nutrient, res, amount_str, upper, ing, report, basis)
@@ -743,9 +910,6 @@ class Analyzer:
             return
         log.debug("  нормируемое вещество: %s (синоним «%s»)", nutrient["id"], alias)
         aud = getattr(self, "_aud", {"kind": "adult"})
-        if aud["kind"] == "sport" and nutrient.get("upper_sport"):
-            log.debug("  СПП для спортсменов: ВДУ %s вместо %s", nutrient["upper_sport"], nutrient["upper"])
-            nutrient = {**nutrient, "upper": nutrient["upper_sport"], "upper_min": None, "upper_by_sex": None}
         self._check_form(nutrient, ing, report, aud)
         if aud["kind"] == "child":
             self._check_child_allowed(nutrient, ing, report, aud)
@@ -796,15 +960,14 @@ class Analyzer:
                     ingredient=ing.name))
             elif lo_v == hi_v:
                 self._check_label_pct(nutrient, ing, lo_v, legal, other, report)
-        if e["salt"]:
-            self._check_salt(nutrient, ing, e, report)
-        if e["role"] != "count":
-            log.debug("  %s", {"parent": "масса соли — в сумму идёт указанный пересчёт",
-                               "same": f"та же соль, что и «{e['pair']['ing'].name if e['pair'] else ''}» — не суммируется",
-                               "dup": "повтор того же количества — не суммируется"}[e["role"]])
-            return
-        g = self._groups.setdefault(nutrient["id"], {"n": nutrient, "items": []})
-        g["items"].append(e)
+        if e["role"] == "parent":
+            if e["salt"]:
+                self._check_salt_pair(nutrient, e, report)
+            log.debug("  масса соли — в сумму идёт указанный пересчёт")
+        elif e["role"] == "part":
+            log.debug("  часть строки «%s» — уже входит в неё", e["pair"]["ing"].name)
+        elif e["role"] == "total":
+            log.debug("  итоговая строка — сверяется с суммой, а не прибавляется")
 
     # --- формы веществ и детские БАД ------------------------------------------
     def _check_form(self, nutrient, ing, report, aud) -> None:
@@ -907,27 +1070,38 @@ class Analyzer:
         if nutrient.get("adequate") and res.pct_adequate < 15:
             self._low_content(nutrient, res, amount_str, ing, report)
             return
+        self._low_possible(nutrient, res, amount_str, ing, report)
         if not warned:
             over_adequate = (f", выше суточной потребности {times(res.ratio_adequate)}"
                              if res.ratio_adequate >= 1.05 else "")
             report.findings.append(Finding(
                 Level.OK, f"within:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — "
-                f"{f'{pct(res.pct_adequate)}% АУП' if nutrient.get('adequate') else 'АУП не установлен'}{over_adequate}; "
-                f"не превышает ВДУ {upper} ({pct(res.pct_upper)}% ВДУ)",
+                f"{f'{pct_range(res)}% АУП' if nutrient.get('adequate') else 'АУП не установлен'}{over_adequate}; "
+                f"не превышает ВДУ {upper} ({pct_range(res, 'upper')}% ВДУ)",
                 ingredient=ing.name, basis=basis))
+
+    def _low_possible(self, nutrient, res, amount_str, ing, report) -> None:
+        """Наибольшее возможное количество ≥ 15% АУП, а наименьшее — ниже: требование может быть не выполнено."""
+        if nutrient.get("min_15") and nutrient.get("adequate") and 0 < 100 * res.low / nutrient["adequate"] < 15 <= res.pct_adequate:
+            report.findings.append(Finding(
+                Level.INFO, f"low_possible:{nutrient['id']}",
+                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% АУП: при наименьшей доле вещества в соли содержание "
+                f"ниже 15% АУП ({_fmt(nutrient['adequate'] * 0.15)} {nutrient['unit']}). Уточните форму соли "
+                "и укажите количество вещества",
+                ingredient=ing.name, basis=MIN15_BASIS))
 
     def _low_content(self, nutrient, res, amount_str, ing, report) -> None:
         if nutrient.get("min_15"):
             report.findings.append(Finding(
                 Level.WARNING, f"low_content:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — {pct(res.pct_adequate)}% АУП. Содержание биологически активного "
+                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% АУП. Содержание биологически активного "
                 f"вещества в суточной дозе БАД должно быть не менее 15% АУП ({_fmt(nutrient['adequate'] * 0.15)} {nutrient['unit']})",
                 ingredient=ing.name, basis=MIN15_BASIS))
         else:
             report.findings.append(Finding(
                 Level.INFO, f"low:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — {pct(res.pct_adequate)}% адекватного уровня (<15%); "
+                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% адекватного уровня (<15%); "
                 f"заявлять продукт «источником» этого вещества нельзя",
                 ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)"))
 

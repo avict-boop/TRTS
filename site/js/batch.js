@@ -174,11 +174,11 @@
       : it.report ? icon(kindOf(it.report)) : el("span", { class: "b-doc", "aria-hidden": "true" }, "Т");
     let sub;
     if (it.state === "done") {
-      const c = it.report.counts, over = it.report.nutrients.filter((n) => n.ratio_upper > 1);
+      const c = it.report.counts, over = it.report.nutrients.filter((n) => BadEngine.overState(n) === "over");
       sub = [KIND_TEXT[kindOf(it.report)].toLowerCase(),
         c.critical ? plural(c.critical, "нарушение", "нарушения", "нарушений") : "",
         c.warning ? plural(c.warning, "замечание", "замечания", "замечаний") : "",
-        over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper)}`).join(", ")}` : ""].filter(Boolean).join(" · ");
+        over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
     else sub = it.status;
     const li = el("li", { class: `b-item b-${it.state}${it.report ? " k-" + kindOf(it.report) : ""}`, "data-id": it.id },
@@ -277,7 +277,7 @@
     const files = (it) => [...new Set(it.sources.map((s) => s.name))].join(", ");
     const summary = done.map((it, n) => {
       const r = it.report, k = kindOf(r), [num, regStatus] = regText(it);
-      const over = r.nutrients.filter((x) => x.ratio_upper > 1).map((x) => `${x.name}: ${+x.daily_amount.toPrecision(4)} ${x.unit} — ВДУ превышен ${BadEngine.times(x.ratio_upper)}`);
+      const over = r.nutrients.filter((x) => BadEngine.overState(x)).map((x) => `${x.name}: ${BadEngine.doseText(x)} — ВДУ ${BadEngine.overText(x)}`);
       const prohibited = r.findings.filter((f) => /^prohibited/.test(f.code)).map((f) => f.ingredient || f.message.split(" — ")[0]);
       const crit = r.findings.filter((f) => f.level === "critical").map((f) => "• " + f.message);
       return [n + 1, it.product.name !== "Без названия" ? it.product.name : it.name, files(it), { v: KIND_TEXT[k], fill: k },
@@ -290,9 +290,11 @@
       f.level === "info" ? "Справочно" : groupName[A().groupOf(f)] || "", f.message, f.basis || ""])));
     const doses = [];
     done.forEach((it) => it.report.nutrients.forEach((x) => doses.push([
-      it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient, +x.daily_amount.toPrecision(4), x.unit,
-      x.adequate ?? "", x.upper ?? "", x.upper ? Math.round(x.pct_upper) : "",
-      x.ratio_upper > 1 ? { v: `превышен ${BadEngine.times(x.ratio_upper)}`, fill: "critical" } : x.upper ? "в норме" : "ВДУ не установлен"])));
+      it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient,
+      +(x.daily_min ?? x.daily_amount).toPrecision(4), +x.daily_amount.toPrecision(4), x.unit,
+      x.adequate ?? "", x.upper ?? "", x.upper ? BadEngine.pctText(x) : "",
+      BadEngine.overState(x) ? { v: BadEngine.overText(x), fill: BadEngine.overState(x) === "over" ? "critical" : "warning" }
+        : x.upper ? "в норме" : "ВДУ не установлен"])));
     // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями
     const LC_RES = { fail: "Ошибка", advice: "Рекомендация", info: "Справочно", manual: "Проверить вручную" };
     const labelRows = [];
@@ -309,8 +311,9 @@
       { name: "Замечания", rows: findings, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Уровень", width: 14 },
         { title: "Раздел", width: 24, wrap: true }, { title: "Замечание", width: 80, wrap: true }, { title: "Основание", width: 50, wrap: true }] },
       { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },
-        { title: "В сутки", width: 10, num: true }, { title: "Ед.", width: 7 }, { title: "АУП", width: 9, num: true }, { title: "ВДУ", width: 9, num: true },
-        { title: "% ВДУ", width: 8, num: true }, { title: "Оценка", width: 22 }] },
+        { title: "В сутки, от", width: 10, num: true }, { title: "В сутки, до", width: 10, num: true }, { title: "Ед.", width: 7 },
+        { title: "АУП", width: 9, num: true }, { title: "ВДУ", width: 9, num: true },
+        { title: "% ВДУ", width: 9 }, { title: "Оценка", width: 30, wrap: true }] },
       { name: "Этикетка", rows: labelRows, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Требование", width: 34, wrap: true },
         { title: "Оценка", width: 16 }, { title: "Комментарий", width: 60, wrap: true }, { title: "Как исправить", width: 60, wrap: true }, { title: "Основание", width: 44, wrap: true }, { title: "Ответственность", width: 44, wrap: true }] },
     ];

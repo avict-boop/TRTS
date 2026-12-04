@@ -32,6 +32,10 @@ class Ingredient:
     raw: str = ""
     # «% от АУП», напечатанный на этикетке рядом с количеством (для сверки распознанного числа)
     label_pct: Optional[float] = None
+    # раздел этикетки, из которого строка: 0 — перечень «Состав», 1, 2… — таблицы содержания («При употреблении…»,
+    # Supplement Facts). Строки одного раздела — разные источники (суммируются); разные разделы описывают
+    # один и тот же продукт (сверяются, а не складываются)
+    block: int = 0
 
 
 @dataclass
@@ -73,6 +77,17 @@ class NutrientResult:
     unit: str
     adequate: float
     upper: float
+    # нижняя граница суточного количества (соль с неизвестной водой, МЕ витамина E…); daily_amount — верхняя
+    daily_min: Optional[float] = None
+
+    @property
+    def low(self) -> float:
+        return self.daily_amount if self.daily_min is None else self.daily_min
+
+    @property
+    def ratio_upper_min(self) -> float:
+        """Во сколько раз наименьшее возможное количество больше ВДУ (> 1 — превышение несомненно)."""
+        return self.low / self.upper if self.upper else 0.0
 
     @property
     def pct_adequate(self) -> float:
@@ -98,6 +113,8 @@ class NutrientResult:
         d["pct_upper"] = round(self.pct_upper, 1)
         d["ratio_upper"] = round(self.ratio_upper, 2)
         d["ratio_adequate"] = round(self.ratio_adequate, 2)
+        d["daily_min"] = self.low
+        d["ratio_upper_min"] = round(self.ratio_upper_min, 2)
         return d
 
 

@@ -142,7 +142,7 @@
   };
   // группы замечаний — по смыслу, а не по уровню
   const GROUPS = [
-    ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|salt_check|label_pct_salt|amount_check|no_ingredients|bad_dose)/],
+    ["composition", "Состав и дозы", /^(prohibited|additive|additive_not_for_bad|over_upper|over_upper_sex|low_content|child_|sport_only|form_not_allowed|compound_mass|salt_check|label_pct_salt|amount_check|amount_conflict|no_ingredients|bad_dose)/],
     ["claims", "Заявления на этикетке", /^medical_claim/],
     ["label", "Этикетка", /^(label_|composition_head|name_components|bav_amounts|tech_function|basis_dosing|warn_|allergens|rf_|manual_)/],
     ["sgr", "Государственная регистрация (СГР)", /^sgr_/],
@@ -292,7 +292,7 @@
 
   /** Вывод одной фразой: «2 нарушения, 1 замечание. Норма превышена у 2 веществ». */
   function summaryOf(r) {
-    const c = r.counts, over = r.nutrients.filter((n) => n.ratio_upper > 1);
+    const c = r.counts, over = r.nutrients.filter((n) => BadEngine.overState(n) === "over");
     return c.critical
       ? `${plural(c.critical, "нарушение", "нарушения", "нарушений")}${c.warning ? `, ${plural(c.warning, "замечание", "замечания", "замечаний")}` : ""}` +
         (over.length ? `. Норма превышена у ${plural(over.length, "вещества", "веществ", "веществ")}` : "")
@@ -302,7 +302,8 @@
   function render() {
     const r = report, c = r.counts;
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
-    const over = r.nutrients.filter((n) => n.ratio_upper > 1);
+    // превышение ВДУ: несомненное (даже наименьшим возможным количеством) — отдельным разделом; возможное — в карточке дозы
+    const over = r.nutrients.filter((n) => BadEngine.overState(n) === "over");
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
@@ -314,25 +315,28 @@
     const OVER_RE = /^over_upper(_sex)?:/;
     const overBasis = Object.fromEntries(r.findings.filter((f) => OVER_RE.test(f.code)).map((f) => [f.code.split(":")[1], f.basis]));
     const doseItem = (n) => {
-        const isOver = n.ratio_upper > 1, noUpper = n.upper == null;
-        return (el("li", { class: "dose" + (isOver ? " is-over" : "") },
+        const st = BadEngine.overState(n), isOver = st === "over", noUpper = n.upper == null;
+        const ranged = (n.daily_min ?? n.daily_amount) < n.daily_amount;
+        return (el("li", { class: "dose" + (isOver ? " is-over" : st === "maybe" ? " is-maybe" : "") },
           el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
-          el("div", { class: "amt" }, `${fmtNum(n.daily_amount)} ${n.unit}`),
+          el("div", { class: "amt" }, BadEngine.doseText(n, fmtNum)),
+          ranged ? el("div", { class: "src" }, "диапазон: доля вещества зависит от формы, не названной на этикетке") : null,
           // как написано на этикетке — только если отличается от названия нормы
           String(n.ingredient || "").toLowerCase() === String(n.name).toLowerCase() ? null : el("div", { class: "src" }, `на этикетке: ${n.ingredient}`),
-          el("div", { class: "badge " + (isOver ? "over" : noUpper ? "none" : "fine") },
-            isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper)}`
-              : noUpper ? "Верхний предел не установлен" : `${Math.round(n.pct_upper)}% от допустимого предела`),
+          el("div", { class: "badge " + (isOver ? "over" : st === "maybe" ? "maybe" : noUpper ? "none" : "fine") },
+            isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`
+              : st === "maybe" ? `Норма может быть превышена: наибольшее количество выше ${BadEngine.times(n.ratio_upper)}`
+              : noUpper ? "Верхний предел не установлен" : `${BadEngine.pctText(n)}% от допустимого предела`),
           noUpper ? null : el("div", { class: "meter", role: "img", "aria-label": `${Math.round(n.pct_upper)}% от верхнего допустимого уровня` },
-            el("i", { class: isOver ? "over" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
+            el("i", { class: isOver ? "over" : st === "maybe" ? "maybe" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
           el("div", { class: "sub" },
             `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
             (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
-              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${Math.round(n.pct_adequate)}%`))),
+              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${BadEngine.pctText(n, "adequate")}%`))),
           isOver && overBasis[n.nutrient_id] ? el("div", { class: "sub dose-basis" }, "Основание: " + overBasis[n.nutrient_id]) : null));
     };
     const sorted = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper);
-    const restDoses = sorted.filter((n) => !(n.ratio_upper > 1));
+    const restDoses = sorted.filter((n) => BadEngine.overState(n) !== "over");
     // замечания по группам; маркировка — компактным списком
     const by = Object.fromEntries([...GROUPS.map(([k]) => [k, []]), ["info", []]]);
     for (const f of r.findings) if (!(OVER_RE.test(f.code) && over.some((n) => f.code.endsWith(":" + n.nutrient_id)))) by[groupOf(f)].push(f);
@@ -370,8 +374,10 @@
     if (reg) nodes.push(...reg);
     if (currentAI) nodes.push(aiCard(currentAI));
     if (restDoses.length) {
-      nodes.push(el("details", { class: "info-box", open: !over.length && !c.critical ? "" : null },
-        el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} — в пределах нормы (${restDoses.length})`),
+      const maybe = restDoses.filter((n) => BadEngine.overState(n) === "maybe").length;
+      nodes.push(el("details", { class: "info-box", open: maybe || (!over.length && !c.critical) ? "" : null },
+        el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} (${restDoses.length})` +
+          (maybe ? ` — у ${plural(maybe, "вещества", "веществ", "веществ")} возможно превышение` : " — в пределах нормы")),
         el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
     }
     const LABEL_IDS = new Set((r.label_checks || []).map((i) => i.id));
@@ -401,7 +407,7 @@
 
   /** Ссылка из замечания в справочник: запрещённый компонент, добавка или вещество. */
   function refLink(code) {
-    const m = /^(prohibited|additive|additive_level|additive_not_for_bad|over_upper|over_upper_sex|over_upper_possible|within|low_content|low|no_upper|child_over|child_over_possible|form_not_allowed|sport_only|amount_check|salt_check|label_pct_salt):(.+)$/.exec(code || "");
+    const m = /^(prohibited|additive|additive_level|additive_not_for_bad|over_upper|over_upper_sex|over_upper_possible|within|low_content|low|no_upper|child_over|child_over_possible|form_not_allowed|sport_only|amount_check|amount_conflict|low_possible|salt_check|label_pct_salt):(.+)$/.exec(code || "");
     if (!m) return null;
     const type = m[1] === "prohibited" ? "p" : m[1].startsWith("additive") ? "a" : "n";
     return el("a", { class: "ref-link", href: `#ref/${type}/${encodeURIComponent(m[2])}` }, "Требования в справочнике →");

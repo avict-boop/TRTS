@@ -185,6 +185,18 @@ def parse_composition_text(text: str) -> list[Ingredient]:
     text = join_hyphenated(text)
     lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in text.splitlines()]
     result: list[Ingredient] = []
+    block = 0
+
+    def new_block():
+        nonlocal block
+        if any(i.block == block for i in result):
+            block += 1
+
+    def add(ings):
+        for ing in ings:
+            ing.block = block
+            result.append(ing)
+
     if text.count(";") >= 3:
         end = next((i for i, l in enumerate(lines)
                     if l.rstrip().endswith(".") and ";" in " ".join(lines[: i + 1])), None)
@@ -194,27 +206,34 @@ def parse_composition_text(text: str) -> list[Ingredient]:
         log.debug("Состав списком через «;»: строки 1–%d склеены, %d строк после списка", end + 1, len(rest))
         # Делим по «;» и по запятым вне скобок (не «1,5»): OCR часто путает «;» и «,»
         for part in _LIST_SPLIT_RE.split(region):
-            for ing in split_segment(part):
-                result.append(ing)
+            add(split_segment(part))
+        new_block()                              # строки после перечня — таблица содержания: другой раздел
         for line in rest:
+            if _CONTENT_HEAD_RE.match(line):
+                new_block()
             for ing in split_segment(line):
                 if ing.amount is not None:
-                    result.append(ing)
+                    add([ing])
                 else:
                     log.debug("  строка без количества после списка пропущена: «%s»", line.strip()[:80])
                     break
     else:
         log.debug("Состав построчно: %d строк", len(lines))
         for line in lines:
+            if _CONTENT_HEAD_RE.match(line):
+                new_block()                      # таблица содержания — другой раздел этикетки
+                if not AMOUNT_RE.search(normalize_amounts(line)):
+                    continue
             for part in line.split(";"):
                 # перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
                 pieces = split_top_level(part) if "," in part and not AMOUNT_RE.search(normalize_amounts(part)) else [part]
                 for piece in pieces:
-                    result.extend(split_segment(piece))
+                    add(split_segment(piece))
     for ing in result:
-        log.debug("  компонент: «%s» → %s %s%s", ing.name,
+        log.debug("  компонент: «%s» → %s %s%s%s", ing.name,
                   "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "",
-                  "" if ing.label_pct is None else f" (на этикетке {ing.label_pct:g}% АУП)")
+                  "" if ing.label_pct is None else f" (на этикетке {ing.label_pct:g}% АУП)",
+                  f" [раздел {ing.block}]" if ing.block else "")
     return result
 
 
@@ -245,8 +264,8 @@ def _block_from(lines: list[str], start: int, table: bool = False) -> tuple[list
     for i in range(start, len(lines)):
         if block and _LABEL_SECTION_RE.match(lines[i]):
             return block, i
-        if table and _CONTENT_SKIP_RE.search(lines[i]):
-            continue
+        if table and i > start and _CONTENT_SKIP_RE.search(lines[i]):
+            continue                           # заголовок таблицы оставляем: по нему разбор отделяет раздел
         block.append(lines[i])
     return block, len(lines)
 
@@ -301,6 +320,7 @@ def product_from_dict(data: dict) -> Product:
                 amount=float(item["amount"]) if item.get("amount") is not None else None,
                 unit=UNIT_ALIASES.get(unit.lower(), unit) if unit else None,
                 raw=item.get("raw", item["name"]),
+                block=int(item.get("block") or 0),
             ))
     if data.get("composition_text"):
         ingredients.extend(parse_composition_text(data["composition_text"]))

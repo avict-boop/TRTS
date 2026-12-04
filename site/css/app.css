@@ -257,6 +257,7 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, 0); 
 .dose .amt { text-align: right; white-space: nowrap; }
 .dose .badge { grid-column: 1 / -1; justify-self: start; }
 .badge.over { background: var(--crit); }
+.badge.maybe { background: var(--warn-bg); }
 .badge.fine { background: var(--ok-bg); }
 .badge.none { background: var(--info-bg); }
 .meter { grid-column: 1 / -1; position: relative; overflow: hidden; }
@@ -539,6 +540,7 @@ details.comp-more[open] > summary::after, details.sec-box[open] > summary::after
 
 /* превышение и нарушения: нейтральная карточка с красной полосой слева; красным остаются вердикт, плашка кратности и шкала */
 .dose.is-over { border-color: var(--line); box-shadow: inset 4px 0 0 var(--crit); }
+.dose.is-maybe { border-color: var(--line); box-shadow: inset 4px 0 0 var(--warn); }
 .f-critical { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--crit); }
 .f-warning { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--warn); }
 .f-info { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--info); }
@@ -760,10 +762,11 @@ textarea, input[type=number], input[type=text], input[type=password], input[type
 .dose .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
 .dose.is-over .amt { color: var(--crit); }
 .dose .badge { background: none !important; padding: 0; margin-top: 2px; font-weight: 600; font-size: 14px; border-radius: 0; }
-.badge.over { color: var(--crit); } .badge.fine { color: var(--muted); } .badge.none { color: var(--muted); }
+.badge.over { color: var(--crit); } .badge.maybe { color: var(--warn); } .badge.fine { color: var(--muted); } .badge.none { color: var(--muted); }
 .meter { height: 4px; border-radius: 2px; background: var(--hair); margin-top: 8px; }
 .meter i { border-radius: 2px; background: var(--muted); }
 .meter i.over { background: var(--crit); }
+.meter i.maybe { background: var(--warn); }
 .info-box .doses { background: transparent; margin: 0 -16px; border-radius: 0; }
 
 /* ---------- замечания: строки, статус — точкой и словом ---------- */
