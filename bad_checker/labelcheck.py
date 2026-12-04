@@ -211,6 +211,42 @@ class LabelChecker:
             return {"status": "fail"}
         return {"status": "manual", "message": item["manual_message"]}
 
+    def _pack_marks(self, item, t, comp, product, ctx):
+        """Код материала по прил. 3 ТР ТС 005: пара «буквы — цифры» сверяется с таблицей; символы (бокал и вилка,
+        петля Мёбиуса) текстом не подтверждаются — «выполнено» только если их видно на изображении."""
+        v = (getattr(product, "facts", None) or {}).get(item["fact"])
+        ways = []                                  # «PET 01» и «01 PET»: в «01 PET 21 PAP» направление одно на всю надпись
+        for k, p in enumerate(item["patterns"]):
+            w = []
+            for m in re.finditer(p, t):
+                if not _negated(t, m):
+                    abbr, num = (m.group(1), m.group(2)) if k == 0 else (m.group(2), m.group(1))
+                    w.append((m, abbr, int(num)))
+            ways.append(w)
+        bad_n = lambda w: sum(n not in item["codes"][a] for _, a, n in w)
+        main = min(ways, key=lambda w: (not w, bad_n(w), -len(w)))
+        other = ways[1] if main is ways[0] else ways[0]
+        pairs = main + [x for x in other if not any(x[0].start() < y[0].end() and y[0].start() < x[0].end() for y in main)]
+        bad = [(m, a, n) for m, a, n in pairs if n not in item["codes"][a]]
+        if bad:
+            m, a, n = bad[0]
+            allowed = " или ".join(f"{c:02d} ({c})" if c < 10 else str(c) for c in item["codes"][a])
+            return {"status": "fail", "evidence": self._ev(t, m, 40),
+                    "message": item["pair_message"].format(hit=m.group(0).upper(), abbr=a.upper(), allowed=allowed)}
+        if pairs:
+            m = min(pairs, key=lambda x: x[0].start())[0]
+            if v == "есть":
+                return {"status": "ok", "evidence": self._ev(t, m, 40) + "; символы видны на изображении (ИИ)"}
+            if v == "нет":
+                return {"status": "manual", "evidence": self._ev(t, m, 40),
+                        "message": "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item["manual_message"]}
+            return {"status": "manual", "evidence": self._ev(t, m, 40), "message": item["symbols_message"].format(hit=m.group(0).upper())}
+        if v == "есть":
+            return {"status": "ok", "evidence": "видно на изображении (ИИ)"}
+        if v == "нет":
+            return {"status": "fail"}
+        return {"status": "manual", "message": item["manual_message"]}
+
     def _candidates(self, name):
         words = [w for w in re.split(r"[\s,+&/()«»\"'.!:;]+", normalize(name)) if w]
         out = []
@@ -426,10 +462,12 @@ class LabelChecker:
         f = self._pkg(product)
         if f is None:
             return {"status": "na"}
+        if f.get(item["fact"]) is None and item.get("manual_message"):     # сведений нет — не оценено, а не «выполнено»
+            return {"status": "manual", "message": item["manual_message"]}
         vals = [str(x) for x in (f.get(item["fact"]) or []) if str(x).strip()]
         if vals:
             return {"status": "fail", "message": item["message"].replace("{items}", "; ".join(dict.fromkeys(vals)))}
-        return {"status": "ok"}
+        return {"status": "ok", "evidence": item["ok_evidence"]} if item.get("ok_evidence") else {"status": "ok"}
 
     def _pkg_names(self, item, t, comp, product, ctx):
         f = self._pkg(product)

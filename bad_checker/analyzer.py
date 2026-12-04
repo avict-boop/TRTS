@@ -48,7 +48,7 @@ def find_nutrient_by_id(nid: str) -> dict | None:
 
 
 _CONC_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
-_DENSITY_RE = re.compile(r"плотност\w*[^0-9]{0,25}(\d+(?:[.,]\d+)?)\s*(кг\s*/\s*л|г\s*/\s*мл|г\s*/\s*см3|г\s*/\s*см³|кг\s*/\s*дм3|г\s*/\s*л)")
+_DENSITY_RE = re.compile(r"плотност\w*((?:[^0-9]|\d+\s*°\s*[сc]){0,30}?)(\d+(?:[.,]\d+)?)\s*(кг\s*/\s*л|г\s*/\s*мл|г\s*/\s*см3|г\s*/\s*см³|кг\s*/\s*дм3|г\s*/\s*л)")
 
 
 def _concentration(text: str) -> tuple[float, str] | None:
@@ -59,13 +59,41 @@ def _concentration(text: str) -> tuple[float, str] | None:
     return float(m.group(1).replace(",", ".")) * {"мкг": 0.001, "мг": 1, "г": 1000}[m.group(2)], m.group(3)
 
 
+_DENSITY_PRODUCT_RE = re.compile(r"продукт|бад|сироп|раствор|эликсир|капел|жидкост|готов|содержим")
+_DENSITY_FILLER_RE = re.compile(r"(при|t|°\w*|\d+|составля\w*|равн\w*|около|не|менее|более|примерно|ок|г|кг|мл|л|см3)")
+
+
+_EACH_RE = re.compile(r"(?<![а-яa-z])(по\s+\d|кажд|each)")
+
+
+def _share(x: float) -> str:
+    """Доля больше 1 — без округления до 1: 401/400 → «1,0025»."""
+    d = 2
+    while round_half_up(x, d) <= 1 and d < 6:
+        d += 1
+    return f"{round_half_up(x, d):g}".replace(".", ",")
+
+
 def density(text: str) -> float | None:
-    """Плотность продукта, кг/л: «плотность 1,20 г/мл» → 1.2 (для пересчёта мг/л в мг/кг)."""
-    m = _DENSITY_RE.search(normalize(text or ""))
-    if not m:
-        return None
-    v = float(m.group(1).replace(",", "."))
-    return v / 1000 if m.group(2).replace(" ", "") == "г/л" else v
+    """Плотность продукта, кг/л: «плотность 1,20 г/мл» → 1.2 (для пересчёта мг/л в мг/кг).
+
+    Плотность другого объекта («глицерин (плотность 1,26 г/мл)», «плотность глицерина 1,26») не берётся:
+    сначала — явно названная плотность продукта, затем — плотность без указания объекта."""
+    t = normalize(text or "")
+    best = None
+    for m in _DENSITY_RE.finditer(t):
+        gap = m.group(1)
+        before = re.split(r"[.;:]", t[max(0, m.start() - 40):m.start()])[-1]
+        opened = before.rfind("(") > before.rfind(")")
+        named = [w for w in re.findall(r"[а-яa-z°]+\d*", gap) if not _DENSITY_FILLER_RE.fullmatch(w)]
+        if named and not _DENSITY_PRODUCT_RE.search(gap) or opened and not _DENSITY_PRODUCT_RE.search(before):
+            continue                                   # плотность ингредиента
+        score = 2 if _DENSITY_PRODUCT_RE.search(gap + " " + before) else 1
+        v = float(m.group(2).replace(",", "."))
+        v = v / 1000 if m.group(3).replace(" ", "") == "г/л" else v
+        if best is None or score > best[0]:
+            best = (score, v)
+    return best[1] if best else None
 
 
 def _level_mg_per_kg(level: str) -> float | None:
@@ -78,7 +106,7 @@ def _category_forms(category: str) -> set:
     """Формы БАД, к которым относится строка приложения: жидкие / твёрдые / сиропы и жевательные таблетки."""
     c = category.lower()
     out = set()
-    if re.search(r"сироп|жеват", c):
+    if re.search(r"сироп|жевательн\w*\s+таблет", c):     # «жевательная резинка» — другая пищевая продукция
         return {"syrup"}       # «витамины и минеральные вещества в форме сиропов и жевательных таблеток» — отдельная категория
     if re.search(r"жидк", c):
         out.add("liquid")
@@ -87,12 +115,17 @@ def _category_forms(category: str) -> set:
     return out or {"any"}
 
 
+_VITMIN_RE = re.compile(r"витамин\w*.{0,40}минерал|минерал\w*.{0,40}витамин")
+
+
 def product_form(label: str) -> set:
     """Форма продукта по тексту этикетки (для пределов пищевых добавок)."""
     t = normalize(label)
     out = set()
     if re.search(r"сироп|жевательн\w* таблет", t):
         out.add("syrup")
+    if re.search(r"жевательн\w* таблет", t):
+        out.add("solid")                       # жевательные таблетки — твёрдая форма, не жидкая
     if re.search(r"(?<![а-я])(жидк\w*|раствор\w*|капли|сироп\w*|эликсир\w*|бальзам\w*|напиток)(?![а-я])", t):
         out.add("liquid")
     if not out and re.search(r"(?<![а-я])(таблетк\w*|капсул\w*|порошок|порошк\w*|пастилк\w*|драже|гранул\w*)(?![а-я])", t):
@@ -272,7 +305,10 @@ def _fmt(x: float) -> str:
     if x >= 1e6:   # КОЕ пробиотиков: 5000000000 → 5×10^9
         e = len(str(int(x))) - 1
         return f"{round_half_up(x / 10 ** e, 1):g}×10^{e}"
-    s = f"{round_half_up(x, 3):.3f}" if x < 10 else f"{round_half_up(x, 1):.1f}"
+    d = 3
+    while 0 < x and x * 10 ** (d - 1) < 1 and d < 9:     # 0,0004 мг — не «0»: две значащие цифры
+        d += 1
+    s = f"{round_half_up(x, d):.{d}f}" if x < 10 else f"{round_half_up(x, 1):.1f}"
     return s.rstrip("0").rstrip(".")
 
 
@@ -435,9 +471,9 @@ def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
     # валентность в скобках — часть названия соли: «железа (II) фосфат» ≠ «железа фосфат» (FePO4, железо III)
     outer = outer_name(re.sub(r"\(\s*(i{1,3}|iv)\s*\)", r" \1 ", normalize(ing.name)))
     # «Магний из цитрата 100 мг», «Zinc from zinc oxide» — то же, что «Магний (из цитрата)»: количество — для вещества,
-    # если до «из» соли нет («Магния цитрат из …» — масса соли)
+    # если до «из» названо само вещество без соли («Магния цитрат из …», «Порошок из оксида магния» — масса соли)
     head = _FROM_RE.split(outer, 1)[0]
-    if head != outer and not _salt_in(nutrient, head):
+    if head != outer and not _salt_in(nutrient, head) and (find_nutrient(head) or {}).get("id") == nutrient["id"]:
         return None
     return _salt_in(nutrient, outer)
 
@@ -565,6 +601,7 @@ class Analyzer:
                     Level.WARNING, "child_age_unsupported",
                     f"Продукт для детей с {_fmt(round(a['min_age'] * 12))} мес.: нормативы п. 55 для БАД установлены для детей "
                     f"с 1,5 лет (до 3 лет — не более 50% потребности); на более ранний возраст они не распространяются. "
+                    f"Дозы с ВДУ взрослых не сравниваются; запреты для детей до 3 лет (прил. 9) действуют и для этого возраста. "
                     f"Допустимость и дозы — только по документам изготовителя и экспертизе", basis=CHILD_BASIS))
         if self._aud.get("category_conflict"):
             report.findings.append(Finding(
@@ -578,6 +615,8 @@ class Analyzer:
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
                 "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
         self._form = product_form(product.label_text or "")
+        # «витамины и минеральные вещества в форме сиропов и жевательных таблеток» — категория подтверждена текстом
+        self._vitmin = bool(_VITMIN_RE.search(normalize(product.label_text or "")))
         self._density = density(" ".join([product.label_text or ""] + [i.raw or i.name for i in product.ingredients]))
         self._src = self._sources(product.ingredients)
         self._pct_basis: dict[tuple, list] = {}
@@ -830,15 +869,19 @@ class Analyzer:
             return
         names = {n.nutrient_id: n for n in report.nutrients}
         for k, f in enumerate(report.findings):
-            nid = f.code.split(":", 1)[1] if f.code.startswith("within:") else None
+            # «в пределах ВДУ взрослых» и «меньше 15% АУП взрослых» — не выводы для этого возраста
+            nid = f.code.split(":", 1)[1] if f.code.split(":", 1)[0] in ("within", "low_content", "low_possible") else None
             if nid and nid in names:
                 n = names[nid]
                 report.findings[k] = Finding(
                     Level.INFO, f"child_dose_unchecked:{nid}",
                     f"{n.name}: {amount_range(n.low, n.daily_amount, n.unit, n.low != n.daily_amount)}/сут — для детей до 1,5 лет норм п. 55 нет: соответствие дозы не установлено "
-                    f"(с ВДУ для взрослых не сравнивается)", ingredient=f.ingredient, basis=CHILD_BASIS)
+                    f"(с ВДУ и АУП для взрослых не сравнивается)", ingredient=f.ingredient, basis=CHILD_BASIS)
+        seen: set = set()
+        report.findings[:] = [f for f in report.findings if not f.code.startswith("child_dose_unchecked:")
+                              or not (f.code in seen or seen.add(f.code))]
         for n in report.nutrients:
-            n.limit_note = n.limit_note or "для детей до 1,5 лет норм нет — показан ВДУ для взрослых"
+            n.limit_note = n.limit_note or "для детей до 1,5 лет норм нет — ВДУ взрослых только для справки, доза не оценена"
 
     def _check_group_sums(self, product: Product, report: Report) -> None:
         """Нормативы для суммы веществ (прил. 5): ПНЖК ω-3 = ЭПК + ДГК + альфа-линоленовая; метионин + цистин.
@@ -870,6 +913,18 @@ class Analyzer:
             lo, hi = sum(p[1] for p in parts), sum(p[2] for p in parts)
             own = got.get(g["id"])
             if own and own.daily_min >= lo:      # итог группы на этикетке не меньше суммы частей — он уже проверен
+                continue
+            if own:                              # итог меньше суммы частей — противоречие: ни одно значение не установлено
+                what = " + ".join(f"{name} {amount_range(a, b, unit, a != b)}" for name, a, b in parts)
+                report.findings[:] = [f for f in report.findings if f.code != f"within:{g['id']}"]
+                over = (f"; если верна сумма частей — верхний допустимый уровень ({_fmt(n['upper'])} {unit}) превышен {times(lo / n['upper'])}"
+                        if lo > n["upper"] else "")
+                report.findings.append(Finding(
+                    Level.WARNING, f"group_conflict:{g['id']}",
+                    f"{n['name']}: на этикетке итог {amount_range(own.daily_min, own.daily_amount, unit, own.daily_min != own.daily_amount)}/сут, "
+                    f"а сумма частей — {amount_range(lo, hi, unit, lo != hi)}/сут ({what}){over}. Итог и расшифровка противоречат "
+                    f"друг другу — сверьте со спецификацией и исправьте одно из значений", ingredient=own.ingredient, basis=g["basis"]))
+                own.daily_amount = max(own.daily_amount, hi)     # в таблице — диапазон «итог – сумма частей»
                 continue
             if not own:                          # рассчитанная сумма группы — строкой в таблице норм
                 report.nutrients.append(NutrientResult(g["id"], n["name"], " + ".join(p[0] for p in parts), hi, unit,
@@ -1201,6 +1256,10 @@ class Analyzer:
             return
         levels = [b for b in u["bad"] if b["level"] and b["level"].lower() != "согласно тд"]
         limits = [(b, v) for b in levels for v in [_level_mg_per_kg(b["level"])] if v is not None]
+        grp = next((g for g in load_db("additives").get("sum_groups", []) if code in g["codes"]), None)
+        if grp:                                # «БОА - 400 мг/кг, БОТ - 400 мг/кг…» — общий предел группы
+            levels = [{"category": "Биологически активные добавки к пище", "level": f"{_fmt(grp['limit'])} мг/кг", "annex": 4}]
+            limits = [(levels[0], grp["limit"])]
         conc = self._additive_conc(code, ing, report)
         if conc is not None and limits and self._additive_level(code, name, conc, limits, ing, report):
             return
@@ -1242,15 +1301,20 @@ class Analyzer:
               [(b, v) for b, v in base if _category_forms(b["category"]) == {"any"}] or ([] if form else base)
         conc_txt = f"{_fmt(conc)} мг/кг"
         basis = lambda b: f"ТР ТС 029/2012, прил. {b['annex']}"
-        if not fit and syr:
+        if not fit and syr or syr and self._vitmin:
             fit = syr
             syr = []
         if not fit:
             return False
         lo_b, lo = min(fit, key=lambda x: x[1])
         hi_b, hi = max(fit, key=lambda x: x[1])
+        where = lambda b: "для БАД" if cat_of(b) == "БАД" else f"для БАД ({cat_of(b)})"
         if conc <= lo + 1e-9:
-            return False
+            report.findings.append(Finding(
+                Level.INFO, f"additive_level:{code}",
+                f"Пищевая добавка {code} ({name}): на этикетке {conc_txt} — в пределах {where(lo_b)}: не более {lo_b['level']}",
+                ingredient=ing.name, basis=basis(lo_b)))
+            return True
         if conc <= hi + 1e-9:                # форма не определена: жидкие / твёрдые — разные пределы
             report.findings.append(Finding(
                 Level.WARNING, f"additive_level:{code}",
@@ -1269,31 +1333,32 @@ class Analyzer:
             return True
         report.findings.append(Finding(
             Level.WARNING, f"additive_level:{code}",
-            f"Пищевая добавка {code} ({name}): на этикетке {conc_txt}, а в БАД ({cat_of(hi_b)}) допускается не более {hi_b['level']}",
+            f"Пищевая добавка {code} ({name}): на этикетке {conc_txt}, а {where(hi_b)} допускается не более {hi_b['level']}",
             ingredient=ing.name, basis=basis(hi_b)))
         return True
 
     def _check_additive_sums(self, product: Product, report: Report) -> None:
         """Добавки с общим пределом «по отдельности или в комбинации»: сумма долей от предела каждой — не более 1."""
         for g in load_db("additives").get("sum_groups", []):
-            parts = []
+            parts: dict[str, float] = {}         # одна добавка, названная в составе и в таблице, — одно поступление
             for ing in product.ingredients:
                 t = normalize(ing.raw or ing.name)
-                codes = {f"E{m.group(1)}{m.group(2) or ''}" for m in E_CODE_RE.finditer(t)} & set(g["codes"])
+                codes = sorted({f"E{m.group(1)}{m.group(2) or ''}" for m in E_CODE_RE.finditer(t)} & set(g["codes"]))
                 c = _concentration(t)
-                if len(codes) == 1 and c:
+                # «E320 и E321 — по 250 мг/кг (каждый)» — количество относится к каждой
+                if c and (len(codes) == 1 or codes and _EACH_RE.search(t)):
                     v = c[0] if c[1] == "кг" else (c[0] / self._density if self._density else None)
-                    if v is not None:
-                        parts.append((codes.pop(), v))
+                    for code in codes if v is not None else []:
+                        parts[code] = max(parts.get(code, 0), v)
             if not parts:
                 continue
-            total = sum(v / g["limit"] for _, v in parts)
-            what = " + ".join(f"{c} {_fmt(v)} мг/кг" for c, v in parts)
+            total = sum(v / g["limit"] for v in parts.values())
+            what = " + ".join(f"{c} {_fmt(v)} мг/кг" for c, v in parts.items())
             log.debug("  сумма долей %s: %s = %s", g["name"], what, round(total, 3))
-            if total > 1 + 1e-9:
+            if total > 1 + 1e-9 and len(parts) > 1:    # одна добавка — уже сравнена со своим пределом
                 report.findings.append(Finding(
                     Level.WARNING, "additive_sum", f"Пищевые добавки ({g['name']}): {what} — сумма долей от предела "
-                    f"{_fmt(g['limit'])} мг/кг составляет {_fmt(round(total, 2))}, больше 1", basis=g["basis"]))
+                    f"{_fmt(g['limit'])} мг/кг составляет {_share(total)}, больше 1", basis=g["basis"]))
 
     def _check_nutrient(self, ing: Ingredient, product: Product, report: Report) -> None:
         nutrient, alias = match_nutrient(ing.name)
@@ -1520,9 +1585,11 @@ class Analyzer:
         """Доза не выше ВДУ: проверить ВДУ для мужчин/женщин и требование «не менее 15% АУП»."""
         warned = False
         by_sex = nutrient.get("upper_by_sex")
+        if by_sex and nutrient.get("upper_min") is not None:     # пол не указан — в таблице оба предела
+            low_who, high_who = min(by_sex, key=by_sex.get), max(by_sex, key=by_sex.get)
+            res.upper_min = by_sex[low_who]
+            res.limit_note = f"ВДУ для {low_who} — {_fmt(by_sex[low_who])} {nutrient['unit']}, для {high_who} — {_fmt(by_sex[high_who])} {nutrient['unit']}"
         if by_sex and nutrient.get("upper_min") is not None and res.daily_amount > nutrient["upper_min"]:
-            low_who = min(by_sex, key=by_sex.get)
-            high_who = max(by_sex, key=by_sex.get)
             report.findings.append(Finding(
                 Level.WARNING, f"over_upper_sex:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — превышает ВДУ для {low_who} ({_fmt(by_sex[low_who])} {nutrient['unit']}) "
