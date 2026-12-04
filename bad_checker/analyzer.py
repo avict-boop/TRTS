@@ -814,6 +814,14 @@ class Analyzer:
         out += [{"rows": [e], "lo": e["lo"], "hi": e["hi"], "where": f"«{e['ing'].name}»"} for e in items if e["role"] == "total"]
         return out
 
+    @staticmethod
+    def _pct_not_done(items: list, message: str) -> None:
+        """«Количество и %» не выполнено, если % от суточной потребности нет (количество есть — это половина требования)."""
+        for it in items:
+            if it["id"] == "bav_amounts" and it["status"] == "ok":
+                it.update(status="fail", message=message, evidence="",
+                          fix="Указать % от средней суточной потребности для каждого вещества (прил. 2 ТР ТС 022).")
+
     def _limit_unsupported_age(self, report: Report) -> None:
         """Детям младше 1,5 лет норм п. 55 нет: «в пределах ВДУ взрослых» — не вывод о соответствии для этого возраста."""
         a = self._aud
@@ -1610,6 +1618,7 @@ class Analyzer:
             log.debug("Маркировка label_pct: %s", f"есть («{hit.group(0)[:40]}»)" if hit else "НЕ НАЙДЕНО")
             if not hit:
                 report.findings.append(Finding(Level.WARNING, "label_pct", pct_rule["message"], basis=pct_rule["basis"]))
+                self._pct_not_done(items, pct_rule["message"])
             else:
                 # % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
                 rows = [(i, find_nutrient(i.name)) for i in product.ingredients if i.amount is not None]
@@ -1620,6 +1629,7 @@ class Analyzer:
                     report.findings.append(Finding(Level.WARNING, "label_pct",
                                                    f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}",
                                                    basis=pct_rule["basis"]))
+                    self._pct_not_done(items, f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}")
         if sport and not re.search(r"длительн\w* (применения|приема|курса)|продолжительн\w* (применения|приема|курса)|курс", text):
             report.findings.append(Finding(Level.WARNING, "label_sport_duration",
                                            "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 7, п. 9"))

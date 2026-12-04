@@ -88,3 +88,36 @@ def test_hydrate_applies_to_second_target():
 def test_additive_levels(comp, label, want):
     got = {c for c in codes("Состав: " + comp, label + B) if c[0] in "wc" and "additive" in c}
     assert got == ({want} if want else set()), got
+
+
+def label(text, label_text=None, facts=None):
+    p = product_from_text(text, label_text=label_text)
+    p.facts = facts
+    return {i["id"]: i["status"] for i in analyze(p).label_checks}
+
+
+@pytest.mark.parametrize("sgr,status", [
+    ("СГР ещё не оформлено.", "advice"),
+    ("Свидетельство о государственной регистрации не получено.", "advice"),
+    ("СГР требуется.", "advice"),
+    ("Свидетельство о государственной регистрации № [номер] от [дата].", "advice"),
+    ("СГР № RU.77.99.11.003.R.000123.01.24 от 10.01.2024.", "ok"),
+    ("Свидетельство о государственной регистрации № АМ.01.01.01.003.R.000097.02.24 от 29.02.2024 г.", "ok"),
+])
+def test_sgr_requires_number(sgr, status):
+    assert label("Состав: Витамин C 50 мг", B + sgr)["label_sgr"] == status
+
+
+def test_datamatrix_promise_and_sample():
+    assert label("Состав: Витамин C 50 мг", B + "Здесь будет Data Matrix после печати.")["rf_datamatrix"] == "manual"
+    assert label("Состав: Витамин C 50 мг", B + "Рекламный образец, не для продажи.", {"datamatrix": "нет"})["rf_datamatrix"] == "manual"
+    assert label("Состав: Витамин C 50 мг", B, {"datamatrix": "нет"})["rf_datamatrix"] == "fail"
+
+
+def test_dose_base_is_not_package_quantity_and_pct_required():
+    t = "Содержание в 1 капсуле: Магний 500 мг"
+    got = label(t, t)
+    assert got["label_quantity"] == "fail" and got["bav_amounts"] == "fail"
+    t2 = "Содержание в 1 капсуле: Магний 500 мг (125% от АУП). 60 капсул по 0,5 г."
+    got = label(t2, t2)
+    assert got["label_quantity"] == "ok" and got["bav_amounts"] == "ok"

@@ -37,8 +37,8 @@ def _first(patterns, text):
 
 
 # отрицание рядом с найденной надписью: «знак EAC не нанесён», «Data Matrix отсутствует», «Не содержит источника…»
-_NEG_BEFORE = re.compile(r"(?<![а-я])(не|нет|без|ни)\s+([а-я]+\s+)?$")
-_NEG_AFTER = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(не\s+(нанес|указ|предусмотр|применя|нужн|требу)\w*|отсутству\w*|нет(?![а-я]))")
+_NEG_BEFORE = re.compile(r"(?<![а-я])(не|нет|без|ни)\s+([а-я]+\s+)?$|(?<![а-я])(будет|будут|планиру\w*|место (для|под))\s+([а-я]+\s+)?$")
+_NEG_AFTER = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(не\s+(нанес|указ|предусмотр|применя|нужн|требу)\w*|(ещ[её]\s+)?не\s+(оформл|получ|выда|присво|зарегистр)\w*|оформля\w*|требу\w*|будет\w*|в процессе|после печати|отсутству\w*|нет(?![а-я]))")
 # значение после заголовка не заполнено: «Импортёр: нет данных», «Срок годности: [срок…]», «СГР отсутствует»
 _EMPTY_VALUE = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\.\.\.|нет данных|нет(?![а-я])|отсутству\w*|не (указан|имеется|нанесен)\w*|н/д(?![а-я]))")
 _EMPTY_NONE_OK = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\.\.\.|нет данных|н/д(?![а-я]))")   # «Противопоказания: нет» — это сведение
@@ -205,6 +205,8 @@ class LabelChecker:
                     "message": "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item["manual_message"]}
         if hit:
             return {"status": "ok", "evidence": self._ev(t, hit, 40)}
+        if item.get("exempt_pattern") and re.search(item["exempt_pattern"], t):
+            return {"status": "manual", "message": item["exempt_message"]}      # исключение заявлено — нужно подтверждение
         if v == "нет":
             return {"status": "fail"}
         return {"status": "manual", "message": item["manual_message"]}
@@ -400,6 +402,8 @@ class LabelChecker:
         v = f.get(item["fact"])
         if v == "есть":
             return {"status": "ok", "evidence": "видно на фото упаковки (ИИ)"}
+        if item.get("exempt_pattern") and re.search(item["exempt_pattern"], t):
+            return {"status": "manual", "message": item["exempt_message"]}      # исключение заявлено — нужно подтверждение
         if v == "нет":
             return {"status": "fail"}
         return {"status": "manual", "message": item["manual_message"]}

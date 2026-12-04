@@ -1249,6 +1249,12 @@
     const GROUP_SUMS = (special.group_sums || []).map((g) => [g, (g.patterns || []).map((x) => pyRe(x))]);
     /** Вещество без собственного норматива, входящее в норматив суммы (метионин, цистин). */
     const groupMember = (name) => { const t = normalize(name); const hit = GROUP_SUMS.find(([, pats]) => pats.some((re) => re.test(t))); return hit ? hit[0] : null; };
+    /** «Количество и %» не выполнено, если % от суточной потребности нет (количество есть — это половина требования). */
+    function pctNotDone(items, message) {
+      for (const it of items)
+        if (it.id === "bav_amounts" && it.status === "ok")
+          Object.assign(it, { status: "fail", message, evidence: "", fix: "Указать % от средней суточной потребности для каждого вещества (прил. 2 ТР ТС 022)." });
+    }
     /** Детям младше 1,5 лет норм п. 55 нет: «в пределах ВДУ взрослых» — не вывод о соответствии для этого возраста. */
     function limitUnsupportedAge(findings, out, aud) {
       if (aud.kind !== "child" || aud.min_age >= special.child_limits.min_age) return;
@@ -1465,8 +1471,8 @@
     const R = (src) => { let re = reCache.get(src); if (!re) { re = pyRe(src); reCache.set(src, re); } return re; };
     const firstHit = (pats, t) => { for (const p of pats || []) { const m = R(p).exec(t); if (m) return m; } return null; };
     // отрицание рядом с надписью: «знак EAC не нанесён», «Data Matrix отсутствует», «Не содержит источника…»
-    const NEG_BEFORE = R("(?<![а-я])(не|нет|без|ни)\\s+([а-я]+\\s+)?$");
-    const NEG_AFTER = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(не\\s+(нанес|указ|предусмотр|применя|нужн|требу)\\w*|отсутству\\w*|нет(?![а-я]))");
+    const NEG_BEFORE = R("(?<![а-я])(не|нет|без|ни)\\s+([а-я]+\\s+)?$|(?<![а-я])(будет|будут|планиру\\w*|место (для|под))\\s+([а-я]+\\s+)?$");
+    const NEG_AFTER = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(не\\s+(нанес|указ|предусмотр|применя|нужн|требу)\\w*|(ещ[её]\\s+)?не\\s+(оформл|получ|выда|присво|зарегистр)\\w*|оформля\\w*|требу\\w*|будет\\w*|в процессе|после печати|отсутству\\w*|нет(?![а-я]))");
     // значение после заголовка не заполнено: «Импортёр: нет данных», «Срок годности: [срок…]», «СГР отсутствует»
     const EMPTY_VALUE = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|нет(?![а-я])|отсутству\\w*|не (указан|имеется|нанесен)\\w*|н/д(?![а-я]))");
     const EMPTY_NONE_OK = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|н/д(?![а-я]))");   // «Противопоказания: нет» — это сведение
@@ -1565,6 +1571,7 @@
         if (hit && v === "нет")                     // текст и изображение противоречат друг другу — решает человек
           return { status: "manual", evidence: ev(t, hit, 40), message: "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item.manual_message };
         if (hit) return { status: "ok", evidence: ev(t, hit, 40) };
+        if (item.exempt_pattern && R(item.exempt_pattern).test(t)) return { status: "manual", message: item.exempt_message };   // исключение заявлено — нужно подтверждение
         if (v === "нет") return { status: "fail" };
         return { status: "manual", message: item.manual_message };
       },
@@ -1701,6 +1708,7 @@
         if (!f) return { status: "na" };
         const v = f[item.fact];
         if (v === "есть") return { status: "ok", evidence: "видно на фото упаковки (ИИ)" };
+        if (item.exempt_pattern && R(item.exempt_pattern).test(t)) return { status: "manual", message: item.exempt_message };   // исключение заявлено — нужно подтверждение
         if (v === "нет") return { status: "fail" };
         return { status: "manual", message: item.manual_message };
       },
@@ -1778,13 +1786,16 @@
       if (nutrientsOut.some((n) => (findNutrient(n.ingredient) || {}).min_15)) {
         const m = t.match(pctRule);
         log(`Маркировка label_pct: ${m ? `есть («${m[0].slice(0, 40)}»)` : "НЕ НАЙДЕНО"}`);
-        if (!m) add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis });
+        if (!m) { add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis }); pctNotDone(items, rules.label_pct.message); }
         else {
           // % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
           const rows = p.ingredients.filter((i) => i.amount != null).map((i) => [i, findNutrient(i.name)]).filter(([, n]) => n && n.min_15);
           const has = new Set(rows.filter(([i]) => i.label_pct != null).map(([, n]) => n.id));
           const lack = [...new Set(rows.filter(([, n]) => !has.has(n.id)).map(([, n]) => n.name))];
-          if (has.size && lack.length) add("warning", "label_pct", `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`, { basis: rules.label_pct.basis });
+          if (has.size && lack.length) {
+            add("warning", "label_pct", `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`, { basis: rules.label_pct.basis });
+            pctNotDone(items, `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`);
+          }
         }
       }
       if (sport && !/длительн[\p{L}]* (применения|приема|курса)|продолжительн[\p{L}]* (применения|приема|курса)|курс/u.test(t))
