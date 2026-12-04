@@ -233,6 +233,8 @@ def parse_composition_text(text: str) -> list[Ingredient]:
                 new_block()                      # таблица содержания — другой раздел этикетки
                 if not AMOUNT_RE.search(normalize_amounts(line)):
                     continue
+                if ":" in line:                  # «При употреблении 1 таблетки поступает: Магний 500 мг» — без заголовка
+                    line = line.split(":", 1)[1]
             for part in line.split(";"):
                 # перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
                 pieces = split_top_level(part) if "," in part and _list_with_last_amount(part) else [part]

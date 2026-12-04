@@ -30,6 +30,15 @@ def _dir() -> Path:
     return d
 
 
+def writable() -> tuple[bool, str | None]:
+    """Можно ли хранить синхронизацию: каталог создаётся и доступен для записи."""
+    try:
+        d = _dir()
+    except OSError as e:
+        return False, str(e)
+    return (True, None) if os.access(d, os.W_OK) else (False, f"нет прав на запись в {d}")
+
+
 def _path(sync_id: str) -> Path:
     if not ID_RE.match(sync_id or ""):
         raise SyncError("некорректный номер хранилища")

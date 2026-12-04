@@ -199,10 +199,11 @@
         }
       } else {
         L(`Состав построчно: ${lines.length} строк`);
-        for (const line of lines) {
+        for (let line of lines) {
           if (contentHead.test(line)) {
             newBlock();                           // таблица содержания — другой раздел этикетки
             if (!AMOUNT_RE.test(normalizeAmounts(line))) continue;
+            if (line.includes(":")) line = line.slice(line.indexOf(":") + 1);   // «…поступает: Магний 500 мг» — без заголовка
           }
           for (const part of line.split(";")) {
             // перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам

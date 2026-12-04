@@ -323,3 +323,12 @@ def test_category_conflict_and_iron_ii_phosphate():
     assert "audience_conflict" in got and "audience_sport" not in got and "over_upper:caffeine" in got   # нормы БАД: 150 мг
     fe = analyze(product_from_text("Состав:\nЖелеза (II) фосфат 100 мг", label_text=B + "Взрослым.")).nutrients[0]
     assert (round(fe.daily_min, 1), round(fe.daily_amount, 1)) == (33.4, 46.9)                         # Fe3(PO4)2·8H2O … безводный
+
+
+@pytest.mark.parametrize("text,mg", [
+    ("Состав: Магний 500 мг\nПри употреблении 1 таблетки в сутки поступает: Магний 500 мг", 500),   # два раздела — одно и то же
+    ("Состав: Магний 500 мг\nПри употреблении 2 капсул в сутки поступает:\nМагний 500 мг", 500),
+    ("Магний 100 мг\nМагний 100 мг", 200),                                                         # две самостоятельные строки
+])
+def test_content_table_header_variants(text, mg):
+    assert {n.nutrient_id: n.daily_amount for n in analyze(product_from_text(text)).nutrients} == {"magnesium": mg}

@@ -130,9 +130,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
+            # каждая возможность — отдельно и по факту: OCR (Tesseract), модель ИИ (ключ), реестр (последнее обращение
+            # к порталу ЕАЭС; reachable=None — ещё не обращались), синхронизация (каталог доступен для записи)
+            sync_ok, sync_err = sync_store.writable()
             return self._json(200, {"ok": True, "ocr": ocr_status(),
                                      "vision": {"available": vision.is_configured(), "model": vision.default_model()},
-                                     "registry": {"available": True}, "sync": {"available": True}})
+                                     "registry": {"available": True, **registry.status},
+                                     "sync": {"available": sync_ok, "error": sync_err}})
         if (f := _sync_file(path)):
             try:
                 data = sync_store.get_file(*f)

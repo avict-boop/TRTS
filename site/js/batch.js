@@ -59,7 +59,8 @@
   async function processItem(it, mode) {
     it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
     const images = it.sources.filter((s) => s.kind === "image");
-    if (mode === "ai") {
+    // только тексты — проверка движком без обращения к ИИ (детерминированно, без ключа и без сети)
+    if (mode === "ai" && images.length) {
       // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету
       try {
         const ui = { set textContent(t) { it.status = t; renderItem(it); } };

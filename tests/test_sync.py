@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import threading
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -73,3 +74,20 @@ def test_store_files(tmp_path, monkeypatch):
         sync_store.put_file("../" + SID, fid, b"x")
     with pytest.raises(sync_store.SyncError):
         sync_store.put_file(SID, fid, b"x" * (sync_store.MAX_FILE + 1))
+
+
+def test_health_reports_facts_not_constants(api, tmp_path, monkeypatch):
+    """/api/health: реестр — итог последнего обращения к порталу (None — не обращались), синхронизация — запись в каталог."""
+    from bad_checker import registry
+    monkeypatch.setattr(registry, "status", {"reachable": None, "checked_at": None, "error": None})
+    h = json.loads(urllib.request.urlopen(api + "/health").read())
+    assert h["registry"]["available"] is True and h["registry"]["reachable"] is None
+    assert h["sync"] == {"available": True, "error": None}
+    registry._mark(False, "timeout")
+    h = json.loads(urllib.request.urlopen(api + "/health").read())
+    assert h["registry"]["reachable"] is False and h["registry"]["error"] == "timeout"
+    blocked = tmp_path / "file"
+    blocked.write_text("x")
+    monkeypatch.setenv("BAD_SYNC_DIR", str(blocked / "sub"))     # не каталог — хранить негде
+    h = json.loads(urllib.request.urlopen(api + "/health").read())
+    assert h["sync"]["available"] is False and h["sync"]["error"]

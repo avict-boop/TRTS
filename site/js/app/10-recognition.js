@@ -154,7 +154,14 @@
   }
   // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
   fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
-    if (h && h.registry && h.registry.available) { serverApi = "api"; dbg("Сервер приложения: реестр СГР и синхронизация истории доступны"); syncSoon(); if (APP.view === "history") renderHistory(); }
+    if (h && h.registry && h.registry.available) {
+      serverApi = "api";
+      const reg = h.registry.reachable === false ? `реестр СГР — портал ЕАЭС не ответил (${h.registry.error || "ошибка"})` : "реестр СГР";
+      const sync = h.sync && h.sync.available ? "синхронизация истории" : `синхронизация недоступна (${(h.sync && h.sync.error) || "нет хранилища"})`;
+      dbg(`Сервер приложения: ${reg}; ${sync}`);
+      if (h.sync && h.sync.available) syncSoon();
+      if (APP.view === "history") renderHistory();
+    }
     if (h && h.vision && h.vision.available) {
       serverVision = h.vision;
       $("recog-server-wrap").hidden = false;

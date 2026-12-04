@@ -41,6 +41,14 @@ def _trim(el: dict) -> dict:
             "card_url": CARD_URL.format(id=el.get("id")), "data": {k: data.get(k) for k in KEEP}}
 
 
+# итог последнего обращения к порталу — для /api/health (None — обращений ещё не было)
+status: dict = {"reachable": None, "checked_at": None, "error": None}
+
+
+def _mark(ok: bool, error: str | None = None) -> None:
+    status.update(reachable=ok, checked_at=time.strftime("%Y-%m-%dT%H:%M:%S"), error=error)
+
+
 def query(field: str, value: str, limit: int = 20) -> dict:
     """Поиск в реестре по номеру (NUMB_DOC) или названию продукции (NAME_PROD), условие «содержит»."""
     if field not in FIELDS:
@@ -66,12 +74,15 @@ def query(field: str, value: str, limit: int = 20) -> dict:
                 raw = json.loads(r.read())
             break
         except urllib.error.HTTPError as e:
+            _mark(False, f"ошибка {e.code}")
             raise RegistryError(f"реестр ЕАЭС ответил ошибкой {e.code}") from e
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             last = e
             log.warning("Реестр СГР: попытка %d не удалась: %s", attempt + 1, e)
     else:
+        _mark(False, str(last))
         raise RegistryError(f"реестр ЕАЭС недоступен: {last}")
+    _mark(True)
     out = {"elements": [_trim(e) for e in raw.get("elements") or []]}
     log.debug("Реестр СГР: %s «%s» → %d записей за %.1f с", field, value, len(out["elements"]), time.time() - t0)
     _cache[key] = (time.time(), out)
