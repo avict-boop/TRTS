@@ -48,14 +48,24 @@ def find_nutrient_by_id(nid: str) -> dict | None:
 
 
 _CONC_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
+_DENSITY_RE = re.compile(r"плотност\w*[^0-9]{0,25}(\d+(?:[.,]\d+)?)\s*(кг\s*/\s*л|г\s*/\s*мл|г\s*/\s*см3|г\s*/\s*см³|кг\s*/\s*дм3|г\s*/\s*л)")
 
 
-def _concentration(text: str) -> float | None:
-    """«2000 мг/кг», «0,4 г/кг», «160 мг/л» → мг/кг (литр жидкости приравнивается к килограмму)."""
+def _concentration(text: str) -> tuple[float, str] | None:
+    """«2000 мг/кг», «0,4 г/кг», «160 мг/л» → (мг, «кг» или «л»)."""
     m = _CONC_RE.search(text)
     if not m:
         return None
-    return float(m.group(1).replace(",", ".")) * {"мкг": 0.001, "мг": 1, "г": 1000}[m.group(2)]
+    return float(m.group(1).replace(",", ".")) * {"мкг": 0.001, "мг": 1, "г": 1000}[m.group(2)], m.group(3)
+
+
+def density(text: str) -> float | None:
+    """Плотность продукта, кг/л: «плотность 1,20 г/мл» → 1.2 (для пересчёта мг/л в мг/кг)."""
+    m = _DENSITY_RE.search(normalize(text or ""))
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", "."))
+    return v / 1000 if m.group(2).replace(" ", "") == "г/л" else v
 
 
 def _level_mg_per_kg(level: str) -> float | None:
@@ -69,7 +79,7 @@ def _category_forms(category: str) -> set:
     c = category.lower()
     out = set()
     if re.search(r"сироп|жеват", c):
-        out.add("syrup")
+        return {"syrup"}       # «витамины и минеральные вещества в форме сиропов и жевательных таблеток» — отдельная категория
     if re.search(r"жидк", c):
         out.add("liquid")
     if re.search(r"тверд|таблет|капсул|порошк|сух", c):
@@ -568,6 +578,7 @@ class Analyzer:
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
                 "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
         self._form = product_form(product.label_text or "")
+        self._density = density(" ".join([product.label_text or ""] + [i.raw or i.name for i in product.ingredients]))
         self._src = self._sources(product.ingredients)
         self._pct_basis: dict[tuple, list] = {}
         for ing in product.ingredients:
@@ -580,6 +591,7 @@ class Analyzer:
         for g in self._groups.values():
             self._check_dose(g, product, report)
         self._check_group_sums(product, report)
+        self._check_additive_sums(product, report)
         self._limit_unsupported_age(report)
         self._report_pct_basis(report)
 
@@ -1179,22 +1191,10 @@ class Analyzer:
                 ingredient=ing.name, basis="ТР ТС 029/2012, прил. 3–17"))
             return
         levels = [b for b in u["bad"] if b["level"] and b["level"].lower() != "согласно тд"]
-        conc = _concentration(normalize(ing.raw or ing.name))
         limits = [(b, v) for b in levels for v in [_level_mg_per_kg(b["level"])] if v is not None]
-        if conc is not None and limits:
-            # уровень на этикетке («2000 мг/кг готового продукта») — с пределом для этой формы БАД
-            fit = [(b, v) for b, v in limits if self._form & _category_forms(b["category"])] or \
-                  [(b, v) for b, v in limits if not _category_forms(b["category"]) - {"any"}] or limits
-            lim = max(v for _, v in fit)
-            if conc > lim + 1e-9:
-                b = max(fit, key=lambda x: x[1])[0]
-                cat = re.sub(r"^Биологически активные добавки к пище:?\s*[-–]?\s*", "", b["category"], flags=re.I) or "БАД"
-                report.findings.append(Finding(
-                    Level.WARNING, f"additive_level:{code}",
-                    f"Пищевая добавка {code} ({name}): на этикетке {_fmt(conc)} мг/кг, а в БАД ({cat}) допускается не более "
-                    f"{b['level']}" + ("" if self._form else " (форма продукта не определена — сверьте с категорией)"),
-                    ingredient=ing.name, basis=f"ТР ТС 029/2012, прил. {b['annex']}"))
-                return
+        conc = self._additive_conc(code, ing, report)
+        if conc is not None and limits and self._additive_level(code, name, conc, limits, ing, report):
+            return
         if levels:
             text = "; ".join(f"{re.sub(r'^Биологически активные добавки к пище:?\s*', '', b['category'], flags=re.I) or 'БАД'} — "
                              f"{b['level']}" for b in levels[:3])
@@ -1202,6 +1202,89 @@ class Analyzer:
                 Level.INFO, f"additive_level:{code}",
                 f"Пищевая добавка {code} ({name}) в БАД — не более: {text} (сверьте с рецептурой)",
                 ingredient=ing.name, basis=f"ТР ТС 029/2012, прил. {levels[0]['annex']}"))
+
+    def _additive_conc(self, code: str, ing: Ingredient, report: Report) -> float | None:
+        """Уровень добавки на этикетке в мг/кг; мг/л — через плотность продукта (без неё — запрос плотности)."""
+        c = _concentration(normalize(ing.raw or ing.name))
+        if c is None:
+            return None
+        v, per = c
+        if per == "кг":
+            return v
+        if self._density:
+            log.debug("  %s: %s мг/л ÷ %s кг/л = %s мг/кг", code, v, self._density, v / self._density)
+            return v / self._density
+        report.findings.append(Finding(
+            Level.WARNING, f"additive_unit:{code}",
+            f"Пищевая добавка {code}: уровень указан как {_fmt(v)} мг/л, а предел ТР ТС 029 — в мг/кг. Для пересчёта нужна "
+            f"плотность продукта (кг/л) — укажите её; без неё соответствие пределу не установлено",
+            ingredient=ing.name, basis="ТР ТС 029/2012, прил. 3–17"))
+        return None
+
+    def _additive_level(self, code, name, conc, limits, ing, report) -> bool:
+        """Сравнение с пределом своей категории БАД. Строка «витамины и минеральные вещества в форме сиропов и жевательных
+        таблеток» — отдельная категория: применима только к такой форме и только при подтверждённом составе. True — замечание дано."""
+        cat_of = lambda b: re.sub(r"^Биологически активные добавки к пище:?\s*[-–,]?\s*", "", b["category"], flags=re.I) or "БАД"
+        rows = [(b, v, _category_forms(b["category"])) for b, v in limits]
+        base = [(b, v) for b, v, f in rows if "syrup" not in f]
+        syr = [(b, v) for b, v, f in rows if "syrup" in f and "syrup" in self._form]
+        form = self._form - {"syrup"} or ({"liquid"} if "syrup" in self._form else set())
+        fit = [(b, v) for b, v in base if form & _category_forms(b["category"])] or \
+              [(b, v) for b, v in base if _category_forms(b["category"]) == {"any"}] or ([] if form else base)
+        conc_txt = f"{_fmt(conc)} мг/кг"
+        basis = lambda b: f"ТР ТС 029/2012, прил. {b['annex']}"
+        if not fit and syr:
+            fit = syr
+            syr = []
+        if not fit:
+            return False
+        lo_b, lo = min(fit, key=lambda x: x[1])
+        hi_b, hi = max(fit, key=lambda x: x[1])
+        if conc <= lo + 1e-9:
+            return False
+        if conc <= hi + 1e-9:                # форма не определена: жидкие / твёрдые — разные пределы
+            report.findings.append(Finding(
+                Level.WARNING, f"additive_level:{code}",
+                f"Пищевая добавка {code} ({name}): на этикетке {conc_txt}. Предел зависит от формы БАД: {cat_of(lo_b)} — "
+                f"{lo_b['level']}, {cat_of(hi_b)} — {hi_b['level']}; форма продукта не определена — укажите её",
+                ingredient=ing.name, basis=basis(hi_b)))
+            return True
+        s = next(((b, v) for b, v in syr if conc <= v + 1e-9), None)
+        if s:
+            report.findings.append(Finding(
+                Level.WARNING, f"additive_level:{code}",
+                f"Пищевая добавка {code} ({name}): на этикетке {conc_txt} — больше предела для БАД ({cat_of(hi_b)}: {hi_b['level']}). "
+                f"До {s[0]['level']} допускается только в БАД — витаминах и минеральных веществах в форме сиропов и "
+                f"жевательных таблеток: подтвердите, что продукт относится к этой категории",
+                ingredient=ing.name, basis=basis(s[0])))
+            return True
+        report.findings.append(Finding(
+            Level.WARNING, f"additive_level:{code}",
+            f"Пищевая добавка {code} ({name}): на этикетке {conc_txt}, а в БАД ({cat_of(hi_b)}) допускается не более {hi_b['level']}",
+            ingredient=ing.name, basis=basis(hi_b)))
+        return True
+
+    def _check_additive_sums(self, product: Product, report: Report) -> None:
+        """Добавки с общим пределом «по отдельности или в комбинации»: сумма долей от предела каждой — не более 1."""
+        for g in load_db("additives").get("sum_groups", []):
+            parts = []
+            for ing in product.ingredients:
+                t = normalize(ing.raw or ing.name)
+                codes = {f"E{m.group(1)}{m.group(2) or ''}" for m in E_CODE_RE.finditer(t)} & set(g["codes"])
+                c = _concentration(t)
+                if len(codes) == 1 and c:
+                    v = c[0] if c[1] == "кг" else (c[0] / self._density if self._density else None)
+                    if v is not None:
+                        parts.append((codes.pop(), v))
+            if not parts:
+                continue
+            total = sum(v / g["limit"] for _, v in parts)
+            what = " + ".join(f"{c} {_fmt(v)} мг/кг" for c, v in parts)
+            log.debug("  сумма долей %s: %s = %s", g["name"], what, round(total, 3))
+            if total > 1 + 1e-9:
+                report.findings.append(Finding(
+                    Level.WARNING, "additive_sum", f"Пищевые добавки ({g['name']}): {what} — сумма долей от предела "
+                    f"{_fmt(g['limit'])} мг/кг составляет {_fmt(round(total, 2))}, больше 1", basis=g["basis"]))
 
     def _check_nutrient(self, ing: Ingredient, product: Product, report: Report) -> None:
         nutrient, alias = match_nutrient(ing.name)

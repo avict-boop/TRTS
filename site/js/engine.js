@@ -828,6 +828,7 @@
             "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
         cur = sources(p.ingredients);
         cur.form = productForm(p.label_text || "");
+        cur.density = density([p.label_text || "", ...p.ingredients.map((i) => i.raw || i.name)].join(" "));
         pctBasis = new Map();
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
@@ -838,6 +839,7 @@
         }
         for (const g of cur.groups.values()) checkDose(g, p, add, nutrientsOut, aud);
         checkGroupSums(p, add, nutrientsOut, aud);
+        checkAdditiveSums(p, add);
         limitUnsupportedAge(findings, nutrientsOut, aud);
         reportPctBasis(add);
         checkFullText(p, add, findings);
@@ -909,9 +911,17 @@
     /** E-коды в составе сверяются с перечнем разрешённых добавок (ТР ТС 029/2012, прил. 2). */
     const today = () => new Date().toISOString().slice(0, 10);
     /** «2000 мг/кг», «0,4 г/кг», «160 мг/л» → мг/кг (литр жидкости приравнивается к килограмму). */
+    /** «2000 мг/кг», «0,4 г/кг», «160 мг/л» → [мг, «кг» или «л»]. */
     function concentration(text) {
       const m = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*\/\s*(кг|л)(?![а-яa-z])/u.exec(text);
-      return m ? parseFloat(m[1].replace(",", ".")) * { мкг: 0.001, мг: 1, г: 1000 }[m[2]] : null;
+      return m ? [parseFloat(m[1].replace(",", ".")) * { мкг: 0.001, мг: 1, г: 1000 }[m[2]], m[3]] : null;
+    }
+    /** Плотность продукта, кг/л: «плотность 1,20 г/мл» → 1.2 (для пересчёта мг/л в мг/кг). */
+    function density(t) {
+      const m = /плотност[\p{L}]*[^0-9]{0,25}(\d+(?:[.,]\d+)?)\s*(кг\s*\/\s*л|г\s*\/\s*мл|г\s*\/\s*см3|г\s*\/\s*см³|кг\s*\/\s*дм3|г\s*\/\s*л)/u.exec(normalize(t || ""));
+      if (!m) return null;
+      const v = parseFloat(m[1].replace(",", "."));
+      return m[2].replace(/\s/g, "") === "г/л" ? v / 1000 : v;
     }
     /** Предел из приложений ТР ТС 029 («350 мг/кг», «1 г/кг», «2 г/л (кг)») → мг/кг; составные пределы — null. */
     function levelMgPerKg(level) {
@@ -921,7 +931,7 @@
     /** Формы БАД, к которым относится строка приложения: жидкие / твёрдые / сиропы и жевательные таблетки. */
     function categoryForms(category) {
       const c = category.toLowerCase(), out = new Set();
-      if (/сироп|жеват/u.test(c)) out.add("syrup");
+      if (/сироп|жеват/u.test(c)) return new Set(["syrup"]);   // «витамины и минеральные вещества в форме сиропов и жевательных таблеток» — отдельная категория
       if (/жидк/u.test(c)) out.add("liquid");
       if (/тверд|таблет|капсул|порошк|сух/u.test(c)) out.add("solid");
       return out.size ? out : new Set(["any"]);
@@ -994,22 +1004,9 @@
         return;
       }
       const levels = u.bad.filter((b) => b.level && b.level.toLowerCase() !== "согласно тд");
-      const conc = concentration(normalize(ing.raw || ing.name));
       const limits = levels.map((b) => [b, levelMgPerKg(b.level)]).filter(([, v]) => v != null);
-      if (conc != null && limits.length) {
-        // уровень на этикетке («2000 мг/кг готового продукта») — с пределом для этой формы БАД
-        const form = cur.form || new Set();
-        let fit = limits.filter(([b]) => [...categoryForms(b.category)].some((f) => form.has(f)));
-        if (!fit.length) fit = limits.filter(([b]) => [...categoryForms(b.category)].every((f) => f === "any"));
-        if (!fit.length) fit = limits;
-        const best = fit.reduce((a, x) => (x[1] > a[1] ? x : a));
-        if (conc > best[1] + 1e-9) {
-          const b = best[0], cat = b.category.replace(/^Биологически активные добавки к пище:?\s*[-–]?\s*/i, "") || "БАД";
-          add("warning", `additive_level:${code}`, `Пищевая добавка ${code} (${name}): на этикетке ${fmt(conc)} мг/кг, а в БАД (${cat}) допускается не более ` +
-            `${b.level}${form.size ? "" : " (форма продукта не определена — сверьте с категорией)"}`, { ingredient: ing.name, basis: `ТР ТС 029/2012, прил. ${b.annex}` });
-          return;
-        }
-      }
+      const conc = additiveConc(code, ing, add);
+      if (conc != null && limits.length && additiveLevel(code, name, conc, limits, ing, add)) return;
       if (levels.length) {
         const text = levels.slice(0, 3).map((b) => `${b.category.replace(/^Биологически активные добавки к пище:?\s*/i, "") || "БАД"} — ${b.level}`).join("; ");
         add("info", `additive_level:${code}`, `Пищевая добавка ${code} (${name}) в БАД — не более: ${text} (сверьте с рецептурой)`,
@@ -1017,6 +1014,71 @@
       }
     }
 
+    /** Уровень добавки на этикетке в мг/кг; мг/л — через плотность продукта (без неё — запрос плотности). */
+    function additiveConc(code, ing, add) {
+      const c = concentration(normalize(ing.raw || ing.name));
+      if (!c) return null;
+      const [v, per] = c;
+      if (per === "кг") return v;
+      if (cur.density) { log(`  ${code}: ${v} мг/л ÷ ${cur.density} кг/л = ${v / cur.density} мг/кг`); return v / cur.density; }
+      add("warning", `additive_unit:${code}`, `Пищевая добавка ${code}: уровень указан как ${fmt(v)} мг/л, а предел ТР ТС 029 — в мг/кг. Для пересчёта нужна ` +
+        "плотность продукта (кг/л) — укажите её; без неё соответствие пределу не установлено", { ingredient: ing.name, basis: "ТР ТС 029/2012, прил. 3–17" });
+      return null;
+    }
+    /** Сравнение с пределом своей категории БАД; строка «сиропы и жевательные таблетки» — отдельная категория. true — замечание дано. */
+    function additiveLevel(code, name, conc, limits, ing, add) {
+      const catOf = (b) => b.category.replace(/^Биологически активные добавки к пище:?\s*[-–,]?\s*/i, "") || "БАД";
+      const pf = cur.form || new Set(), has = (s, f) => [...s].some((x) => f.has(x));
+      const rows = limits.map(([b, v]) => [b, v, categoryForms(b.category)]);
+      const base = rows.filter(([, , f]) => !f.has("syrup")).map(([b, v]) => [b, v]);
+      let syr = rows.filter(([, , f]) => f.has("syrup") && pf.has("syrup")).map(([b, v]) => [b, v]);
+      let form = new Set([...pf].filter((x) => x !== "syrup"));
+      if (!form.size && pf.has("syrup")) form = new Set(["liquid"]);
+      let fit = base.filter(([b]) => has(form, categoryForms(b.category)));
+      if (!fit.length) fit = base.filter(([b]) => { const f = categoryForms(b.category); return f.size === 1 && f.has("any"); });
+      if (!fit.length) fit = form.size ? [] : base;
+      if (!fit.length && syr.length) { fit = syr; syr = []; }
+      if (!fit.length) return false;
+      const [loB, lo] = fit.reduce((a, x) => (x[1] < a[1] ? x : a)), [hiB, hi] = fit.reduce((a, x) => (x[1] > a[1] ? x : a));
+      const concTxt = `${fmt(conc)} мг/кг`, basis = (b) => `ТР ТС 029/2012, прил. ${b.annex}`;
+      if (conc <= lo + 1e-9) return false;
+      if (conc <= hi + 1e-9) {
+        add("warning", `additive_level:${code}`, `Пищевая добавка ${code} (${name}): на этикетке ${concTxt}. Предел зависит от формы БАД: ${catOf(loB)} — ` +
+          `${loB.level}, ${catOf(hiB)} — ${hiB.level}; форма продукта не определена — укажите её`, { ingredient: ing.name, basis: basis(hiB) });
+        return true;
+      }
+      const s = syr.find(([, v]) => conc <= v + 1e-9);
+      if (s) {
+        add("warning", `additive_level:${code}`, `Пищевая добавка ${code} (${name}): на этикетке ${concTxt} — больше предела для БАД (${catOf(hiB)}: ${hiB.level}). ` +
+          `До ${s[0].level} допускается только в БАД — витаминах и минеральных веществах в форме сиропов и ` +
+          "жевательных таблеток: подтвердите, что продукт относится к этой категории", { ingredient: ing.name, basis: basis(s[0]) });
+        return true;
+      }
+      add("warning", `additive_level:${code}`, `Пищевая добавка ${code} (${name}): на этикетке ${concTxt}, а в БАД (${catOf(hiB)}) допускается не более ${hiB.level}`,
+        { ingredient: ing.name, basis: basis(hiB) });
+      return true;
+    }
+    /** Добавки с общим пределом «по отдельности или в комбинации»: сумма долей от предела каждой — не более 1. */
+    function checkAdditiveSums(p, add) {
+      for (const g of additives.sum_groups || []) {
+        const parts = [];
+        for (const ing of p.ingredients) {
+          const t = normalize(ing.raw || ing.name);
+          const codes = [...new Set([...t.matchAll(E_CODE_RE)].map((m) => `E${m[1]}${m[2] || ""}`))].filter((c) => g.codes.includes(c));
+          const c = concentration(t);
+          if (codes.length === 1 && c) {
+            const v = c[1] === "кг" ? c[0] : cur.density ? c[0] / cur.density : null;
+            if (v != null) parts.push([codes[0], v]);
+          }
+        }
+        if (!parts.length) continue;
+        const total = parts.reduce((a, [, v]) => a + v / g.limit, 0), what = parts.map(([c, v]) => `${c} ${fmt(v)} мг/кг`).join(" + ");
+        log(`  сумма долей ${g.name}: ${what} = ${Math.round(total * 1000) / 1000}`);
+        if (total > 1 + 1e-9)
+          add("warning", "additive_sum", `Пищевые добавки (${g.name}): ${what} — сумма долей от предела ` +
+            `${fmt(g.limit)} мг/кг составляет ${fmt(Math.round(total * 100) / 100)}, больше 1`, { basis: g.basis });
+      }
+    }
     function checkNutrient(ing, p, add, findings, out, withAmount, aud = { kind: "adult" }) {
       let [n, alias] = matchNutrient(ing.name);
       if (!n) {

@@ -73,3 +73,18 @@ def test_hydrate_applies_to_second_target():
     n = nut("Состав:\nКалия оротат моногидрат 100 мг\nКалий 10 мг")
     assert round(n["potassium"].daily_amount, 2) == 28.42 and round(n["orotic_acid"].daily_amount, 2) == 73.56
     assert round(nut("Состав:\nКалия оротат 100 мг\nКалий 10 мг")["potassium"].daily_amount, 2) == 30.13
+
+
+@pytest.mark.parametrize("comp,label,want", [
+    ("Подсластитель E950 501 мг/кг", "Таблетки. ", "w:additive_level:E950"),          # твёрдые — 500 мг/кг
+    ("Подсластитель E950 500 мг/кг", "Таблетки. ", None),
+    ("Экстракт шиповника, подсластитель E950 450 мг/кг", "Жидкий растительный сироп. ", "w:additive_level:E950"),  # 350; 2 г/кг — только витамины/минералы
+    ("Подсластитель E950 400 мг/л", "Жидкость. Плотность 1,20 кг/л. ", None),          # 333,33 мг/кг
+    ("Подсластитель E950 300 мг/л", "Жидкость. Плотность 0,80 кг/л. ", "w:additive_level:E950"),   # 375 мг/кг > 350
+    ("Подсластитель E950 300 мг/л", "Жидкость. ", "w:additive_unit:E950"),             # нет плотности
+    ("E320 250 мг/кг, E321 250 мг/кг", "Капсулы. ", "w:additive_sum"),                 # 0,625 + 0,625 = 1,25
+    ("E320 150 мг/кг, E321 150 мг/кг", "Капсулы. ", None),
+])
+def test_additive_levels(comp, label, want):
+    got = {c for c in codes("Состав: " + comp, label + B) if c[0] in "wc" and "additive" in c}
+    assert got == ({want} if want else set()), got
