@@ -599,8 +599,9 @@ class Analyzer:
         if product.label_text:
             self._check_label(product.label_text, report, product)
         else:
-            report.findings.append(Finding(Level.INFO, "label_missing",
-                                           "Текст этикетки не передан — проверка маркировки не выполнялась"))
+            # итог без маркировки — не «соответствует»: проверен только состав
+            report.findings.append(Finding(Level.WARNING, "label_missing",
+                                           "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам"))
         log.debug("Итог: %s (нарушений %d, предупреждений %d, инфо %d, ok %d)", report.verdict,
                   report.count(Level.CRITICAL), report.count(Level.WARNING), report.count(Level.INFO),
                   report.count(Level.OK))

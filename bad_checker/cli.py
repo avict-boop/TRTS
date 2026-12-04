@@ -39,11 +39,15 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     from .vision import VisionError
+    from .parser import InputError
     try:
         product = load_product(args.file, units_per_day=args.per_day, langs=args.lang, ai=args.ai, model=args.model)
     except VisionError as e:
         print(f"Ошибка распознавания ИИ: {e}", file=sys.stderr)
         return 3
+    except InputError as e:
+        print(f"Ошибка во входном JSON: {e}", file=sys.stderr)
+        return 4
     report = analyze(product)
     text = FORMATTERS[args.format](report)
     if args.output:

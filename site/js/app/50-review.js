@@ -234,7 +234,8 @@
     showStep(1); focusStep(1);
   });
 
-  const num = (v) => { const x = parseFloat(String(v).replace(/\s/g, "").replace(",", ".")); return isFinite(x) ? x : null; };
+  // число целиком: «500–900», «~500», «500мг» — не число (частичный разбор parseFloat молча дал бы 500)
+  const num = (v) => { const s = String(v ?? "").replace(/\s/g, "").replace(",", "."); return /^[+]?\d+(?:\.\d+)?$|^[+]?\.\d+$/.test(s) ? +s : null; };
 
   /** Проценты суточной потребности, которые ИИ нашёл на этикетке (АУП, РУСП, НФП): таблица в разделы этикетки не входит,
       а для проверки маркировки («указан ли % суточной потребности») они нужны. */
@@ -265,6 +266,17 @@
     showError("");
     await dataReady;
     if (!engine) return;
+    // количество, которое не число («500–900»), не отбрасывается молча — проверка не запускается
+    const bad = [...document.querySelectorAll("#comp-list .comp-row, #comp-list-2 .comp-row")].filter((r) => {
+      const v = r.querySelector(".c-amount"), wrong = v.value.trim() !== "" && num(v.value) == null;
+      v.toggleAttribute("aria-invalid", wrong); return wrong; });
+    if (bad.length) {
+      const r = bad[0], nm = r.querySelector(".c-name").value.trim() || "компонент";
+      showError(`Количество «${r.querySelector(".c-amount").value.trim()}» у «${nm}» — не одно число. Укажите одно значение ` +
+        "(для диапазона проверьте каждую границу отдельно)" + (bad.length > 1 ? `; ещё строк с таким количеством: ${bad.length - 1}` : ""));
+      r.querySelector(".c-amount").focus();
+      return;
+    }
     const product = productFromReview();
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);

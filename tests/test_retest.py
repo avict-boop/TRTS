@@ -121,3 +121,28 @@ def test_dose_base_is_not_package_quantity_and_pct_required():
     t2 = "Содержание в 1 капсуле: Магний 500 мг (125% от АУП). 60 капсул по 0,5 г."
     got = label(t2, t2)
     assert got["label_quantity"] == "ok" and got["bav_amounts"] == "ok"
+
+
+@pytest.mark.parametrize("dose,err", [
+    ({"units_per_day": 2, "amounts_per_unit": "false"}, "daily_dose.amounts_per_unit"),
+    ({"units_per_day": "иногда"}, "daily_dose.units_per_day"),
+    ({"units_per_day": 0}, "daily_dose.units_per_day"),
+    ({"units_per_day": True}, "daily_dose.units_per_day"),
+])
+def test_json_input_types_strict(dose, err):
+    from bad_checker.parser import InputError, product_from_dict
+    with pytest.raises(InputError, match=err.replace(".", r"\.")):
+        product_from_dict({"ingredients": ["Магний 500 мг"], "daily_dose": dose})
+
+
+def test_json_input_valid_values():
+    from bad_checker.parser import product_from_dict
+    mg = lambda d: analyze(product_from_dict({"ingredients": ["Магний 500 мг"], "daily_dose": d})).nutrients[0].daily_amount
+    assert mg({"units_per_day": 2, "amounts_per_unit": False}) == 500
+    assert mg({"units_per_day": 2, "amounts_per_unit": True}) == 1000
+    assert mg({"units_per_day": 1.5}) == 750
+
+
+def test_no_label_is_not_compliant():
+    r = analyze(Product(name="t", ingredients=[Ingredient("Витамин C", 50, "мг")]))
+    assert "label_missing" in {f.code for f in r.findings if f.level.value == "warning"} and r.verdict != "СООТВЕТСТВУЕТ"

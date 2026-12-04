@@ -87,3 +87,16 @@ def test_query_trims_and_caches(monkeypatch):
 def test_query_rejects_bad_input(field, value):
     with pytest.raises(ValueError):
         registry.query(field, value)
+
+
+def test_registry_status_dictionary_and_number_limit():
+    nums = " ".join(f"RU.77.99.11.003.R.00012{k}.01.24" for k in range(5))
+    r = run_js([
+        {"text": LABEL, "patch": {"STATUS": {"name": "Статус действия уточняется"}}},
+        {"text": LABEL, "patch": {"STATUS": {"name": "Срок действия истёк"}}},
+        {"text": "Состав: цинк 10 мг. СГР " + nums},
+    ])
+    assert "warning:sgr_registry_status_unknown" in r[0]["codes"] and "ok:sgr_registry_ok" not in r[0]["codes"]
+    assert "critical:sgr_registry_status" in r[1]["codes"] and "ok:sgr_registry_ok" not in r[1]["codes"]
+    assert "warning:sgr_registry_skipped" in r[2]["codes"]
+    assert any("RU.77.99.11.003.R.000124.01.24" in m for m in r[2]["messages"])

@@ -10,7 +10,9 @@
 
   const BASIS = "ТР ТС 021/2011, ст. 24; Решение Коллегии ЕЭК от 30.06.2017 № 80 (реестр СГР)";
   const REGISTRY_URL = "https://nsi.eaeunion.org/portal/1995";
-  const BAD_STATUS = /не\s*действ|прекращ|аннулир|отозван|приостанов|недействит/i;
+  const BAD_STATUS = /не\s*действ|прекращ|аннулир|отозван|приостанов|недействит|ист[её]к|утратил/i;
+  // действующим считается только однозначный статус («подписан и действует»); «статус действия уточняется» — нет
+  const OK_STATUS = /(^|[\s,;])действует([\s,.;]|$)/i, DOUBT_STATUS = /уточня|провер|рассматрива|ожида|приостан|до\s+\d/i;
   const TECH = /(агент|регулятор|носител|эмульгатор|подсластител|антиокислител|стабилизатор|загустител|краситель|консервант|наполнител|глазировател|разрыхлител|влагоудерж|пеногасител|уплотнител)/i;
   const SUGARS = /^(Моносахариды|Дисахариды|Моно- и дисахариды)/;
   const LEGAL = new Set(["ооо", "оао", "зао", "пао", "ао", "ип", "тоо", "одо", "чуп", "llc", "ltd", "inc", "co", "corp", "gmbh", "ag", "sa", "as", "a.s", "s.a", "srl", "bv", "plc", "limited", "company"]);
@@ -54,7 +56,7 @@
       add("critical", "sgr_registry_status", `По Единому реестру ЕАЭС свидетельство ${num} — «${status}». ` +
         "Продукция без действующего СГР не может находиться в обращении");
     // статус не указан или незнаком: сам по себе он не доказывает, что свидетельство недействительно
-    else if (!/действ/i.test(status))
+    else if (!OK_STATUS.test(status) || DOUBT_STATUS.test(status))
       add("warning", "sgr_registry_status_unknown", `Запись ${num} в реестре ЕАЭС есть, но статус ${status ? `«${status}» не распознан` : "не указан"}. ` +
         "Откройте карточку записи и проверьте, действует ли свидетельство");
     else add("ok", "sgr_registry_ok", `СГР ${num} есть в Едином реестре ЕАЭС: ${status}` +
@@ -142,18 +144,23 @@
           "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
       return { status: "found", number, record, findings: compare(record, { engine, text, product }) };
     };
-    const all = [];
-    for (const n of nums.slice(0, 4)) all.push(await one(n));
+    const all = [], LIMIT = 4;
+    for (const n of nums.slice(0, LIMIT)) all.push(await one(n));
+    const skipped = nums.slice(LIMIT);
     const active = (r) => r.status === "found" && !r.findings.some((f) => f.level === "critical" || f.code === "sgr_registry_status_unknown");
     const main = all.find(active) || all.find((r) => r.status === "found") || all[0];
-    if (all.length < 2) return main;
+    const stamp = (r) => ({ ...r, checked_at: new Date().toISOString(), card_id: r.record ? r.record.id || null : null });
+    const skipNote = skipped.length ? [{ level: "warning", code: "sgr_registry_skipped", basis: BASIS,
+      message: `На этикетке ${nums.length} номеров СГР; по реестру проверены первые ${LIMIT}. Не проверены: ${skipped.join(", ")} — ` +
+        "проверьте их в реестре вручную" }] : [];
+    if (all.length < 2) return stamp({ ...main, findings: [...main.findings, ...skipNote], skipped });
     const findings = [...main.findings, ...all.filter((r) => r !== main).flatMap((r) =>
       // по другому номеру — предупреждение: какое свидетельство относится к продукту, решает человек
       r.findings.filter((f) => f.level !== "ok").map((f) => ({ ...f, level: f.level === "critical" ? "warning" : f.level, code: `${f.code}:${r.number}` })))];
     findings.push({ level: "warning", code: "sgr_registry_ambiguous", basis: BASIS,
       message: `На этикетке ${all.length} номера СГР: ${all.map((r) => `${r.number} — ${r.status === "found" ? ((r.record.data.STATUS && r.record.data.STATUS.name) || "статус не указан") : "не найден"}`).join("; ")}. ` +
         "Уточните, какое свидетельство относится к продукту, и оставьте на этикетке его номер" });
-    return { ...main, findings, others: all.filter((r) => r !== main) };
+    return stamp({ ...main, findings: [...findings, ...skipNote], others: all.filter((r) => r !== main), skipped });
   }
 
   return { check, compare, lookup, orgKey, norm, compositionSegments, REGISTRY_URL, BASIS };

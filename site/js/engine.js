@@ -844,7 +844,7 @@
         reportPctBasis(add);
         checkFullText(p, add, findings);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
-        else add("info", "label_missing", "Текст этикетки не передан — проверка маркировки не выполнялась");
+        else add("warning", "label_missing", "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам");   // итог без маркировки — не «соответствует»
       }
       const rep = buildReport(p, findings, nutrientsOut, labelOut);
       log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +

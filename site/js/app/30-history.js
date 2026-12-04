@@ -90,7 +90,8 @@
     raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
   function saveHistory(product, rep = report, file = currentFile) {
     const comp = compSnapshot(product);
-    const c = rep.counts, list = history(), id = entryId(product.label_text, product.units_per_day, JSON.stringify(comp));
+    // основа дозы — часть проверки: «на единицу × 2 в сутки» и «на сутки» — разные результаты
+    const c = rep.counts, list = history(), id = entryId(product.label_text, `${product.units_per_day}${product.amounts_per_unit ? "/ед" : ""}`, JSON.stringify(comp));
     const prev = list.find((h) => h.id === id) || {};
     const entry = { id, date: new Date().toISOString(), product: product.name,
       verdict: rep.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
@@ -99,13 +100,22 @@
       comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
       findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]) };
     const deleted = store.get(DELETED_KEY, {});
-    // проверку открыли из истории или пакета и проверили заново — заменить прежнюю запись, а не добавлять вторую
+    const extra = [];
+    // та же проверка без изменений — прежняя дата сохраняется (простое открытие из истории её не переписывает)
+    if (prev.id && prev.rules === entry.rules && prev.verdict === entry.verdict) entry.date = prev.date;
+    // правила обновились — прежний протокол остаётся отдельной записью, пересчёт ссылается на него
+    if (prev.id && prev.rules && entry.rules && prev.rules !== entry.rules) {
+      const oldId = `${prev.id}-${String(prev.rules).slice(0, 8)}`;
+      extra.push({ ...prev, id: oldId, superseded_by: id });
+      entry.prev = oldId;
+    }
+    // проверку открыли из истории или пакета и изменили — новая запись со ссылкой на прежнюю; прежняя не удаляется
     if (rep === report && replaceHistory && replaceHistory !== id) {
       const old = list.find((h) => h.id === replaceHistory);
-      if (old) { deleted[old.id] = Date.now() - 1; if (!entry.photo && !file) { entry.photo = old.photo; entry.thumb = old.thumb; } }
+      if (old) { entry.prev = entry.prev || old.id; if (!entry.photo && !file) { entry.photo = old.photo; entry.thumb = old.thumb; } }
     }
     if (rep === report) replaceHistory = id;
-    setHistState(BadSync.merge({ entries: [entry, ...list.filter((h) => h.id !== entry.id)], deleted }, {}, HISTORY_MAX));
+    setHistState(BadSync.merge({ entries: [entry, ...extra, ...list.filter((h) => h.id !== entry.id && !extra.some((x) => x.id === h.id))], deleted }, {}, HISTORY_MAX));
     if (file) storePhoto(file).then(({ fid, thumb }) => {
       const st = histState(), e = st.entries.find((h) => h.id === id);
       pendingPhotos.delete(fid);

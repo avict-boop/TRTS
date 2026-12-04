@@ -98,7 +98,8 @@
       texts.push(r.text); it.note = r.note;
     }
     it.text = texts.join("\n\n");
-    if ((it.text.match(/\p{L}/gu) || []).length < 15) throw new Error("текст этикетки не найден");
+    // короткий текст («Состав: Магний 900 мг») — как при проверке по одному: решает разбор состава, а не длина
+    if (!/\p{L}/u.test(it.text)) throw new Error("текст этикетки не найден");
     it.status = "Проверяю состав…"; renderItem(it);
     // макет PDF/Word без фото — как «Загрузить макет» по одному (название — первая строка)
     const layout = !images.length && it.sources.length > 0 && it.sources.every((x) => x.layout);

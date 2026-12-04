@@ -201,6 +201,7 @@ textarea:focus, input:focus, select:focus { outline: none; border-color: var(--a
 .comp-list { display: grid; gap: 8px; }
 .comp-row input, .comp-row select { min-height: 44px; padding: 8px 10px; border-radius: 10px; min-width: 0; }
 .comp-row .c-amount, .comp-row .c-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.comp-row input[aria-invalid] { border-color: var(--crit); box-shadow: 0 0 0 1px var(--crit); }
 .c-del { min-width: 44px; min-height: 44px; border: 0; border-radius: 50%; background: none; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
 .c-del:hover { color: var(--crit); background: var(--crit-bg); }
 @media (max-width: 520px) {

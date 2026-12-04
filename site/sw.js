@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v52";
+const CACHE = "bad-checker-v53";
 const SHELL = ["./", "index.html", "css/palettes.css", "css/app.css", "js/engine.js", "js/registry.js", "js/sync.js", "js/textprep.js", "js/aiextract.js", "js/intake.js", "js/xlsx.js", "js/labelfix.js", "js/export.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/logo.svg", "icons/apple-touch-icon.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
@@ -9,7 +9,9 @@ const VENDOR = ["js/vendor/pdfmake.min.js", "js/vendor/vfs_fonts.js", "js/vendor
   "js/vendor/pdf.min.js", "js/vendor/pdf.worker.min.js"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).then(() => c.addAll(VENDOR).catch(() => {})))
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).then(() =>
+    // библиотеки — по одной: недоступный необязательный файл (worker чтения PDF) не лишает офлайн-выгрузки остальных
+    Promise.allSettled(VENDOR.map((u) => c.add(u)))))
     .then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {

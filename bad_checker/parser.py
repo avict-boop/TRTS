@@ -317,9 +317,41 @@ def product_from_text(text: str, name: str = "Без названия", units_pe
                    label_text=text if label_text is None else label_text)
 
 
+class InputError(ValueError):
+    """Неверный тип или значение во входном JSON — с путём к полю («daily_dose.amounts_per_unit»)."""
+
+
+def _number(v, path: str, positive: bool = False) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        if isinstance(v, str) and re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*", v):
+            v = float(v.replace(",", "."))
+        else:
+            raise InputError(f"{path}: нужно число, а не {json_type(v)} {v!r}")
+    if v != v or v in (float("inf"), float("-inf")) or v < 0 or (positive and v <= 0):
+        raise InputError(f"{path}: нужно число {'больше 0' if positive else 'не меньше 0'}, а не {v!r}")
+    return float(v)
+
+
+def json_type(v) -> str:
+    return {bool: "логическое", str: "строка", list: "список", dict: "объект", type(None): "null"}.get(type(v), type(v).__name__)
+
+
 def product_from_dict(data: dict) -> Product:
+    """Продукт из JSON. Типы проверяются строго: «"false"» вместо false или «иногда» вместо числа — ошибка с путём к полю,
+    а не молчаливая подстановка значения по умолчанию."""
+    if not isinstance(data, dict):
+        raise InputError(f"корень: нужен объект, а не {json_type(data)}")
     ingredients: list[Ingredient] = []
-    for item in data.get("ingredients", []):
+    for k, item in enumerate(data.get("ingredients", [])):
+        if isinstance(item, dict):
+            if not isinstance(item.get("name"), str) or not item["name"].strip():
+                raise InputError(f"ingredients[{k}].name: нужна непустая строка")
+            if item.get("amount") is not None:
+                item = {**item, "amount": _number(item["amount"], f"ingredients[{k}].amount")}
+            if item.get("unit") is not None and not isinstance(item["unit"], str):
+                raise InputError(f"ingredients[{k}].unit: нужна строка, а не {json_type(item['unit'])}")
+        elif not isinstance(item, str):
+            raise InputError(f"ingredients[{k}]: нужна строка или объект, а не {json_type(item)}")
         if isinstance(item, str):
             ing = parse_ingredient(item)
             if ing:
@@ -337,11 +369,19 @@ def product_from_dict(data: dict) -> Product:
         ingredients.extend(parse_composition_text(data["composition_text"]))
 
     dose = data.get("daily_dose", {})
+    if not isinstance(dose, dict):
+        raise InputError(f"daily_dose: нужен объект, а не {json_type(dose)}")
+    per_unit = dose.get("amounts_per_unit", True)
+    if not isinstance(per_unit, bool):
+        raise InputError(f"daily_dose.amounts_per_unit: нужно true или false (логическое значение), а не {json_type(per_unit)} {per_unit!r}")
+    for key in ("name", "label_text"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise InputError(f"{key}: нужна строка, а не {json_type(data[key])}")
     return Product(
         name=data.get("name", "Без названия"),
         ingredients=ingredients,
-        units_per_day=float(dose.get("units_per_day", 1)),
-        amounts_per_unit=bool(dose.get("amounts_per_unit", True)),
+        units_per_day=_number(dose.get("units_per_day", 1), "daily_dose.units_per_day", positive=True),
+        amounts_per_unit=per_unit,
         unit_name=dose.get("unit_name", "порция"),
         label_text=data.get("label_text", ""),
     )
