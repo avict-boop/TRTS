@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import logging
 import re
 import time
@@ -51,6 +52,23 @@ def handle_analyze(payload: dict) -> dict:
     return _handle_analyze(payload)
 
 
+def _dosing(payload: dict) -> tuple[float, bool]:
+    """Приёмов в сутки и «количества на единицу» из запроса — строго: неверное значение — ошибка 400, а не подстановка."""
+    raw = payload.get("units_per_day", 1)
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("units_per_day — число приёмов (единиц) в сутки, больше нуля")
+    try:
+        per_day = float(str(raw).replace(",", ".").strip())
+    except ValueError:
+        raise ValueError(f"units_per_day «{raw}» — не число") from None
+    if not math.isfinite(per_day) or per_day <= 0 or per_day > 100:
+        raise ValueError(f"units_per_day = {raw}: нужно число больше 0 (единиц в сутки)")
+    per_unit = payload.get("amounts_per_unit", True)
+    if not isinstance(per_unit, bool):
+        raise ValueError("amounts_per_unit — true или false (логическое значение, не строка)")
+    return per_day, per_unit
+
+
 def _handle_analyze(payload: dict) -> dict:
     t0 = time.time()
     log.debug("Запрос: %s", {k: (f"<{len(v)} символов>" if isinstance(v, str) and len(v) > 200 else v)
@@ -74,13 +92,10 @@ def _handle_analyze(payload: dict) -> dict:
         composition = f"{composition}\n{ocr_text}".strip()
         label = f"{label}\n{ocr_text}".strip()
 
-    try:
-        per_day = float(str(payload.get("units_per_day") or 1).replace(",", "."))
-    except ValueError:
-        per_day = 0
+    per_day, per_unit = _dosing(payload)
     product = product_from_text(composition, name=(payload.get("name") or "Без названия").strip(),
                                 units_per_day=per_day, label_text=label)
-    product.amounts_per_unit = bool(payload.get("amounts_per_unit", True))
+    product.amounts_per_unit = per_unit
     report = analyze(product)
     result = to_dict(report)
     result["ocr_text"] = ocr_text
@@ -187,6 +202,8 @@ class Handler(BaseHTTPRequestHandler):
                               {"error": "Пустой запрос или файл больше 15 МБ"})
         try:
             payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("ожидается JSON-объект")
             self._json(200, handle_analyze(payload))
         except (OCRUnavailable, vision.VisionError) as e:
             self._json(503, {"error": str(e)})

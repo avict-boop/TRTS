@@ -84,13 +84,20 @@
   const histState = () => ({ entries: history(), deleted: store.get(DELETED_KEY, {}) });
   const setHistState = (st) => { store.set(HISTORY_KEY, st.entries); store.set(DELETED_KEY, st.deleted); };
   /** Номер записи — по тексту и приёмам в сутки: повторная проверка того же текста обновляет запись на всех устройствах. */
-  const entryId = (text, perDay) => { let h = 2166136261; for (const ch of `${perDay}|${text}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
+  const entryId = (text, perDay, comp = "") => { let h = 2166136261; for (const ch of `${perDay}|${text}${comp ? "|" + comp : ""}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
+  /** Состав, как его проверили (с правками на шаге «Текст» и разделом этикетки у каждой строки). */
+  const compSnapshot = (product) => product.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct,
+    raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
   function saveHistory(product, rep = report, file = currentFile) {
-    const c = rep.counts, list = history(), id = entryId(product.label_text, product.units_per_day);
+    const comp = compSnapshot(product);
+    const c = rep.counts, list = history(), id = entryId(product.label_text, product.units_per_day, JSON.stringify(comp));
     const prev = list.find((h) => h.id === id) || {};
     const entry = { id, date: new Date().toISOString(), product: product.name,
       verdict: rep.verdict, kind: c.critical ? "critical" : c.warning ? "warning" : "ok", critical: c.critical || 0, warning: c.warning || 0,
-      text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb };
+      text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb,
+      // проверенный состав и версия правил: открытие из истории показывает именно то, что проверялось
+      comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]) };
     const deleted = store.get(DELETED_KEY, {});
     // проверку открыли из истории или пакета и проверили заново — заменить прежнюю запись, а не добавлять вторую
     if (rep === report && replaceHistory && replaceHistory !== id) {
@@ -256,10 +263,17 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts }) {
     location.hash = "#check";
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
     else await fromText(text, note);
+    if (comp && comp.length) {               // сохранённый проверенный состав — вместо повторного разбора текста
+      $("comp-list").replaceChildren(...comp.filter((i) => i.amount != null).map(compRow));
+      $("comp-list-2").replaceChildren(...comp.filter((i) => i.amount == null).map(compRow));
+      $("comp-more").open = !$("comp-list").children.length;
+      countComps(); annotateList();
+    }
+    restoredFacts = facts || null;
     let file = photoFile || null;
     if (!file && photoFid) {
       const blob = await loadPhoto(photoFid);
@@ -277,10 +291,19 @@
     replaceHistory = historyId || null;
     await run();
   }
-  const openHistory = (h) => openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
-    note: `Из истории: проверка от ${new Date(h.date).toLocaleDateString("ru-RU")}.` });
+  const openHistory = (h) => {
+    const when = new Date(h.date).toLocaleDateString("ru-RU");
+    // старые записи хранили только текст: состав восстановлен разбором текста, ручные правки не сохранились
+    const note = !h.comp ? `Из истории: проверка от ${when}. Запись старого формата — состав восстановлен из текста этикетки, ручные правки в ней не сохранялись.`
+      : h.rules && window.BAD.rulesHash && h.rules !== window.BAD.rulesHash
+        ? `Из истории: проверка от ${when} («${h.verdict}»). Правила с тех пор обновлены — результат пересчитан по действующим.`
+        : `Из истории: проверка от ${when} — состав в том виде, в каком он проверялся.`;
+    return openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
+      comp: h.comp, facts: h.facts, note });
+  };
   let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
   let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
+  let restoredFacts = null;                    // что ИИ видел на упаковке (ЕАС, «Честный знак») — из записи истории
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
   /** Шаг доступен, если до него уже дошли: можно вернуться назад и снова вперёд без потери данных. */

@@ -36,6 +36,31 @@ def _first(patterns, text):
     return None
 
 
+# отрицание рядом с найденной надписью: «знак EAC не нанесён», «Data Matrix отсутствует», «Не содержит источника…»
+_NEG_BEFORE = re.compile(r"(?<![а-я])(не|нет|без|ни)\s+([а-я]+\s+)?$")
+_NEG_AFTER = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(не\s+(нанес|указ|предусмотр|применя|нужн|требу)\w*|отсутству\w*|нет(?![а-я]))")
+# значение после заголовка не заполнено: «Импортёр: нет данных», «Срок годности: [срок…]», «СГР отсутствует»
+_EMPTY_VALUE = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\.\.\.|нет данных|нет(?![а-я])|отсутству\w*|не (указан|имеется|нанесен)\w*|н/д(?![а-я]))")
+_EMPTY_NONE_OK = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\.\.\.|нет данных|н/д(?![а-я]))")   # «Противопоказания: нет» — это сведение
+
+
+def _negated(t, m):
+    return bool(_NEG_BEFORE.search(t[max(0, m.start() - 30): m.start()]) or _NEG_AFTER.match(t[m.end(): m.end() + 30]))
+
+
+def _first_affirmed(patterns, text):
+    """Первое совпадение, при котором надпись не отрицается."""
+    for p in patterns:
+        for m in re.finditer(p, text):
+            if not _negated(text, m):
+                return m
+    return None
+
+
+def _empty_after(t, m, none_ok=False):
+    return bool((_EMPTY_NONE_OK if none_ok else _EMPTY_VALUE).match(t[m.end(): m.end() + 40].split("\n")[0]))
+
+
 def _word(text, m):
     """Совпадение, дополненное до конца слова: «подсластител» → «подсластитель»."""
     tail = re.match(r"[а-яa-z0-9]*", text[m.end():]).group(0)
@@ -93,7 +118,9 @@ class LabelChecker:
 
     # ---------- типы требований ----------
     def _require(self, item, t, comp, product, ctx):
-        hit = _first(item["patterns"], t)
+        hit = (_first if item.get("none_is_value") else _first_affirmed)(item["patterns"], t)
+        if hit and _empty_after(t, hit, item.get("none_is_value")):            # заголовок есть, сведений нет: «СГР: нет», «Срок годности: […]»
+            return {"status": "fail", "message": f"«{item['title']}» — сведения не заполнены", "evidence": self._ev(t, hit, 50)}
         if not hit:
             short = _first(item.get("short", []), t)
             if short:
@@ -126,6 +153,8 @@ class LabelChecker:
         if not hit:
             return {"status": "fail", "missing": True}
         win = t[hit.start(): hit.start() + item.get("window", 260)]
+        if _empty_after(t, hit):
+            return {"status": "fail", "message": f"«{item['title']}» — сведения не заполнены", "evidence": self._ev(t, hit, 50)}
         country, foreign = self._find_country(win)
         if not country:   # «Страна изготовления: Турция» — в другом месте этикетки
             m = re.search(r"страна\w*[^.;\n]{0,40}", t)
@@ -133,6 +162,12 @@ class LabelChecker:
                 country, foreign = self._find_country(m.group(0))
         if country:
             ctx.update(country=country, foreign=foreign)
+            # «Изготовитель: Турция.» — страна есть, а наименования и адреса нет
+            line = re.split(r"\n|импорт|уполномоч|претензи", t[hit.end(): hit.start() + item.get("window", 260)])[0]
+            rest = re.sub(_country_re(country), " ", line)
+            if not re.search(r"[а-яa-z]{3,}", re.sub(r"(?<![а-я])(страна|производства|изготовления|происхождения)\w*", " ", rest)):
+                return {"status": "fail", "message": item.get("name_message", "Указана только страна — нужны наименование и место нахождения изготовителя"),
+                        "evidence": self._ev(t, hit, 90)}
             return {"status": "ok", "evidence": self._ev(t, hit, 90)}
         if _first([rx for _, rx in self.latin], win):
             ctx.update(foreign=True, country=None)
@@ -143,6 +178,8 @@ class LabelChecker:
         if not ctx["foreign"]:
             return {"status": "na"}
         hit = _first(item["patterns"], t)
+        if hit and _empty_after(t, hit):
+            return {"status": "fail", "message": f"«{item['title']}» — сведения не заполнены", "evidence": self._ev(t, hit, 50)}
         if hit:
             return {"status": "ok", "evidence": self._ev(t, hit, 90)}
         return {"status": "fail", "missing": True, "message": item["message"].replace("{country}", f" ({ctx['country'].capitalize()})" if ctx["country"] else "")}
@@ -151,7 +188,10 @@ class LabelChecker:
         v = (getattr(product, "facts", None) or {}).get(item["fact"])
         if v == "есть":
             return {"status": "ok", "evidence": "видно на изображении (ИИ)"}
-        hit = _first(item["patterns"], t)
+        hit = _first_affirmed(item["patterns"], t)
+        if hit and v == "нет":                     # текст и изображение противоречат друг другу — решает человек
+            return {"status": "manual", "evidence": self._ev(t, hit, 40),
+                    "message": "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item["manual_message"]}
         if hit:
             return {"status": "ok", "evidence": self._ev(t, hit, 40)}
         if v == "нет":
@@ -260,10 +300,25 @@ class LabelChecker:
         trig = _first(item["triggers"], comp)
         if not trig:
             return {"status": "na"}
-        hit = _first(item["patterns"], t)
+        role = item.get("role")
+        if role:                                   # «влагоудерживающий агент сорбит» — вещество с другой функцией
+            roles = [self._role(comp, m) for p in item["triggers"] for m in re.finditer(p, comp)]
+            if roles and all(r and not re.search(role["is"], r) for r in roles):
+                return {"status": "manual", "message": role["message"].replace("{match}", _ecode(_word(comp, trig))).replace("{role}", roles[0])}
+        hit = _first_affirmed(item["patterns"], t)
         if hit:
+            for w in item.get("with", []):        # сахар и подсластитель — в надписи должно быть и то, и другое
+                if re.search(w["trigger"], comp) and not re.search(w["need"], t[max(0, hit.start() - 20): hit.end() + 40]):
+                    return {"status": "fail", "message": w["message"], "evidence": self._ev(t, hit)}
             return {"status": "ok", "evidence": self._ev(t, hit)}
         return {"status": "fail", "missing": True, "message": item["message"].replace("{match}", _ecode(_word(comp, trig)))}
+
+    def _role(self, comp, m):
+        """Технологическая функция, указанная перед веществом в его части состава («агент влагоудерживающий сорбит»)."""
+        seg = re.split(r"[;,(\n]", comp[max(0, m.start() - 60): m.start()])[-1]
+        after = re.split(r"[;,(\n]", comp[m.end(): m.end() + 40])[0]
+        w = re.search(self.cfg["role_words"], seg) or re.search(self.cfg["role_words"], after)
+        return w.group(0) if w else None
 
     def _allergens(self, item, t, comp, product, ctx):
         found = [name for name, rx in item["triggers"] if re.search(rx, comp)]
@@ -280,7 +335,7 @@ class LabelChecker:
         return {"status": "advice", "message": item["message"].replace("{name}", name.strip("«»\" "))}
 
     def _forbid(self, item, t, comp, product, ctx):
-        hits = [m.group(0) for p in item["patterns"] for m in [re.search(p, t)] if m]
+        hits = [m.group(0) for p in item["patterns"] for m in [_first_affirmed([p], t)] if m]
         if hits:
             return {"status": "fail", "message": item["message"].replace("{match}", "», «".join(dict.fromkeys(hits)))}
         return {"status": "ok"}

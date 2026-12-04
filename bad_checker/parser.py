@@ -141,7 +141,7 @@ def split_segment(segment: str) -> list[Ingredient]:
     return out
 
 
-_PCT_AFTER_RE = re.compile(r"^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?(\d{1,4}(?:[.,]\d+)?)\s*%")
+_PCT_AFTER_RE = re.compile(r"^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?\(?\s*(\d{1,4}(?:[.,]\d+)?)\s*%")
 
 
 def _pct_after(segment: str, pos: int) -> float | None:

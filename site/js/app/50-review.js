@@ -35,6 +35,9 @@
       el("button", { type: "button", class: "c-del", "aria-label": "Удалить компонент", title: "Удалить",
         onclick: () => { row.remove(); countComps(); } }, "×"));
     row.querySelector(".c-name").addEventListener("input", countComps);
+    // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
+    row.dataset.block = String(c.block || 0);
+    if (c.role) row.dataset.role = c.role;
     return row;
   }
   /** Перечень состава («Состав: инозит; тримагния цитрат; …») — без количеств по определению: количества стоят в таблице.
@@ -84,7 +87,7 @@
   function fromText(text, note) {
     layoutNote = ""; $("layout-note").hidden = true;
     setPkgMode(false);
-    currentAI = null;
+    currentAI = null; restoredFacts = null;
     currentFile = null;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = null;
@@ -134,7 +137,7 @@
     const p = productFromAI(ex);
     $("comp-list").replaceChildren(...p.ingredients.filter((i) => i.amount != null).map(compRow));
     $("comp-list-2").replaceChildren(...p.ingredients.filter((i) => i.amount == null).map((i) => {
-      const r = compRow(i); if (i.role) r.dataset.role = i.role; return r; }));   // роль (действующее/вспомогательное) — от ИИ
+      return compRow(i); }));   // роль (действующее/вспомогательное) — от ИИ
     $("comp-more").open = !$("comp-list").children.length;
     countComps(); annotateList();
     if (p.sections.length) $("sec-list").replaceChildren(...p.sections.map((x) => secRow({ title: x.title, body: x.text })));
@@ -180,7 +183,8 @@
       const name = r.querySelector(".c-name").value.trim(), amount = num(r.querySelector(".c-amount").value);
       const unit = amount != null ? r.querySelector("select").value || null : null;
       return { name, amount: unit ? amount : null, unit, label_pct: num(r.querySelector(".c-pct").value),
-        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}` };
+        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.dataset.block || 0,
+        ...(r.dataset.role ? { role: r.dataset.role } : {}) };
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
@@ -194,7 +198,7 @@
       // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
       label_text: [...labelText, ...aiPercentLines()].join("\n"),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
-      facts: currentAI ? factsFromAI(currentAI) : null };
+      facts: currentAI ? factsFromAI(currentAI) : restoredFacts };
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------

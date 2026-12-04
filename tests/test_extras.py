@@ -91,6 +91,21 @@ def test_web_analyze_text():
     assert res["markdown"].startswith("# Анализ БАД: T")
 
 
+@pytest.mark.parametrize("bad", [{"units_per_day": 0}, {"units_per_day": "abc"}, {"units_per_day": -1}, {"units_per_day": True},
+                                 {"amounts_per_unit": "false"}, {"amounts_per_unit": 0}])
+def test_web_analyze_rejects_bad_dosing(bad):
+    """Неверные приёмы в сутки и «на единицу» — ошибка, а не подстановка 1 / True."""
+    from bad_checker.web.server import handle_analyze
+    with pytest.raises(ValueError):
+        handle_analyze({"composition_text": "Цинк 10 мг", **bad})
+
+
+def test_web_analyze_bool_false():
+    from bad_checker.web.server import handle_analyze
+    res = handle_analyze({"composition_text": "Цинк 10 мг", "units_per_day": 2, "amounts_per_unit": False})
+    assert res["nutrients"][0]["daily_amount"] == 10
+
+
 @pytest.mark.skipif(not _ocr_available(), reason="Tesseract с русским языком не установлен")
 def test_web_analyze_image():
     from bad_checker.web.server import handle_analyze

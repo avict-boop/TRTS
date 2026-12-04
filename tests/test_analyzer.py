@@ -300,3 +300,59 @@ def test_every_salt_name_finds_its_nutrient_and_formula():
         n = find_nutrient(s["name"])
         assert n and n["id"] == s["nutrient"], s["name"]
         assert (salt_info(n, Ingredient(s["name"], 100, "мг", s["name"])) or {}).get("name") == s["name"], s["name"]
+
+
+# --- аудит маркировки: отрицания, пустые значения, противоречия -----------------------------------------
+def _checks(label, comp="Витамин C 100 мг", facts=None):
+    from bad_checker.parser import product_from_text
+    from bad_checker import Analyzer
+    p = product_from_text(comp, label_text=label)
+    p.facts = facts
+    return {c["id"]: c["status"] for c in Analyzer().analyze(p).label_checks}
+
+
+def test_label_placeholders_and_empty_values_not_ok():
+    c = _checks("Срок годности: [срок]. Изготовитель: Турция. Импортер: нет данных. СГР отсутствует. "
+                "Свидетельство о государственной регистрации № [номер] от [дата]. Противопоказания: нет.")
+    assert c["label_shelf"] == "fail" and c["label_manufacturer"] == "fail" and c["label_importer"] == "fail"
+    assert c["label_sgr"] == "advice"
+    assert c["label_contra"] == "ok"          # «нет» — это сведение о противопоказаниях
+
+
+def test_label_negations():
+    c = _checks("Data Matrix отсутствует. Не содержит источника фенилаланина. Не заменяет питание. Знак EAC не нанесен.",
+                comp="подсластитель Е951, витамин С 60 мг", facts={"datamatrix": "нет"})
+    assert c["rf_datamatrix"] == "fail" and c["warn_aspartame"] == "fail"
+    assert c["rf_misleading"] == "ok" and c["label_eac"] == "manual"
+
+
+def test_label_photo_text_conflict_is_manual():
+    assert _checks("Знак ЕАС на макете.", facts={"eac": "нет"})["label_eac"] == "manual"
+
+
+def test_label_quantity_not_from_dosing():
+    assert _checks("Рекомендации: принимать по 2 капсулы в день.")["label_quantity"] == "fail"
+    assert _checks("60 капсул по 500 мг.")["label_quantity"] == "ok"
+
+
+def test_sugar_and_sweetener_warning():
+    c = _checks("Состав: сахар, подсластитель Е955. Содержит подсластитель.", comp="сахар, подсластитель Е955, витамин С 60 мг")
+    assert c["warn_sweetener"] == "fail"
+    c = _checks("Содержит сахар и подсластитель.", comp="сахар, подсластитель Е955, витамин С 60 мг")
+    assert c["warn_sweetener"] == "ok"
+
+
+def test_polyol_with_other_function_is_manual():
+    c = _checks("x", comp="влагоудерживающий агент сорбит Е420 (1%), витамин С 60 мг")
+    assert c["warn_sweetener"] == "manual" and c["warn_polyol"] == "manual"
+
+
+def test_label_pct_for_every_active():
+    from bad_checker.parser import product_from_text
+    from bad_checker import analyze
+    t = "Биологически активная добавка к пище.\nСостав:\nВитамин С — 60 мг (100% от суточной потребности);\nМагний — 100 мг."
+    r = analyze(product_from_text(t, label_text=t))
+    f = next(f for f in r.findings if f.code == "label_pct")
+    assert "Магний" in f.message
+    t = "Биологически активная добавка к пище.\nСостав:\nВитамин С — 60 мг (0% от суточной потребности)."
+    assert "label_pct_mismatch:vit_c" in {f.code for f in analyze(product_from_text(t, label_text=t)).findings}

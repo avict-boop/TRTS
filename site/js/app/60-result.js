@@ -101,10 +101,11 @@
       el("p", {}, "На этикетке нет номера СГР. По названию в реестре найдено:"),
       el("ul", {}, ...st.candidates.map((c) => el("li", {}, el("a", { href: c.card_url, target: "_blank", rel: "noopener" }, c.data.NUMB_DOC),
         ` — ${(c.data.NAME_PROD || "").trim()} (${(c.data.STATUS && c.data.STATUS.name) || "статус не указан"})`))))] : null;
-    const d = st.record.data, okStatus = !st.findings.some((f) => f.code === "sgr_registry_status");
+    const d = st.record.data, bad = st.findings.some((f) => f.code === "sgr_registry_status");
+    const okStatus = !bad && !st.findings.some((f) => f.code === "sgr_registry_status_unknown");
     const row = (k, v) => v ? el("div", { class: "reg-row" }, el("dt", {}, k), el("dd", {}, v)) : null;
-    return [head, box(okStatus ? "reg-ok" : "reg-bad",
-      el("div", { class: "reg-status" }, icon(okStatus ? "ok" : "critical"), el("b", {}, (d.STATUS && d.STATUS.name) || "статус не указан")),
+    return [head, box(okStatus ? "reg-ok" : bad ? "reg-bad" : "reg-manual",
+      el("div", { class: "reg-status" }, icon(okStatus ? "ok" : bad ? "critical" : "warning"), el("b", {}, (d.STATUS && d.STATUS.name) || "статус не указан")),
       el("dl", { class: "reg-dl" },
         row("Номер", d.NUMB_DOC), row("Выдано", [d.DATE_DOC && d.DATE_DOC.split("-").reverse().join("."),
           d.N_ALFA_NAME && d.N_ALFA_NAME.name && d.N_ALFA_NAME.name.charAt(0) + d.N_ALFA_NAME.name.slice(1).toLowerCase()].filter(Boolean).join(", ")),

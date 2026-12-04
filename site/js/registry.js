@@ -47,12 +47,16 @@
   function compare(record, ctx) {
     const d = record.data, out = [], text = norm(ctx.text);
     const add = (level, code, message, basis = BASIS) => out.push({ level, code, message, basis });
-    const num = d.NUMB_DOC, status = (d.STATUS && d.STATUS.name) || "статус не указан";
+    const num = d.NUMB_DOC, status = (d.STATUS && d.STATUS.name) || "";
     const country = d.N_ALFA_NAME && d.N_ALFA_NAME.name ? d.N_ALFA_NAME.name.charAt(0) + d.N_ALFA_NAME.name.slice(1).toLowerCase() : "";
 
-    if (BAD_STATUS.test(status) || !/действ/i.test(status))
+    if (BAD_STATUS.test(status))
       add("critical", "sgr_registry_status", `По Единому реестру ЕАЭС свидетельство ${num} — «${status}». ` +
         "Продукция без действующего СГР не может находиться в обращении");
+    // статус не указан или незнаком: сам по себе он не доказывает, что свидетельство недействительно
+    else if (!/действ/i.test(status))
+      add("warning", "sgr_registry_status_unknown", `Запись ${num} в реестре ЕАЭС есть, но статус ${status ? `«${status}» не распознан` : "не указан"}. ` +
+        "Откройте карточку записи и проверьте, действует ли свидетельство");
     else add("ok", "sgr_registry_ok", `СГР ${num} есть в Едином реестре ЕАЭС: ${status}` +
       `${d.DATE_DOC ? `, выдано ${fmtDate(d.DATE_DOC)}` : ""}${country ? ` (${country})` : ""}`);
 
@@ -130,12 +134,26 @@
         message: `На этикетке нет номера СГР. В реестре ЕАЭС по названию «${name}» найдено: ` +
           cands.map((e) => `${e.data.NUMB_DOC} (${(e.data.STATUS && e.data.STATUS.name) || "статус не указан"})`).join("; ") }] : [] };
     }
-    const number = nums[0];
-    const { record, similar } = await lookup(number, fetchJson, latinize);
-    if (!record) return { status: "not_found", number, similar, findings: [{ level: "warning", code: "sgr_registry_not_found", basis: BASIS,
-      message: `СГР ${number} не найдено в Едином реестре ЕАЭС. Сверьте номер с фото — ошибка распознавания одной цифры даёт ` +
-        "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
-    return { status: "found", number, record, findings: compare(record, { engine, text, product }) };
+    // на этикетке может быть несколько номеров (например, старый и новый) — проверяются все
+    const one = async (number) => {
+      const { record, similar } = await lookup(number, fetchJson, latinize);
+      if (!record) return { status: "not_found", number, similar, findings: [{ level: "warning", code: "sgr_registry_not_found", basis: BASIS,
+        message: `СГР ${number} не найдено в Едином реестре ЕАЭС. Сверьте номер с фото — ошибка распознавания одной цифры даёт ` +
+          "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
+      return { status: "found", number, record, findings: compare(record, { engine, text, product }) };
+    };
+    const all = [];
+    for (const n of nums.slice(0, 4)) all.push(await one(n));
+    const active = (r) => r.status === "found" && !r.findings.some((f) => f.level === "critical" || f.code === "sgr_registry_status_unknown");
+    const main = all.find(active) || all.find((r) => r.status === "found") || all[0];
+    if (all.length < 2) return main;
+    const findings = [...main.findings, ...all.filter((r) => r !== main).flatMap((r) =>
+      // по другому номеру — предупреждение: какое свидетельство относится к продукту, решает человек
+      r.findings.filter((f) => f.level !== "ok").map((f) => ({ ...f, level: f.level === "critical" ? "warning" : f.level, code: `${f.code}:${r.number}` })))];
+    findings.push({ level: "warning", code: "sgr_registry_ambiguous", basis: BASIS,
+      message: `На этикетке ${all.length} номера СГР: ${all.map((r) => `${r.number} — ${r.status === "found" ? ((r.record.data.STATUS && r.record.data.STATUS.name) || "статус не указан") : "не найден"}`).join("; ")}. ` +
+        "Уточните, какое свидетельство относится к продукту, и оставьте на этикетке его номер" });
+    return { ...main, findings, others: all.filter((r) => r !== main) };
   }
 
   return { check, compare, lookup, orgKey, norm, compositionSegments, REGISTRY_URL, BASIS };

@@ -960,6 +960,8 @@ class Analyzer:
                     ingredient=ing.name))
             elif lo_v == hi_v:
                 self._check_label_pct(nutrient, ing, lo_v, legal, other, report)
+        elif ing.label_pct == 0 and legal and lo_v == hi_v and lo_v > 0:   # «0%» у ненулевого количества
+            self._check_label_pct(nutrient, ing, lo_v, legal, other, report)
         if e["role"] == "parent":
             if e["salt"]:
                 self._check_salt_pair(nutrient, e, report)
@@ -1154,6 +1156,16 @@ class Analyzer:
             log.debug("Маркировка label_pct: %s", f"есть («{hit.group(0)[:40]}»)" if hit else "НЕ НАЙДЕНО")
             if not hit:
                 report.findings.append(Finding(Level.WARNING, "label_pct", pct_rule["message"], basis=pct_rule["basis"]))
+            else:
+                # % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
+                rows = [(i, find_nutrient(i.name)) for i in product.ingredients if i.amount is not None]
+                rows = [(i, n) for i, n in rows if n and n.get("min_15")]
+                has = {n["id"] for i, n in rows if i.label_pct is not None}
+                lack = list(dict.fromkeys(n["name"] for i, n in rows if n["id"] not in has))
+                if has and lack:
+                    report.findings.append(Finding(Level.WARNING, "label_pct",
+                                                   f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}",
+                                                   basis=pct_rule["basis"]))
         if sport and not re.search(r"длительн\w* (применения|приема|курса)|продолжительн\w* (применения|приема|курса)|курс", text):
             report.findings.append(Finding(Level.WARNING, "label_sport_duration",
                                            "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 7, п. 9"))

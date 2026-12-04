@@ -103,7 +103,7 @@
   const NAME_LONE_DIGIT = /^\d\s+(?=[A-ZА-ЯЁ])/u; // «1 Магний» — рамка таблицы, распознанная как цифра
   const AMOUNT_RE_G = new RegExp(AMOUNT_RE.source, "giu");
 
-  const PCT_AFTER_RE = /^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?(\d{1,4}(?:[.,]\d+)?)\s*%/u;
+  const PCT_AFTER_RE = /^[\s|*]*(?:(?:α-?)?(?:ТЭ|НЭ|РЭ|ДФЭ|ФЭ|TE|NE|RE|DFE|RAE)\.?[\s|*]*)?(?:\([^)]{0,20}\)[\s|*]*)?\(?\s*(\d{1,4}(?:[.,]\d+)?)\s*%/u;
   function pctAfter(segment, pos) {
     const m = PCT_AFTER_RE.exec(segment.slice(pos, pos + 40));
     return m ? parseFloat(m[1].replace(",", ".")) : null;
@@ -869,7 +869,7 @@
             `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
             `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
         else if (loV === hiV) checkLabelPct(n, ing, loV, legal, other, add);
-      }
+      } else if (ing.label_pct === 0 && legal.length && loV === hiV && loV > 0) checkLabelPct(n, ing, loV, legal, other, add);   // «0%» у ненулевого количества
       if (e.role === "parent") { if (e.salt) checkSaltPair(n, e, add); log("  масса соли — в сумму идёт указанный пересчёт"); }
       else if (e.role === "part") log(`  часть строки «${e.pair.ing.name}» — уже входит в неё`);
       else if (e.role === "total") log("  итоговая строка — сверяется с суммой, а не прибавляется");
@@ -1117,6 +1117,20 @@
     const reCache = new Map();
     const R = (src) => { let re = reCache.get(src); if (!re) { re = pyRe(src); reCache.set(src, re); } return re; };
     const firstHit = (pats, t) => { for (const p of pats || []) { const m = R(p).exec(t); if (m) return m; } return null; };
+    // отрицание рядом с надписью: «знак EAC не нанесён», «Data Matrix отсутствует», «Не содержит источника…»
+    const NEG_BEFORE = R("(?<![а-я])(не|нет|без|ни)\\s+([а-я]+\\s+)?$");
+    const NEG_AFTER = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(не\\s+(нанес|указ|предусмотр|применя|нужн|требу)\\w*|отсутству\\w*|нет(?![а-я]))");
+    // значение после заголовка не заполнено: «Импортёр: нет данных», «Срок годности: [срок…]», «СГР отсутствует»
+    const EMPTY_VALUE = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|нет(?![а-я])|отсутству\\w*|не (указан|имеется|нанесен)\\w*|н/д(?![а-я]))");
+    const EMPTY_NONE_OK = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|н/д(?![а-я]))");   // «Противопоказания: нет» — это сведение
+    const negated = (t, m) => NEG_BEFORE.test(t.slice(Math.max(0, m.index - 30), m.index)) || NEG_AFTER.test(t.slice(m.index + m[0].length, m.index + m[0].length + 30));
+    /** Первое совпадение, при котором надпись не отрицается. */
+    const firstAffirmed = (pats, t) => {
+      for (const p of pats || []) for (const m of t.matchAll(new RegExp(R(p).source, "gu"))) if (!negated(t, m)) return m;
+      return null;
+    };
+    const emptyAfter = (t, m, noneOk) => (noneOk ? EMPTY_NONE_OK : EMPTY_VALUE).test(t.slice(m.index + m[0].length, m.index + m[0].length + 40).split("\n")[0]);
+    const unfilled = (item, t, hit) => ({ status: "fail", message: `«${item.title}» — сведения не заполнены`, evidence: ev(t, hit, 50) });
     const fmtList = (names) => { const u = [...new Set(names)]; return u.slice(0, 8).join(", ") + (u.length > 8 ? ` и ещё ${u.length - 8}` : ""); };
     const pyEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     function countryRe(name) {
@@ -1136,11 +1150,19 @@
         for (const [name, rx] of group) { const m = R(rx).exec(text); if (m && (!best || m.index < best[0])) best = [m.index, name, foreign]; }
       return best ? [best[1], best[2]] : [null, false];
     }
+    /** Технологическая функция, указанная перед веществом в его части состава («агент влагоудерживающий сорбит»). */
+    const roleAt = (comp, m) => {
+      const seg = comp.slice(Math.max(0, m.index - 60), m.index).split(/[;,(\n]/u).pop();
+      const after = comp.slice(m.index + m[0].length, m.index + m[0].length + 40).split(/[;,(\n]/u)[0];
+      const w = R(LC.role_words).exec(seg) || R(LC.role_words).exec(after);
+      return w ? w[0] : null;
+    };
     const wordAt = (text, m) => (m[0] + /^[а-яa-z0-9]*/u.exec(text.slice(m.index + m[0].length))[0]).trim();
     const pkgFacts = (p) => (p.facts && p.facts.mode === "package" ? p.facts : null);
     const LT = {
       require(item, t) {
-        const hit = firstHit(item.patterns, t);
+        const hit = (item.none_is_value ? firstHit : firstAffirmed)(item.patterns, t);   // «Противопоказания: нет» — сведение, а не отрицание
+        if (hit && emptyAfter(t, hit, item.none_is_value)) return unfilled(item, t, hit);   // заголовок есть, сведений нет
         if (!hit) {
           const short = firstHit(item.short, t);
           return short ? { status: "advice", message: item.short_message, evidence: ev(t, short, 40) } : { status: "fail", missing: true };
@@ -1160,21 +1182,33 @@
         const hit = firstHit(item.patterns, t);
         if (!hit) return { status: "fail", missing: true };
         const win = t.slice(hit.index, hit.index + (item.window ?? 260));
+        if (emptyAfter(t, hit)) return unfilled(item, t, hit);
         let [country, foreign] = findCountry(win);
         if (!country) { const m = R("страна\\w*[^.;\\n]{0,40}").exec(t); if (m) [country, foreign] = findCountry(m[0]); }
-        if (country) { ctx.country = country; ctx.foreign = foreign; return { status: "ok", evidence: ev(t, hit, 90) }; }
+        if (country) {
+          ctx.country = country; ctx.foreign = foreign;
+          // «Изготовитель: Турция.» — страна есть, а наименования и адреса нет
+          const line = t.slice(hit.index + hit[0].length, hit.index + (item.window ?? 260)).split(R("\\n|импорт|уполномоч|претензи"))[0];
+          const rest = line.replace(new RegExp(R(countryRe(country)).source, "gu"), " ").replace(new RegExp(R("(?<![а-я])(страна|производства|изготовления|происхождения)\\w*").source, "gu"), " ");
+          if (!R("[а-яa-z]{3,}").test(rest))
+            return { status: "fail", message: item.name_message || "Указана только страна — нужны наименование и место нахождения изготовителя", evidence: ev(t, hit, 90) };
+          return { status: "ok", evidence: ev(t, hit, 90) };
+        }
         if (firstHit(LATIN_C, win)) { ctx.foreign = true; ctx.country = null; return { status: "fail", message: item.latin_message, evidence: ev(t, hit, 90) }; }
         return { status: "fail", message: item.quality_message, evidence: ev(t, hit, 90) };
       },
       importer(item, t, comp, p, ctx) {
         if (!ctx.foreign) return { status: "na" };
         const hit = firstHit(item.patterns, t);
+        if (hit && emptyAfter(t, hit)) return unfilled(item, t, hit);
         return hit ? { status: "ok", evidence: ev(t, hit, 90) } : { status: "fail", missing: true, message: item.message.replace("{country}", ctx.country ? ` (${ctx.country[0].toUpperCase()}${ctx.country.slice(1)})` : "") };
       },
       fact(item, t, comp, p) {
         const v = (p.facts || {})[item.fact];
         if (v === "есть") return { status: "ok", evidence: "видно на изображении (ИИ)" };
-        const hit = firstHit(item.patterns, t);
+        const hit = firstAffirmed(item.patterns, t);
+        if (hit && v === "нет")                     // текст и изображение противоречат друг другу — решает человек
+          return { status: "manual", evidence: ev(t, hit, 40), message: "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item.manual_message };
         if (hit) return { status: "ok", evidence: ev(t, hit, 40) };
         if (v === "нет") return { status: "fail" };
         return { status: "manual", message: item.manual_message };
@@ -1256,7 +1290,15 @@
       require_if(item, t, comp) {
         const trig = firstHit(item.triggers, comp);
         if (!trig) return { status: "na" };
-        const hit = firstHit(item.patterns, t);
+        if (item.role) {                            // «влагоудерживающий агент сорбит» — вещество с другой функцией
+          const roles = item.triggers.flatMap((q) => [...comp.matchAll(new RegExp(R(q).source, "gu"))].map((m) => roleAt(comp, m)));
+          if (roles.length && roles.every((r) => r && !R(item.role.is).test(r)))
+            return { status: "manual", message: item.role.message.replace("{match}", wordAt(comp, trig).replace(/^[eе]\s?-?(\d)/u, "E$1")).replace("{role}", roles[0]) };
+        }
+        const hit = firstAffirmed(item.patterns, t);
+        if (hit) for (const w of item.with || [])   // сахар и подсластитель — в надписи должно быть и то, и другое
+          if (R(w.trigger).test(comp) && !R(w.need).test(t.slice(Math.max(0, hit.index - 20), hit.index + hit[0].length + 40)))
+            return { status: "fail", message: w.message, evidence: ev(t, hit) };
         return hit ? { status: "ok", evidence: ev(t, hit) } : { status: "fail", missing: true, message: item.message.replace("{match}", wordAt(comp, trig).replace(/^[eе]\s?-?(\d)/u, "E$1")) };
       },
       allergens(item, t, comp) {
@@ -1271,7 +1313,7 @@
         return { status: "advice", message: item.message.replace("{name}", name.replace(/^[«»"\s]+|[«»"\s]+$/gu, "")) };
       },
       forbid(item, t) {
-        const hits = [...new Set(item.patterns.map((p) => R(p).exec(t)).filter(Boolean).map((m) => m[0]))];
+        const hits = [...new Set(item.patterns.map((p) => firstAffirmed([p], t)).filter(Boolean).map((m) => m[0]))];
         return hits.length ? { status: "fail", message: item.message.replace("{match}", hits.join("», «")) } : { status: "ok" };
       },
       manual: () => ({ status: "manual" }),
@@ -1374,6 +1416,13 @@
         const m = t.match(pctRule);
         log(`Маркировка label_pct: ${m ? `есть («${m[0].slice(0, 40)}»)` : "НЕ НАЙДЕНО"}`);
         if (!m) add("warning", "label_pct", rules.label_pct.message, { basis: rules.label_pct.basis });
+        else {
+          // % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
+          const rows = p.ingredients.filter((i) => i.amount != null).map((i) => [i, findNutrient(i.name)]).filter(([, n]) => n && n.min_15);
+          const has = new Set(rows.filter(([i]) => i.label_pct != null).map(([, n]) => n.id));
+          const lack = [...new Set(rows.filter(([, n]) => !has.has(n.id)).map(([, n]) => n.name))];
+          if (has.size && lack.length) add("warning", "label_pct", `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`, { basis: rules.label_pct.basis });
+        }
       }
       if (sport && !/длительн[\p{L}]* (применения|приема|курса)|продолжительн[\p{L}]* (применения|приема|курса)|курс/u.test(t))
         add("warning", "label_sport_duration", "Не указаны условия и длительность применения", { basis: "ТР ТС 027/2012, ст. 7, п. 9" });
