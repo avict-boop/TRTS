@@ -160,7 +160,7 @@
   // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
   let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
   const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
-  const LC_LABEL = { fail: "Ошибка", advice: "Рекомендация", manual: "Проверьте вручную", info: "Справочно", ok: "Выполнено" };
+  const LC_LABEL = { fail: "Нарушение", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
     catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
@@ -188,16 +188,16 @@
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
-    const WORDS = { fail: ["ошибка", "ошибки", "ошибок"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вручную", "вручную", "вручную"], ok: ["выполнено", "выполнено", "выполнено"] };
+    const WORDS = { fail: ["нарушение", "нарушения", "нарушений"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
     const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
     const nodes = [el("h3", { class: "grp-title", id: "lc-h", tabindex: "-1" }, "Проверка этикетки"),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
     const main = [...fails, ...advice, ...info];
     if (extra.length) nodes.push(el("ul", { class: "findings lc-extra" }, ...extra.map(findingCard)));
     if (main.length) nodes.push(el("ul", { class: "lc-list" }, ...main.map(lcItem)));
-    else if (!extra.length) nodes.push(el("p", { class: "hint" }, "Все требования, которые можно проверить по тексту, выполнены."));
-    if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверьте вручную (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
-    if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Выполнено (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
+    else if (!extra.length) nodes.push(el("p", { class: "hint" }, "По проверенным требованиям, которые можно оценить по предоставленному тексту, замечаний нет."));
+    if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Нужно уточнить (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
+    if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверено без замечаний (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
     nodes.push(fixedLabelBox(r));
     return nodes;
   }
@@ -270,17 +270,17 @@
   function fixedLabelBox(r) {
     const src = lastProduct ? lastProduct.label_text : "";
     const fx = BadLabelFix.build(src, r.label_checks, { ingredients: lastProduct ? lastProduct.ingredients : [], typos: labelTypos });
-    const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Исправленный текст этикетки" },
+    const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Черновик исправлений этикетки" },
       ...fx.segments.map((g) => g.t === "ins" ? el("ins", {}, g.s) : g.t === "del" ? el("del", {}, g.s) : document.createTextNode(g.s)));
     // первая правка сразу видна: текст этикетки длинный, вставка может быть внизу
     const showFirst = () => { const ins = text.querySelector("ins"); if (ins && text.isConnected) text.scrollTop = Math.max(0, ins.offsetTop - text.offsetTop - 60); };
     requestAnimationFrame(showFirst);
     const box = el("details", { class: "info-box lf-box", open: fx.edits ? "" : null, ontoggle: showFirst },
-      el("summary", {}, `Исправленный текст этикетки${fx.edits ? ` (правок: ${fx.edits})` : ""}`),
-      el("p", { class: "hint" }, fx.edits ? "Вставленное выделено цветом, удалённое — зачёркнуто. Значения в [квадратных скобках] замените своими." :
+      el("summary", {}, `Черновик исправлений этикетки${fx.edits ? ` (правок: ${fx.edits})` : ""}`),
+      el("p", { class: "hint" }, fx.edits ? "Это предложения, а не готовый макет: вставленное выделено цветом, удалённое — зачёркнуто. Поля в [квадратных скобках] не заполнены — внесите значения из документов изготовителя (спецификация, СГР), не придумывайте их." :
         "Вставлять в текст нечего."),
       fx.edits ? text : null,
-      fx.manual.length ? el("div", { class: "lf-manual" }, el("p", { class: "lc-title" }, `Исправить вручную (${fx.manual.length})`),
+      fx.manual.length ? el("div", { class: "lf-manual" }, el("p", { class: "lc-title" }, `Нужны данные или решение специалиста (${fx.manual.length})`),
         el("ul", {}, ...fx.manual.map((m) => el("li", {}, el("b", {}, m.title + ": "), m.message)))) : null,
       el("div", { class: "lf-actions" },
         fx.edits ? el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(fx.plain, e.currentTarget) }, "Скопировать текст") : null,
@@ -300,6 +300,39 @@
       : c.warning ? `Нарушений нет, но есть ${plural(c.warning, "замечание", "замечания", "замечаний")} — проверьте их`
       : "Нарушений и замечаний по проверенным требованиям нет";
   }
+  /** Повторная проверка: что стало с замечаниями прежней проверки этого товара. */
+  function recheckBox({ base, diff }) {
+    const when = new Date(base.date).toLocaleDateString("ru-RU");
+    const part = (title, items, cls) => items.length ? [el("p", { class: "lc-title " + cls }, `${title} (${items.length})`),
+      el("ul", {}, ...items.map((m) => el("li", {}, m)))] : [];
+    const total = diff.fixed.length + diff.kept.length + diff.unknown.length + diff.added.length;
+    return el("details", { class: "info-box recheck", open: "" },
+      el("summary", {}, `Повторная проверка: сравнение с проверкой от ${when}`),
+      total ? null : el("p", { class: "hint" }, "Замечаний не было и нет."),
+      ...part("Устранено", diff.fixed, "rc-fixed"), ...part("Сохранилось", diff.kept, "rc-kept"),
+      ...part("Невозможно перепроверить по новым данным", diff.unknown, "rc-unknown"), ...part("Новые замечания", diff.added, "rc-added"),
+      el("p", { class: "hint" }, "Устранение подтверждается исправленной этикеткой: загрузите новую версию макета или фото."));
+  }
+  /** Отчёт из истории в исходном виде (до пересчёта по обновлённым правилам) — просмотр и выгрузка. */
+  function oldReportMd(h) {
+    const sn = h.snap, when = new Date(h.date).toLocaleString("ru-RU");
+    const LV = { critical: "Нарушение", warning: "Нужно уточнить / проверить", info: "Справочно" };
+    return [`# ${h.product || "Без названия"} — отчёт от ${when}`, "", `Итог: **${sn.verdict}**`, `Версия правил: ${h.rules || "—"}, приложения: ${h.app || "—"}`, "",
+      "## Дозы", "", ...sn.doses.map(([nm, lo, hi, u, up, note]) => `- ${nm}: ${lo === hi ? fmtNum(hi) : fmtNum(lo) + "–" + fmtNum(hi)} ${u}/сут` +
+        (up != null ? `, предел ${fmtNum(up)} ${u}` : "") + (note ? ` (${note})` : "")),
+      "", "## Замечания", "", ...sn.findings.map(([lv, , msg, basis]) => `- **${LV[lv] || lv}.** ${msg}${basis ? ` _Основание: ${basis}_` : ""}`),
+      "", "## Проверка этикетки", "", ...sn.label.map(([, st, title, msg]) => `- ${LC_LABEL[st] || st}: ${title}${msg ? ` — ${msg}` : ""}`), ""].join("\n");
+  }
+  function oldReportBox(h) {
+    const when = new Date(h.date).toLocaleDateString("ru-RU");
+    const save = () => { const a = el("a", { href: URL.createObjectURL(new Blob([oldReportMd(h)], { type: "text/markdown" })),
+      download: `отчёт-${(h.product || "БАД").replace(/[\\/:*?"<>|]+/g, "_")}-${h.date.slice(0, 10)}.md` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+    return el("details", { class: "info-box old-report" },
+      el("summary", {}, `Отчёт от ${when} в исходном виде: «${h.snap.verdict}»`),
+      el("p", { class: "hint" }, "Выше — результат по действующим правилам. Здесь — что было выдано тогда."),
+      el("ul", {}, ...h.snap.findings.map(([lv, , msg]) => el("li", { class: "lv-" + lv }, msg))),
+      el("button", { type: "button", class: "btn ghost small", onclick: save }, "Скачать прежний отчёт (.md)"));
+  }
   function render() {
     const r = report, c = r.counts;
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
@@ -311,6 +344,9 @@
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
     if (photoBtn) nodes.push(el("div", { class: "photo-check" }, photoBtn, el("span", { class: "hint" }, "Цифры не совпадают с этикеткой? Исправьте их на шаге «Текст».")));
+    if (recheck) nodes.push(recheckBox(recheck));
+    if (openedEntry && openedEntry.snap && (openedEntry.verdict !== r.verdict || (openedEntry.rules && openedEntry.rules !== window.BAD.rulesHash)))
+      nodes.push(oldReportBox(openedEntry));
 
     // превышение нормы показывается карточкой дозы — замечание о нём в «Состав и дозы» не дублируется
     const OVER_RE = /^over_upper(_sex)?:/;

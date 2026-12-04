@@ -85,7 +85,7 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note, opts = {}) {
-    layoutNote = ""; $("layout-note").hidden = true;
+    layoutNote = ""; $("layout-note").hidden = true; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null; restoredFacts = null;
     currentFile = null;
@@ -287,7 +287,9 @@
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    saveHistory(product);
+    const base = recheckBaseFor(product), savedId = saveHistory(product);
+    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report) } : null;
+    if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
     if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";

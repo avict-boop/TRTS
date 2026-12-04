@@ -95,9 +95,12 @@
     bar.hidden = true; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     try {
+      // многостраничный скан PDF — все страницы одним запросом
+      const files = currentPages && currentPages[0] === file ? currentPages : [file];
       if (mode === "ai") {
         try {
-          const ex = await extractWithAI({ files: [file] }, status);
+          const ex = await extractWithAI({ files }, status);
+          if (files.length > 1) ex.note = `Распознано страниц: ${files.length}. ${ex.note}`;
           store.set("recogChosen", true);
           status.textContent = ex.note;
           await toReviewAI(ex);
@@ -107,10 +110,17 @@
           dbg("ИИ не вернул анкету — распознаю старым способом (переписать текст) и разбираю правилами", "warn");
         }
       }
-      const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
+      const parts = [];
+      let r = null;
+      for (const [k, x] of files.entries()) {
+        r = await ocrToText(x, mode, { status: (t) => { status.textContent = files.length > 1 ? `Страница ${k + 1} из ${files.length}: ${t}` : t; },
+          progress: (p) => { fill.style.width = p + "%"; } });
+        parts.push(r.text);
+      }
       store.set("recogChosen", true);
-      status.textContent = r.note;
-      toReview(r.text, r.note);
+      const note = files.length > 1 ? `Распознано страниц: ${files.length}. ${r.note}` : r.note;
+      status.textContent = note;
+      toReview(parts.join("\n\n"), note);
     } catch (e) {
       status.textContent = "";
       dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
@@ -434,24 +444,56 @@
     });
   }
 
-  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); PDF-скан — как фото. */
+  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); страницы-изображения — распознаются.
+      Что из файла прочитано, а что нет (страницы сверх предела), — в пояснении к тексту. */
   async function fromLayout(f) {
     try {
-      const r = await BadIntake.fromFiles([f], window.BadBatch.libs);
+      const r = await BadIntake.fromFiles([f], window.BadBatch.libs, { preview: true });
       const src = r.items.flatMap((i) => i.sources);
-      const texts = src.filter((x) => x.kind === "text").map((x) => x.text), image = src.find((x) => x.kind === "image");
-      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.join("").length} символов), изображений ${src.length - texts.length}${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
-      if (texts.length) {
-        // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
-        await fromText(texts.join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`, { layout: true });
+      const texts = src.filter((x) => x.kind === "text"), images = src.filter((x) => x.kind === "image");
+      // видимый макет рядом с текстом из файла: текстовый слой PDF может расходиться с тем, что напечатано
+      const pagesShown = () => setLayoutPhotos([...texts.flatMap((x) => x.previews || []), ...images].sort((a, b) => a.page - b.page));
+      const skipped = r.skipped.length ? ` Не обработано: ${r.skipped.join("; ")}.` : "";
+      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.map((x) => x.text).join("").length} символов), страниц-изображений ${images.length}` +
+        `${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
+      const pagesTxt = (xs) => xs.map((x) => x.page).join(", ");
+      const pagesWord = (xs) => (xs.length > 1 ? `Страницы ${pagesTxt(xs)} — изображения` : `Страница ${pagesTxt(xs)} — изображение`);
+      if (texts.length && images.length) {
+        // смешанный PDF: текстовые страницы — из файла, страницы-картинки — распознать вместе с ними (одна анкета ИИ)
+        const textPages = texts.flatMap((x) => x.pages || []);
+        if (recogMode() === "ai" && $("ai-key").value.trim()) {
+          try {
+            const status = $("ocr-status");
+            showStep(2);
+            const ex = await extractWithAI({ files: images.map((x) => x.file), texts: texts.map((x) => x.text) }, status);
+            ex.note = `Макет «${f.name}»: текст взят из файла (стр. ${textPages.join(", ") || "—"}), страницы без текста распознаны ИИ (стр. ${pagesTxt(images)}).${skipped} ${ex.note}`;
+            currentFile = images[0].file;
+            if (photoUrl) URL.revokeObjectURL(photoUrl);
+            photoUrl = URL.createObjectURL(currentFile);
+            status.textContent = ex.note;
+            await toReviewAI(ex);
+            return;
+          } catch (e) { dbg(`Макет «${f.name}»: страницы-изображения не распознаны (${e.message}) — беру только текст`, "warn"); }
+        }
+        await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно. ${pagesWord(images)} ` +
+          "без текста: ничего не прочитано. Если там состав, дозы или сведения этикетки — включите распознавание ИИ (ключ в настройках) " +
+          `или загрузите их как фото.${skipped}`, { layout: true });
+        pagesShown();
       }
-      else if (image) {
-        // текст переведён в кривые (или это скан) — читать придётся с картинки
-        toTool(image.file, "макет (PDF без текстового слоя)");
-        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому этикетка распознаётся как картинка. ` +
-          "Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.";
+      else if (texts.length) {
+        // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
+        await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из текстового слоя файла, без распознавания. ` +
+          `Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.${skipped}`, { layout: true });
+        pagesShown();
+      }
+      else if (images.length) {
+        // текст переведён в кривые (или это скан) — читать придётся с картинок: все страницы вместе
+        toTool(images[0].file, "макет (PDF без текстового слоя)", images.map((x) => x.file));
+        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому он распознаётся как картинка` +
+          (images.length > 1 ? ` — все страницы вместе (${images.length}: ${pagesTxt(images)})` : "") + ". " +
+          `Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.${skipped}`;
         $("layout-note").textContent = layoutNote; $("layout-note").hidden = false;
-        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страницу как изображение`, "warn");
+        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страниц: ${images.length}`, "warn");
       }
       else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
     } catch (e) {
@@ -459,3 +501,4 @@
       showError(`Не удалось прочитать «${f.name}»: ${e.message}`);
     }
   }
+

@@ -82,9 +82,9 @@
   function reportMarkdown() {
     const out = [BadEngine.toMarkdown(report)];
     const fx = fixedFor(report, lastProduct, labelTypos);
-    if (fx && fx.edits) out.push("", "## Исправленный текст этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
+    if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
-    if (fx && fx.manual.length) out.push("", "### Исправить вручную", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
+    if (fx && fx.manual.length) out.push("", "### Нужны данные или решение специалиста", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
     if (aiText && aiText.data) {
       const d = aiText.data;
       out.push("", "## Проверка текста ИИ", "");

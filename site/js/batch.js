@@ -67,8 +67,8 @@
         const ui = { set textContent(t) { it.status = t; renderItem(it); } };
         const texts = images.length ? textSrc.map((s) => s.text) : [textSrc.map((s) => s.text).join("\n\n").replace(/\r\n?/g, "\n").trim()];
         const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts,
-          sides: images.length > 1 && !it.joined ? images.map((s) => s.name) : null }, ui);   // фото из одной папки — стороны упаковки
-        if (images.length > 1 && !it.joined) ex.pkg = { sides: images.map((s) => s.name), photos: images.length };
+          sides: images.length > 1 && !it.joined && !images.every((s) => s.page) ? images.map((s) => s.name) : null }, ui);   // фото из одной папки — стороны упаковки
+        if (images.length > 1 && !it.joined && !images.every((s) => s.page)) ex.pkg = { sides: images.map((s) => s.name), photos: images.length };
         // продукт — тем же путём, что «Распознать → Проверить состав» по одному: результат позиции = результат по одному
         const { product, fields } = await A().productFromAIReview(ex);
         if (!product.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
@@ -306,7 +306,7 @@
       BadEngine.overState(x) ? { v: BadEngine.overText(x), fill: BadEngine.overState(x) === "over" ? "critical" : "warning" }
         : x.upper ? "в норме" : "ВДУ не установлен"])));
     // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями
-    const LC_RES = { fail: "Ошибка", advice: "Рекомендация", info: "Справочно", manual: "Проверить вручную" };
+    const LC_RES = { fail: "Нарушение", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить" };
     const labelRows = [];
     done.forEach((it) => (it.report.label_checks || []).filter((x) => LC_RES[x.status]).forEach((x) => labelRows.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.title,

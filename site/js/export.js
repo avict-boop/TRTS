@@ -33,10 +33,10 @@
       if (items.length) groups.push({ title, items: items.sort((a, b) => (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1)) });
     }
     const info = r.findings.filter((f) => f.level === "info" && !LC_IDS.has(f.code));  // «в норме» уже видно в таблице доз
-    const LC_RES = { fail: "Ошибка", advice: "Рекомендация", info: "Справочно", manual: "Проверить вручную", ok: "Выполнено" };
+    const LC_RES = { fail: "Нарушение", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить", ok: "Проверено без замечаний" };
     const lcOrder = ["fail", "advice", "info", "manual", "ok"];
     const label = LC.length ? {
-      summary: [["Ошибок", "fail"], ["Рекомендаций", "advice"], ["Проверить вручную", "manual"], ["Выполнено", "ok"]]
+      summary: [["Нарушений", "fail"], ["Рекомендаций", "advice"], ["Нужно уточнить", "manual"], ["Проверено без замечаний", "ok"]]
         .map(([t, st]) => [t, LC.filter((i) => i.status === st).length, st]),
       rows: [...LC].sort((a, b) => lcOrder.indexOf(a.status) - lcOrder.indexOf(b.status)).map((i) => ({
         title: i.title, status: i.status, result: LC_RES[i.status],
@@ -143,21 +143,21 @@
       const need = rows(["fail", "advice", "info"]);
       if (need.length) content.push({ text: `Нужно исправить (${need.length})`, style: "h3", headlineLevel: 1 }, ...need.map(item));
       const man = rows(["manual"]);
-      if (man.length) content.push({ text: `Проверьте вручную (${man.length})`, style: "h3", headlineLevel: 1 },
+      if (man.length) content.push({ text: `Нужно уточнить (${man.length})`, style: "h3", headlineLevel: 1 },
         { ul: man.map((x) => ({ text: [{ text: x.title + ". ", bold: true }, x.note], margin: [0, 0, 0, 3] })), margin: [0, 0, 0, 6] });
       const ok = rows(["ok"]);
-      if (ok.length) content.push({ text: [{ text: `Выполнено (${ok.length}): `, bold: true }, ok.map((x) => x.title).join("; ") + "."], fontSize: 9, color: hex("muted"), margin: [0, 2, 0, 8] });
+      if (ok.length) content.push({ text: [{ text: `Проверено без замечаний (${ok.length}): `, bold: true }, ok.map((x) => x.title).join("; ") + "."], fontSize: 9, color: hex("muted"), margin: [0, 2, 0, 8] });
     }
     if (m.fixed) {
-      content.push(h2("Исправленный текст этикетки"), { text: [
+      content.push(h2("Черновик исправлений этикетки"), { text: [
         { text: "вставлено", bold: true, color: hex("ok"), background: "#" + COLORS.okBg }, " — добавить на этикетку; ",
-        { text: "зачёркнуто", decoration: "lineThrough", color: hex("critical") }, " — убрать. Значения в [квадратных скобках] замените своими."],
+        { text: "зачёркнуто", decoration: "lineThrough", color: hex("critical") }, " — убрать. Это предложения: поля в [квадратных скобках] не заполнены — внесите значения из документов изготовителя."],
         fontSize: 8.5, color: hex("muted"), margin: [0, 0, 0, 6] },
         { table: { widths: ["*"], body: [[{ fillColor: "#FAFBFC", margin: [10, 8, 10, 8], fontSize: 9, lineHeight: 1.3,
           text: m.fixed.segments.map((g) => g.t === "ins" ? { text: g.s, bold: true, color: hex("ok"), background: "#" + COLORS.okBg }
             : g.t === "del" ? { text: g.s, decoration: "lineThrough", color: hex("critical") } : g.s) }]] }, layout: "noBorders", margin: [0, 0, 0, 6] });
     }
-    if (m.fixManual.length) content.push({ text: `Исправить вручную (${m.fixManual.length})`, style: "h3", headlineLevel: 1 },
+    if (m.fixManual.length) content.push({ text: `Нужны данные или решение специалиста (${m.fixManual.length})`, style: "h3", headlineLevel: 1 },
       { ul: m.fixManual.map((x) => ({ text: [{ text: x.title + ": ", bold: true }, x.message, x.fix ? { text: " Исправление: " + x.fix, italics: true } : ""], margin: [0, 0, 0, 3] })), margin: [0, 0, 0, 6] });
     if (m.textCheck) {
       const tc = m.textCheck, n = tc.typos.length + tc.translation.length + tc.unclear.length;
@@ -291,14 +291,14 @@
         if (x.liability) children.push(p(run("Ответственность: " + x.liability, { size: 17, color: COLORS.warning }), { spacing: { after: 60 } }));
       }
       const man = rows(["manual"]);
-      if (man.length) children.push(h3(`Проверьте вручную (${man.length})`), ...man.map((x) => bullet([run(x.title + ". ", { bold: true }), x.note])));
+      if (man.length) children.push(h3(`Нужно уточнить (${man.length})`), ...man.map((x) => bullet([run(x.title + ". ", { bold: true }), x.note])));
       const ok = rows(["ok"]);
-      if (ok.length) children.push(p([run(`Выполнено (${ok.length}): `, { bold: true, color: COLORS.muted }), run(ok.map((x) => x.title).join("; ") + ".", { color: COLORS.muted, size: 18 })], { spacing: { before: 120 } }));
+      if (ok.length) children.push(p([run(`Проверено без замечаний (${ok.length}): `, { bold: true, color: COLORS.muted }), run(ok.map((x) => x.title).join("; ") + ".", { color: COLORS.muted, size: 18 })], { spacing: { before: 120 } }));
     }
     if (m.fixed) {
-      children.push(h2("Исправленный текст этикетки"),
+      children.push(h2("Черновик исправлений этикетки"),
         p([run("вставлено", { bold: true, color: COLORS.ok, shading: { type: ShadingType.CLEAR, color: "auto", fill: COLORS.okBg } }), run(" — добавить на этикетку; ", { color: COLORS.muted, size: 18 }),
-          run("зачёркнуто", { strike: true, color: COLORS.critical }), run(" — убрать. Значения в [квадратных скобках] замените своими.", { color: COLORS.muted, size: 18 })], { spacing: { after: 120 } }));
+          run("зачёркнуто", { strike: true, color: COLORS.critical }), run(" — убрать. Это предложения: поля в [квадратных скобках] не заполнены — внесите значения из документов изготовителя.", { color: COLORS.muted, size: 18 })], { spacing: { after: 120 } }));
       // отрезки → абзацы (перевод строки начинает новый абзац), вставки подсвечены, удалённое зачёркнуто
       let line = [];
       const flush = () => { children.push(p(line.length ? line : [run("")], { spacing: { after: 20 } })); line = []; };
@@ -312,7 +312,7 @@
       }
       if (line.length) flush();
     }
-    if (m.fixManual.length) children.push(h3(`Исправить вручную (${m.fixManual.length})`),
+    if (m.fixManual.length) children.push(h3(`Нужны данные или решение специалиста (${m.fixManual.length})`),
       ...m.fixManual.map((x) => bullet([run(x.title + ": ", { bold: true }), x.message, ...(x.fix ? [run(" Исправление: " + x.fix, { italics: true })] : [])])));
     if (m.textCheck) {
       const t = m.textCheck, n = t.typos.length + t.translation.length + t.unclear.length;

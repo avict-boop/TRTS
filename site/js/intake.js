@@ -10,7 +10,7 @@
   "use strict";
   const IMAGE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?)$/i, TEXT = /\.(txt|md|csv|tsv|text)$/i;
   const JUNK = /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\.[^/]+$/i;
-  const MAX_ITEMS = 300, MAX_PDF_PAGES = 4;
+  const MAX_ITEMS = 300, MAX_PDF_PAGES = 8;
   const SPLIT = /^\s*(?:-{3,}|={3,}|_{3,})\s*$/m;
   const MIME = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", bmp: "image/bmp",
     heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff" };
@@ -64,31 +64,44 @@
     }).join("\n");
   }
 
-  /** PDF: текстовый слой; если его нет (скан) — первые страницы как картинки для распознавания. */
-  async function pdfSources(bytes, name, pdfjs) {
+  /** PDF: текстовый слой — текстом; страницы без текста (скан, картинка, текст в кривых) — изображениями для распознавания.
+      В смешанном PDF растровая страница не теряется; страницы сверх предела перечисляются в «пропущено». */
+  async function renderPage(doc, i, name) {
+    const page = await doc.getPage(i), vp0 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(3, 2000 / Math.max(vp0.width, vp0.height)) });
+    const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+    await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+    return new File([blob], `${stem(name)}-стр${i}.jpg`, { type: "image/jpeg" });
+  }
+  /** opts.preview — страницы с текстом тоже как изображения (previews): сверить текстовый слой с видимым макетом. */
+  async function pdfSources(bytes, name, pdfjs, skipped = [], opts = {}) {
     const doc = await pdfjs.getDocument({ data: bytes }).promise;
-    let text = "";
-    for (let i = 1; i <= doc.numPages; i++) text += pageText((await (await doc.getPage(i)).getTextContent()).items) + "\n\n";
-    if ((text.match(/\p{L}/gu) || []).length >= 40) return [{ kind: "text", text: text.trim(), name, layout: true }];
-    const out = [];
-    for (let i = 1; i <= Math.min(doc.numPages, MAX_PDF_PAGES); i++) {
-      const page = await doc.getPage(i), vp0 = page.getViewport({ scale: 1 });
-      const vp = page.getViewport({ scale: Math.min(3, 2000 / Math.max(vp0.width, vp0.height)) });
-      const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
-      await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
-      const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
-      out.push({ kind: "image", file: new File([blob], `${stem(name)}-стр${i}.jpg`, { type: "image/jpeg" }), name: `${name}, стр. ${i}` });
+    const texts = [];
+    for (let i = 1; i <= doc.numPages; i++) texts.push(pageText((await (await doc.getPage(i)).getTextContent()).items));
+    const letters = (t) => (t.match(/\p{L}/gu) || []).length;
+    const hasText = letters(texts.join("")) >= 40;
+    const raster = texts.map((t, i) => i + 1).filter((n) => !hasText || letters(texts[n - 1]) < 40);
+    const out = hasText ? [{ kind: "text", text: texts.join("\n\n").trim(), name, layout: true,
+      pages: texts.map((t, i) => i + 1).filter((n) => letters(texts[n - 1]) >= 40) }] : [];
+    for (const i of raster.slice(0, MAX_PDF_PAGES))
+      out.push({ kind: "image", file: await renderPage(doc, i, name), name: `${name}, стр. ${i}`, page: i });
+    if (opts.preview && hasText) {
+      out[0].previews = [];
+      for (const i of out[0].pages.slice(0, MAX_PDF_PAGES)) out[0].previews.push({ file: await renderPage(doc, i, name), page: i });
     }
+    if (raster.length > MAX_PDF_PAGES)
+      skipped.push(`${name}: страницы без текста ${raster.slice(MAX_PDF_PAGES).join(", ")} не обработаны (не более ${MAX_PDF_PAGES} страниц-изображений из одного файла)`);
     return out;
   }
 
   /** Один файл (или запись архива) → источники. Неизвестные типы пропускаются с пометкой. */
-  async function fileSources(name, getBytes, file, libs, skipped) {
+  async function fileSources(name, getBytes, file, libs, skipped, opts = {}) {
     const e = ext(name);
     if (IMAGE.test(name)) return [{ kind: "image", file: file || new File([await getBytes()], base(name), { type: MIME[e] || "image/jpeg" }), name: base(name) }];
     if (TEXT.test(name)) return splitTexts(decodeText(await getBytes())).map((text, i, all) => ({ kind: "text", text, name: base(name), part: all.length > 1 ? i + 1 : 0 }));
     if (e === "docx") return [{ kind: "text", text: docxText(await getBytes(), await libs.fflate()), name: base(name), layout: true }];
-    if (e === "pdf") return pdfSources(await getBytes(), base(name), await libs.pdfjs());
+    if (e === "pdf") return pdfSources(await getBytes(), base(name), await libs.pdfjs(), skipped, opts);
     skipped.push(`${base(name)} — формат не поддерживается`);
     return [];
   }
@@ -108,14 +121,14 @@
   }
 
   /** Список загруженных файлов (выбор, перетаскивание, папка) → продукты { name, sources }. */
-  async function fromFiles(fileList, libs) {
+  async function fromFiles(fileList, libs, opts = {}) {
     const items = [], skipped = [];
     const files = [...fileList].filter((f) => !JUNK.test(f.webkitRelativePath || f.name));
     const loose = [], foldered = [];
     for (const f of files) (f.webkitRelativePath && f.webkitRelativePath.includes("/") ? foldered : loose).push(f);
     for (const f of loose) {
       if (ext(f.name) === "zip") { const r = await fromZip(new Uint8Array(await f.arrayBuffer()), libs, stem(f.name)); items.push(...r.items); skipped.push(...r.skipped); continue; }
-      const src = await fileSources(f.name, async () => new Uint8Array(await f.arrayBuffer()), f, libs, skipped).catch((e) => { skipped.push(`${f.name} — ${e.message}`); return []; });
+      const src = await fileSources(f.name, async () => new Uint8Array(await f.arrayBuffer()), f, libs, skipped, opts).catch((e) => { skipped.push(`${f.name} — ${e.message}`); return []; });
       items.push(...splitItem(stem(f.name), src));
     }
     if (foldered.length) {

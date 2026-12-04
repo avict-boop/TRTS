@@ -8,16 +8,27 @@
     v.scrollLeft = fx * img.offsetWidth - v.clientWidth * cx;
     v.scrollTop = fy * img.offsetHeight - v.clientHeight * cy;
   }
+  let layoutPhotos = [];                       // страницы макета PDF (изображения) — для сверки с текстом из файла
+  /** Несколько изображений для сверки: страницы макета или стороны упаковки; иначе null. */
+  const multiPhotos = () => (layoutPhotos.length > 1 ? layoutPhotos : pkgPhotos.length > 1 && currentAI && currentAI.pkg ? pkgPhotos : null);
+  function setLayoutPhotos(pages) {
+    if (!pages.length) return;
+    layoutPhotos = pages.map((x) => ({ url: URL.createObjectURL(x.file), title: `стр. ${x.page}` }));
+    currentFile = pages[0].file;
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = layoutPhotos[0].url; $("photo-img").src = photoUrl;
+    if (curStep === 3) sidePhoto(3);
+  }
   function openPhoto() {
     if (!photoUrl) return;
-    const multi = pkgPhotos.length > 1 && currentAI && currentAI.pkg;
-    $("pd-img").src = multi ? pkgPhotos[0].url : photoUrl;
+    const list = multiPhotos(), multi = !!list;
+    $("pd-img").src = multi ? list[0].url : photoUrl;
     for (const x of $("pd-view").querySelectorAll(".pd-extra")) x.remove();
     if (multi) {
-      $("pd-view").prepend(el("p", { class: "pd-extra pd-cap" }, pkgPhotos[0].title));
-      for (const ph of pkgPhotos.slice(1)) $("pd-view").append(el("p", { class: "pd-extra pd-cap" }, ph.title), el("img", { class: "pd-extra", src: ph.url, alt: ph.title }));
+      $("pd-view").prepend(el("p", { class: "pd-extra pd-cap" }, list[0].title));
+      for (const ph of list.slice(1)) $("pd-view").append(el("p", { class: "pd-extra pd-cap" }, ph.title), el("img", { class: "pd-extra", src: ph.url, alt: ph.title }));
     }
-    $("photo-dlg-title").textContent = multi ? `Фото упаковки (${pkgPhotos.length})` : "Фото этикетки";
+    $("photo-dlg-title").textContent = multi ? (list === layoutPhotos ? `Страницы макета (${list.length})` : `Фото упаковки (${list.length})`) : "Фото этикетки";
     $("photo-dlg").showModal();
     setZoom(1);
     dbg("Открыт просмотр фото");
@@ -164,8 +175,10 @@
 
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   let layoutNote = "";                         // макет PDF без текста — предупредить и на шаге «Текст»
-  function toTool(file, source) {
+  let currentPages = null;                      // все страницы многостраничного скана PDF — распознаются вместе
+  function toTool(file, source, pages = null) {
     layoutNote = ""; $("layout-note").hidden = true;
+    currentPages = pages && pages.length > 1 ? pages : null; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null;
     currentFile = file;

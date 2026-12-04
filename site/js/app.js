@@ -14,7 +14,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-04.4";
+  const APP_VERSION = "2026-12-05.1";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -177,9 +177,12 @@
     bar.hidden = true; fill.style.width = "0%";
     status.textContent = "Готовлю фото…";
     try {
+      // многостраничный скан PDF — все страницы одним запросом
+      const files = currentPages && currentPages[0] === file ? currentPages : [file];
       if (mode === "ai") {
         try {
-          const ex = await extractWithAI({ files: [file] }, status);
+          const ex = await extractWithAI({ files }, status);
+          if (files.length > 1) ex.note = `Распознано страниц: ${files.length}. ${ex.note}`;
           store.set("recogChosen", true);
           status.textContent = ex.note;
           await toReviewAI(ex);
@@ -189,10 +192,17 @@
           dbg("ИИ не вернул анкету — распознаю старым способом (переписать текст) и разбираю правилами", "warn");
         }
       }
-      const r = await ocrToText(file, mode, { status: (t) => { status.textContent = t; }, progress: (p) => { fill.style.width = p + "%"; } });
+      const parts = [];
+      let r = null;
+      for (const [k, x] of files.entries()) {
+        r = await ocrToText(x, mode, { status: (t) => { status.textContent = files.length > 1 ? `Страница ${k + 1} из ${files.length}: ${t}` : t; },
+          progress: (p) => { fill.style.width = p + "%"; } });
+        parts.push(r.text);
+      }
       store.set("recogChosen", true);
-      status.textContent = r.note;
-      toReview(r.text, r.note);
+      const note = files.length > 1 ? `Распознано страниц: ${files.length}. ${r.note}` : r.note;
+      status.textContent = note;
+      toReview(parts.join("\n\n"), note);
     } catch (e) {
       status.textContent = "";
       dbg(`Распознавание не удалось: ${e && (e.stack || e.message) || e}`, "error");
@@ -516,24 +526,56 @@
     });
   }
 
-  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); PDF-скан — как фото. */
+  /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); страницы-изображения — распознаются.
+      Что из файла прочитано, а что нет (страницы сверх предела), — в пояснении к тексту. */
   async function fromLayout(f) {
     try {
-      const r = await BadIntake.fromFiles([f], window.BadBatch.libs);
+      const r = await BadIntake.fromFiles([f], window.BadBatch.libs, { preview: true });
       const src = r.items.flatMap((i) => i.sources);
-      const texts = src.filter((x) => x.kind === "text").map((x) => x.text), image = src.find((x) => x.kind === "image");
-      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.join("").length} символов), изображений ${src.length - texts.length}${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
-      if (texts.length) {
-        // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
-        await fromText(texts.join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`, { layout: true });
+      const texts = src.filter((x) => x.kind === "text"), images = src.filter((x) => x.kind === "image");
+      // видимый макет рядом с текстом из файла: текстовый слой PDF может расходиться с тем, что напечатано
+      const pagesShown = () => setLayoutPhotos([...texts.flatMap((x) => x.previews || []), ...images].sort((a, b) => a.page - b.page));
+      const skipped = r.skipped.length ? ` Не обработано: ${r.skipped.join("; ")}.` : "";
+      dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.map((x) => x.text).join("").length} символов), страниц-изображений ${images.length}` +
+        `${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
+      const pagesTxt = (xs) => xs.map((x) => x.page).join(", ");
+      const pagesWord = (xs) => (xs.length > 1 ? `Страницы ${pagesTxt(xs)} — изображения` : `Страница ${pagesTxt(xs)} — изображение`);
+      if (texts.length && images.length) {
+        // смешанный PDF: текстовые страницы — из файла, страницы-картинки — распознать вместе с ними (одна анкета ИИ)
+        const textPages = texts.flatMap((x) => x.pages || []);
+        if (recogMode() === "ai" && $("ai-key").value.trim()) {
+          try {
+            const status = $("ocr-status");
+            showStep(2);
+            const ex = await extractWithAI({ files: images.map((x) => x.file), texts: texts.map((x) => x.text) }, status);
+            ex.note = `Макет «${f.name}»: текст взят из файла (стр. ${textPages.join(", ") || "—"}), страницы без текста распознаны ИИ (стр. ${pagesTxt(images)}).${skipped} ${ex.note}`;
+            currentFile = images[0].file;
+            if (photoUrl) URL.revokeObjectURL(photoUrl);
+            photoUrl = URL.createObjectURL(currentFile);
+            status.textContent = ex.note;
+            await toReviewAI(ex);
+            return;
+          } catch (e) { dbg(`Макет «${f.name}»: страницы-изображения не распознаны (${e.message}) — беру только текст`, "warn"); }
+        }
+        await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно. ${pagesWord(images)} ` +
+          "без текста: ничего не прочитано. Если там состав, дозы или сведения этикетки — включите распознавание ИИ (ключ в настройках) " +
+          `или загрузите их как фото.${skipped}`, { layout: true });
+        pagesShown();
       }
-      else if (image) {
-        // текст переведён в кривые (или это скан) — читать придётся с картинки
-        toTool(image.file, "макет (PDF без текстового слоя)");
-        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому этикетка распознаётся как картинка. ` +
-          "Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.";
+      else if (texts.length) {
+        // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
+        await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из текстового слоя файла, без распознавания. ` +
+          `Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.${skipped}`, { layout: true });
+        pagesShown();
+      }
+      else if (images.length) {
+        // текст переведён в кривые (или это скан) — читать придётся с картинок: все страницы вместе
+        toTool(images[0].file, "макет (PDF без текстового слоя)", images.map((x) => x.file));
+        layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому он распознаётся как картинка` +
+          (images.length > 1 ? ` — все страницы вместе (${images.length}: ${pagesTxt(images)})` : "") + ". " +
+          `Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.${skipped}`;
         $("layout-note").textContent = layoutNote; $("layout-note").hidden = false;
-        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страницу как изображение`, "warn");
+        dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страниц: ${images.length}`, "warn");
       }
       else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
     } catch (e) {
@@ -694,7 +736,7 @@
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb,
       // проверенный состав и версия правил: открытие из истории показывает именно то, что проверялось
       comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
-      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]) };
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]), snap: snapshotOf(rep) };
     const deleted = store.get(DELETED_KEY, {});
     const extra = [];
     // та же проверка без изменений — прежняя дата сохраняется (простое открытие из истории её не переписывает)
@@ -721,6 +763,34 @@
     }).catch((e) => dbg(`Фото для истории не подготовлено: ${e.message}`, "warn"));
     syncSoon();
     return id;
+  }
+  /** Отчёт в том виде, в каком его выдали: открытие записи после обновления правил показывает и выгружает именно его. */
+  function snapshotOf(rep) {
+    return { verdict: rep.verdict,
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code, f.message, f.basis || ""]),
+      label: (rep.label_checks || []).filter((i) => i.status !== "na").map((i) => [i.id, i.status, i.title || i.id, i.message || ""]),
+      doses: rep.nutrients.map((n) => [n.name, n.daily_min ?? n.daily_amount, n.daily_amount, n.unit, n.upper ?? null, n.limit_note || ""]) };
+  }
+  /** С чем сравнить повторную проверку: запись, открытая из истории, или последняя проверка товара с тем же названием. */
+  function recheckBaseFor(product) {
+    const list = history();
+    if (replaceHistory) { const h = list.find((x) => x.id === replaceHistory); if (h) return h; }
+    const name = (product.name || "").trim();
+    return name && name !== "Без названия" ? list.find((h) => h.product === name && !h.superseded_by) || null : null;
+  }
+  /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно. */
+  function recheckDiff(base, rep) {
+    const was = new Map((base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info").map((f) => [f[1], f]));
+    const now = new Map(rep.findings.filter((f) => f.level !== "ok" && f.level !== "info").map((f) => [f.code, f]));
+    const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
+    const out = { fixed: [], kept: [], unknown: [], added: [] };
+    for (const [code, f] of was) {
+      if (now.has(code)) out.kept.push(now.get(code).message);
+      else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
+      else out.fixed.push(f[2] || code);
+    }
+    for (const [code, f] of now) if (!was.has(code)) out.added.push(f.message);
+    return out;
   }
   function deleteHistory(ids) {
     const st = histState(), now = Date.now();
@@ -869,7 +939,7 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry }) {
     location.hash = "#check";
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
     else await fromText(text, note);
@@ -880,6 +950,7 @@
       countComps(); annotateList();
     }
     restoredFacts = facts || null;
+    openedEntry = entry || null;
     let file = photoFile || null;
     if (!file && photoFid) {
       const blob = await loadPhoto(photoFid);
@@ -905,10 +976,12 @@
         ? `Из истории: проверка от ${when} («${h.verdict}»). Правила с тех пор обновлены — результат пересчитан по действующим.`
         : `Из истории: проверка от ${when} — состав в том виде, в каком он проверялся.`;
     return openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
-      comp: h.comp, facts: h.facts, note });
+      comp: h.comp, facts: h.facts, note, entry: h });
   };
   let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
   let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
+  let recheck = null;                          // { base, diff } — сравнение с прежней проверкой этого товара
+  let openedEntry = null;                      // запись, открытая из истории (её отчёт в исходном виде)
   let restoredFacts = null;                    // что ИИ видел на упаковке (ЕАС, «Честный знак») — из записи истории
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
@@ -939,7 +1012,7 @@
   });
   /** Компьютер: пока результата нет, на шаге «Текст» в правой колонке — фото этикетки для сверки чисел. */
   function sidePhoto(n) {
-    const photos = pkgPhotos.length > 1 && currentAI && currentAI.pkg ? pkgPhotos : photoUrl ? [{ url: photoUrl, title: "" }] : [];
+    const photos = multiPhotos() || (photoUrl ? [{ url: photoUrl, title: "" }] : []);
     if (n !== 3 || !photos.length) { if ($("result").querySelector(".side-photo")) $("result").innerHTML = EMPTY_RESULT; return; }
     $("result").replaceChildren(el("div", { class: "side-photo" },
       el("div", { class: "side-head" }, el("h3", {}, photos.length > 1 ? `Фото упаковки (${photos.length})` : "Фото этикетки"),
@@ -950,7 +1023,7 @@
   }
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null;
+    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
@@ -972,16 +1045,27 @@
     v.scrollLeft = fx * img.offsetWidth - v.clientWidth * cx;
     v.scrollTop = fy * img.offsetHeight - v.clientHeight * cy;
   }
+  let layoutPhotos = [];                       // страницы макета PDF (изображения) — для сверки с текстом из файла
+  /** Несколько изображений для сверки: страницы макета или стороны упаковки; иначе null. */
+  const multiPhotos = () => (layoutPhotos.length > 1 ? layoutPhotos : pkgPhotos.length > 1 && currentAI && currentAI.pkg ? pkgPhotos : null);
+  function setLayoutPhotos(pages) {
+    if (!pages.length) return;
+    layoutPhotos = pages.map((x) => ({ url: URL.createObjectURL(x.file), title: `стр. ${x.page}` }));
+    currentFile = pages[0].file;
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = layoutPhotos[0].url; $("photo-img").src = photoUrl;
+    if (curStep === 3) sidePhoto(3);
+  }
   function openPhoto() {
     if (!photoUrl) return;
-    const multi = pkgPhotos.length > 1 && currentAI && currentAI.pkg;
-    $("pd-img").src = multi ? pkgPhotos[0].url : photoUrl;
+    const list = multiPhotos(), multi = !!list;
+    $("pd-img").src = multi ? list[0].url : photoUrl;
     for (const x of $("pd-view").querySelectorAll(".pd-extra")) x.remove();
     if (multi) {
-      $("pd-view").prepend(el("p", { class: "pd-extra pd-cap" }, pkgPhotos[0].title));
-      for (const ph of pkgPhotos.slice(1)) $("pd-view").append(el("p", { class: "pd-extra pd-cap" }, ph.title), el("img", { class: "pd-extra", src: ph.url, alt: ph.title }));
+      $("pd-view").prepend(el("p", { class: "pd-extra pd-cap" }, list[0].title));
+      for (const ph of list.slice(1)) $("pd-view").append(el("p", { class: "pd-extra pd-cap" }, ph.title), el("img", { class: "pd-extra", src: ph.url, alt: ph.title }));
     }
-    $("photo-dlg-title").textContent = multi ? `Фото упаковки (${pkgPhotos.length})` : "Фото этикетки";
+    $("photo-dlg-title").textContent = multi ? (list === layoutPhotos ? `Страницы макета (${list.length})` : `Фото упаковки (${list.length})`) : "Фото этикетки";
     $("photo-dlg").showModal();
     setZoom(1);
     dbg("Открыт просмотр фото");
@@ -1128,8 +1212,10 @@
 
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   let layoutNote = "";                         // макет PDF без текста — предупредить и на шаге «Текст»
-  function toTool(file, source) {
+  let currentPages = null;                      // все страницы многостраничного скана PDF — распознаются вместе
+  function toTool(file, source, pages = null) {
     layoutNote = ""; $("layout-note").hidden = true;
+    currentPages = pages && pages.length > 1 ? pages : null; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null;
     currentFile = file;
@@ -1290,7 +1376,7 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note, opts = {}) {
-    layoutNote = ""; $("layout-note").hidden = true;
+    layoutNote = ""; $("layout-note").hidden = true; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null; restoredFacts = null;
     currentFile = null;
@@ -1492,7 +1578,9 @@
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    saveHistory(product);
+    const base = recheckBaseFor(product), savedId = saveHistory(product);
+    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report) } : null;
+    if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
     if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
@@ -1667,7 +1755,7 @@
   // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
   let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
   const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
-  const LC_LABEL = { fail: "Ошибка", advice: "Рекомендация", manual: "Проверьте вручную", info: "Справочно", ok: "Выполнено" };
+  const LC_LABEL = { fail: "Нарушение", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
     catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
@@ -1695,16 +1783,16 @@
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
-    const WORDS = { fail: ["ошибка", "ошибки", "ошибок"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вручную", "вручную", "вручную"], ok: ["выполнено", "выполнено", "выполнено"] };
+    const WORDS = { fail: ["нарушение", "нарушения", "нарушений"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
     const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
     const nodes = [el("h3", { class: "grp-title", id: "lc-h", tabindex: "-1" }, "Проверка этикетки"),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
     const main = [...fails, ...advice, ...info];
     if (extra.length) nodes.push(el("ul", { class: "findings lc-extra" }, ...extra.map(findingCard)));
     if (main.length) nodes.push(el("ul", { class: "lc-list" }, ...main.map(lcItem)));
-    else if (!extra.length) nodes.push(el("p", { class: "hint" }, "Все требования, которые можно проверить по тексту, выполнены."));
-    if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверьте вручную (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
-    if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Выполнено (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
+    else if (!extra.length) nodes.push(el("p", { class: "hint" }, "По проверенным требованиям, которые можно оценить по предоставленному тексту, замечаний нет."));
+    if (manual.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Нужно уточнить (${manual.length})`), el("ul", { class: "lc-list" }, ...manual.map(lcItem))));
+    if (ok.length) nodes.push(el("details", { class: "info-box" }, el("summary", {}, `Проверено без замечаний (${ok.length})`), el("ul", { class: "lc-list" }, ...ok.map(lcItem))));
     nodes.push(fixedLabelBox(r));
     return nodes;
   }
@@ -1777,17 +1865,17 @@
   function fixedLabelBox(r) {
     const src = lastProduct ? lastProduct.label_text : "";
     const fx = BadLabelFix.build(src, r.label_checks, { ingredients: lastProduct ? lastProduct.ingredients : [], typos: labelTypos });
-    const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Исправленный текст этикетки" },
+    const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Черновик исправлений этикетки" },
       ...fx.segments.map((g) => g.t === "ins" ? el("ins", {}, g.s) : g.t === "del" ? el("del", {}, g.s) : document.createTextNode(g.s)));
     // первая правка сразу видна: текст этикетки длинный, вставка может быть внизу
     const showFirst = () => { const ins = text.querySelector("ins"); if (ins && text.isConnected) text.scrollTop = Math.max(0, ins.offsetTop - text.offsetTop - 60); };
     requestAnimationFrame(showFirst);
     const box = el("details", { class: "info-box lf-box", open: fx.edits ? "" : null, ontoggle: showFirst },
-      el("summary", {}, `Исправленный текст этикетки${fx.edits ? ` (правок: ${fx.edits})` : ""}`),
-      el("p", { class: "hint" }, fx.edits ? "Вставленное выделено цветом, удалённое — зачёркнуто. Значения в [квадратных скобках] замените своими." :
+      el("summary", {}, `Черновик исправлений этикетки${fx.edits ? ` (правок: ${fx.edits})` : ""}`),
+      el("p", { class: "hint" }, fx.edits ? "Это предложения, а не готовый макет: вставленное выделено цветом, удалённое — зачёркнуто. Поля в [квадратных скобках] не заполнены — внесите значения из документов изготовителя (спецификация, СГР), не придумывайте их." :
         "Вставлять в текст нечего."),
       fx.edits ? text : null,
-      fx.manual.length ? el("div", { class: "lf-manual" }, el("p", { class: "lc-title" }, `Исправить вручную (${fx.manual.length})`),
+      fx.manual.length ? el("div", { class: "lf-manual" }, el("p", { class: "lc-title" }, `Нужны данные или решение специалиста (${fx.manual.length})`),
         el("ul", {}, ...fx.manual.map((m) => el("li", {}, el("b", {}, m.title + ": "), m.message)))) : null,
       el("div", { class: "lf-actions" },
         fx.edits ? el("button", { type: "button", class: "btn ghost small", onclick: (e) => copyText(fx.plain, e.currentTarget) }, "Скопировать текст") : null,
@@ -1807,6 +1895,39 @@
       : c.warning ? `Нарушений нет, но есть ${plural(c.warning, "замечание", "замечания", "замечаний")} — проверьте их`
       : "Нарушений и замечаний по проверенным требованиям нет";
   }
+  /** Повторная проверка: что стало с замечаниями прежней проверки этого товара. */
+  function recheckBox({ base, diff }) {
+    const when = new Date(base.date).toLocaleDateString("ru-RU");
+    const part = (title, items, cls) => items.length ? [el("p", { class: "lc-title " + cls }, `${title} (${items.length})`),
+      el("ul", {}, ...items.map((m) => el("li", {}, m)))] : [];
+    const total = diff.fixed.length + diff.kept.length + diff.unknown.length + diff.added.length;
+    return el("details", { class: "info-box recheck", open: "" },
+      el("summary", {}, `Повторная проверка: сравнение с проверкой от ${when}`),
+      total ? null : el("p", { class: "hint" }, "Замечаний не было и нет."),
+      ...part("Устранено", diff.fixed, "rc-fixed"), ...part("Сохранилось", diff.kept, "rc-kept"),
+      ...part("Невозможно перепроверить по новым данным", diff.unknown, "rc-unknown"), ...part("Новые замечания", diff.added, "rc-added"),
+      el("p", { class: "hint" }, "Устранение подтверждается исправленной этикеткой: загрузите новую версию макета или фото."));
+  }
+  /** Отчёт из истории в исходном виде (до пересчёта по обновлённым правилам) — просмотр и выгрузка. */
+  function oldReportMd(h) {
+    const sn = h.snap, when = new Date(h.date).toLocaleString("ru-RU");
+    const LV = { critical: "Нарушение", warning: "Нужно уточнить / проверить", info: "Справочно" };
+    return [`# ${h.product || "Без названия"} — отчёт от ${when}`, "", `Итог: **${sn.verdict}**`, `Версия правил: ${h.rules || "—"}, приложения: ${h.app || "—"}`, "",
+      "## Дозы", "", ...sn.doses.map(([nm, lo, hi, u, up, note]) => `- ${nm}: ${lo === hi ? fmtNum(hi) : fmtNum(lo) + "–" + fmtNum(hi)} ${u}/сут` +
+        (up != null ? `, предел ${fmtNum(up)} ${u}` : "") + (note ? ` (${note})` : "")),
+      "", "## Замечания", "", ...sn.findings.map(([lv, , msg, basis]) => `- **${LV[lv] || lv}.** ${msg}${basis ? ` _Основание: ${basis}_` : ""}`),
+      "", "## Проверка этикетки", "", ...sn.label.map(([, st, title, msg]) => `- ${LC_LABEL[st] || st}: ${title}${msg ? ` — ${msg}` : ""}`), ""].join("\n");
+  }
+  function oldReportBox(h) {
+    const when = new Date(h.date).toLocaleDateString("ru-RU");
+    const save = () => { const a = el("a", { href: URL.createObjectURL(new Blob([oldReportMd(h)], { type: "text/markdown" })),
+      download: `отчёт-${(h.product || "БАД").replace(/[\\/:*?"<>|]+/g, "_")}-${h.date.slice(0, 10)}.md` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+    return el("details", { class: "info-box old-report" },
+      el("summary", {}, `Отчёт от ${when} в исходном виде: «${h.snap.verdict}»`),
+      el("p", { class: "hint" }, "Выше — результат по действующим правилам. Здесь — что было выдано тогда."),
+      el("ul", {}, ...h.snap.findings.map(([lv, , msg]) => el("li", { class: "lv-" + lv }, msg))),
+      el("button", { type: "button", class: "btn ghost small", onclick: save }, "Скачать прежний отчёт (.md)"));
+  }
   function render() {
     const r = report, c = r.counts;
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
@@ -1818,6 +1939,9 @@
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
     if (photoBtn) nodes.push(el("div", { class: "photo-check" }, photoBtn, el("span", { class: "hint" }, "Цифры не совпадают с этикеткой? Исправьте их на шаге «Текст».")));
+    if (recheck) nodes.push(recheckBox(recheck));
+    if (openedEntry && openedEntry.snap && (openedEntry.verdict !== r.verdict || (openedEntry.rules && openedEntry.rules !== window.BAD.rulesHash)))
+      nodes.push(oldReportBox(openedEntry));
 
     // превышение нормы показывается карточкой дозы — замечание о нём в «Состав и дозы» не дублируется
     const OVER_RE = /^over_upper(_sex)?:/;
@@ -2034,9 +2158,9 @@
   function reportMarkdown() {
     const out = [BadEngine.toMarkdown(report)];
     const fx = fixedFor(report, lastProduct, labelTypos);
-    if (fx && fx.edits) out.push("", "## Исправленный текст этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
+    if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
-    if (fx && fx.manual.length) out.push("", "### Исправить вручную", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
+    if (fx && fx.manual.length) out.push("", "### Нужны данные или решение специалиста", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
     if (aiText && aiText.data) {
       const d = aiText.data;
       out.push("", "## Проверка текста ИИ", "");

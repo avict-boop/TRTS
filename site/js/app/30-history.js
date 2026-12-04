@@ -98,7 +98,7 @@
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb,
       // проверенный состав и версия правил: открытие из истории показывает именно то, что проверялось
       comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
-      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]) };
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]), snap: snapshotOf(rep) };
     const deleted = store.get(DELETED_KEY, {});
     const extra = [];
     // та же проверка без изменений — прежняя дата сохраняется (простое открытие из истории её не переписывает)
@@ -125,6 +125,34 @@
     }).catch((e) => dbg(`Фото для истории не подготовлено: ${e.message}`, "warn"));
     syncSoon();
     return id;
+  }
+  /** Отчёт в том виде, в каком его выдали: открытие записи после обновления правил показывает и выгружает именно его. */
+  function snapshotOf(rep) {
+    return { verdict: rep.verdict,
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code, f.message, f.basis || ""]),
+      label: (rep.label_checks || []).filter((i) => i.status !== "na").map((i) => [i.id, i.status, i.title || i.id, i.message || ""]),
+      doses: rep.nutrients.map((n) => [n.name, n.daily_min ?? n.daily_amount, n.daily_amount, n.unit, n.upper ?? null, n.limit_note || ""]) };
+  }
+  /** С чем сравнить повторную проверку: запись, открытая из истории, или последняя проверка товара с тем же названием. */
+  function recheckBaseFor(product) {
+    const list = history();
+    if (replaceHistory) { const h = list.find((x) => x.id === replaceHistory); if (h) return h; }
+    const name = (product.name || "").trim();
+    return name && name !== "Без названия" ? list.find((h) => h.product === name && !h.superseded_by) || null : null;
+  }
+  /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно. */
+  function recheckDiff(base, rep) {
+    const was = new Map((base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info").map((f) => [f[1], f]));
+    const now = new Map(rep.findings.filter((f) => f.level !== "ok" && f.level !== "info").map((f) => [f.code, f]));
+    const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
+    const out = { fixed: [], kept: [], unknown: [], added: [] };
+    for (const [code, f] of was) {
+      if (now.has(code)) out.kept.push(now.get(code).message);
+      else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
+      else out.fixed.push(f[2] || code);
+    }
+    for (const [code, f] of now) if (!was.has(code)) out.added.push(f.message);
+    return out;
   }
   function deleteHistory(ids) {
     const st = histState(), now = Date.now();
@@ -273,7 +301,7 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry }) {
     location.hash = "#check";
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
     else await fromText(text, note);
@@ -284,6 +312,7 @@
       countComps(); annotateList();
     }
     restoredFacts = facts || null;
+    openedEntry = entry || null;
     let file = photoFile || null;
     if (!file && photoFid) {
       const blob = await loadPhoto(photoFid);
@@ -309,10 +338,12 @@
         ? `Из истории: проверка от ${when} («${h.verdict}»). Правила с тех пор обновлены — результат пересчитан по действующим.`
         : `Из истории: проверка от ${when} — состав в том виде, в каком он проверялся.`;
     return openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
-      comp: h.comp, facts: h.facts, note });
+      comp: h.comp, facts: h.facts, note, entry: h });
   };
   let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
   let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
+  let recheck = null;                          // { base, diff } — сравнение с прежней проверкой этого товара
+  let openedEntry = null;                      // запись, открытая из истории (её отчёт в исходном виде)
   let restoredFacts = null;                    // что ИИ видел на упаковке (ЕАС, «Честный знак») — из записи истории
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
@@ -343,7 +374,7 @@
   });
   /** Компьютер: пока результата нет, на шаге «Текст» в правой колонке — фото этикетки для сверки чисел. */
   function sidePhoto(n) {
-    const photos = pkgPhotos.length > 1 && currentAI && currentAI.pkg ? pkgPhotos : photoUrl ? [{ url: photoUrl, title: "" }] : [];
+    const photos = multiPhotos() || (photoUrl ? [{ url: photoUrl, title: "" }] : []);
     if (n !== 3 || !photos.length) { if ($("result").querySelector(".side-photo")) $("result").innerHTML = EMPTY_RESULT; return; }
     $("result").replaceChildren(el("div", { class: "side-photo" },
       el("div", { class: "side-head" }, el("h3", {}, photos.length > 1 ? `Фото упаковки (${photos.length})` : "Фото этикетки"),
@@ -354,7 +385,7 @@
   }
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null;
+    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
