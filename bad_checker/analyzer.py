@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import logging
 import re
@@ -31,6 +32,49 @@ OCR_CHECK_TOLERANCE = 0.35
 # «(агент антислеживающий)», «(носитель)» … — пищевая добавка, а не источник нутриента
 _TECH_FUNCTION_RE = re.compile(_RULES["tech_function"]["pattern"], re.I)
 # E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
+_CONC_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
+
+
+def _concentration(text: str) -> float | None:
+    """«2000 мг/кг», «0,4 г/кг», «160 мг/л» → мг/кг (литр жидкости приравнивается к килограмму)."""
+    m = _CONC_RE.search(text)
+    if not m:
+        return None
+    return float(m.group(1).replace(",", ".")) * {"мкг": 0.001, "мг": 1, "г": 1000}[m.group(2)]
+
+
+def _level_mg_per_kg(level: str) -> float | None:
+    """Предел из приложений ТР ТС 029 («350 мг/кг», «1 г/кг», «2 г/л (кг)») → мг/кг; составные пределы — None."""
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(мг|г)\s*/\s*(кг|л)(\s*\(кг\))?(\s*\(?в готовых к употреблению продуктах\)?)?\s*", level, re.I)
+    return float(m.group(1).replace(",", ".")) * (1000 if m.group(2).lower() == "г" else 1) if m else None
+
+
+def _category_forms(category: str) -> set:
+    """Формы БАД, к которым относится строка приложения: жидкие / твёрдые / сиропы и жевательные таблетки."""
+    c = category.lower()
+    out = set()
+    if re.search(r"сироп|жеват", c):
+        out.add("syrup")
+    if re.search(r"жидк", c):
+        out.add("liquid")
+    if re.search(r"тверд|таблет|капсул|порошк|сух", c):
+        out.add("solid")
+    return out or {"any"}
+
+
+def product_form(label: str) -> set:
+    """Форма продукта по тексту этикетки (для пределов пищевых добавок)."""
+    t = normalize(label)
+    out = set()
+    if re.search(r"сироп|жевательн\w* таблет", t):
+        out.add("syrup")
+    if re.search(r"(?<![а-я])(жидк\w*|раствор\w*|капли|сироп\w*|эликсир\w*|бальзам\w*|напиток)(?![а-я])", t):
+        out.add("liquid")
+    if not out and re.search(r"(?<![а-я])(таблетк\w*|капсул\w*|порошок|порошк\w*|пастилк\w*|драже|гранул\w*)(?![а-я])", t):
+        out.add("solid")
+    return out
+
+
 E_CODE_RE = re.compile(r"(?<!витамин )(?<!vitamin )(?<![a-zа-я0-9])[eе]-?\s?(\d{3,4})([a-z])?(?![0-9])(?!\s*(?:мг|мкг|mg|mcg|ме|iu)\b)")
 MIN15_BASIS = "Единые сан.-эпид. требования (Решение Комиссии ТС № 299), гл. II, разд. 1, п. 55 и прил. 5"
 MINERALS = set(_RULES["minerals"])
@@ -422,6 +466,7 @@ class Analyzer:
                 Level.INFO, "audience_sport",
                 "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП "
                 "и требования ТР ТС 027/2012", basis="ТР ТС 027/2012, ст. 7"))
+        self._form = product_form(product.label_text or "")
         self._src = self._sources(product.ingredients)
         self._pct_basis: dict[tuple, list] = {}
         for ing in product.ingredients:
@@ -835,9 +880,28 @@ class Analyzer:
             excluded = db.get("excluded", {}).get(code)
             if excluded:                      # исключена из перечня разрешённых (Решение Совета ЕЭК № 84)
                 log.debug("  пищевая добавка %s: ИСКЛЮЧЕНА (%s)", code, excluded["basis"])
+                tr = db["_meta"].get("excluded_transition")
+                if tr and "№ 84" in excluded["basis"] and datetime.date.today().isoformat() < tr["until"]:
+                    until = ".".join(reversed(tr["until"].split("-")))
+                    report.findings.append(Finding(
+                        Level.WARNING, f"additive:{code}",
+                        f"Пищевая добавка {code} ({excluded['name']}) {tr['message'].replace('{until}', until)}",
+                        ingredient=ing.name, basis=tr["basis"]))
+                else:
+                    report.findings.append(Finding(
+                        Level.CRITICAL, f"additive:{code}",
+                        f"Пищевая добавка {code} ({excluded['name']}) {excluded['basis']} — применение не допускается",
+                        ingredient=ing.name, basis=basis))
+                continue
+            variants = sorted(k for k in permitted if re.fullmatch(rf"E{num}[a-z]+", k))
+            if not letter and code not in permitted and variants:
+                # «E150» без буквы: E150a–E150d — разные добавки с разными условиями применения
+                log.debug("  пищевая добавка %s: без буквенной части (%s)", code, ", ".join(variants))
                 report.findings.append(Finding(
-                    Level.CRITICAL, f"additive:{code}",
-                    f"Пищевая добавка {code} ({excluded['name']}) {excluded['basis']} — применение не допускается",
+                    Level.WARNING, f"additive:{code}",
+                    f"Пищевая добавка «{code}» указана без буквенной части: в перечне это разные добавки — "
+                    f"{', '.join(f'{k} ({re.sub(r' *[(].*$', '', permitted[k])[:40]})' for k in variants[:5])}. "
+                    "Укажите полный индекс: от него зависят условия применения и максимальный уровень",
                     ingredient=ing.name, basis=basis))
                 continue
             ok = code in permitted or (not letter and any(k[1:].rstrip("abcdefghijklmnopqrstuvwxyz") == num for k in permitted)) \
@@ -879,6 +943,22 @@ class Analyzer:
                 ingredient=ing.name, basis="ТР ТС 029/2012, прил. 3–17"))
             return
         levels = [b for b in u["bad"] if b["level"] and b["level"].lower() != "согласно тд"]
+        conc = _concentration(normalize(ing.raw or ing.name))
+        limits = [(b, v) for b in levels for v in [_level_mg_per_kg(b["level"])] if v is not None]
+        if conc is not None and limits:
+            # уровень на этикетке («2000 мг/кг готового продукта») — с пределом для этой формы БАД
+            fit = [(b, v) for b, v in limits if self._form & _category_forms(b["category"])] or \
+                  [(b, v) for b, v in limits if not _category_forms(b["category"]) - {"any"}] or limits
+            lim = max(v for _, v in fit)
+            if conc > lim + 1e-9:
+                b = max(fit, key=lambda x: x[1])[0]
+                cat = re.sub(r"^Биологически активные добавки к пище:?\s*[-–]?\s*", "", b["category"], flags=re.I) or "БАД"
+                report.findings.append(Finding(
+                    Level.WARNING, f"additive_level:{code}",
+                    f"Пищевая добавка {code} ({name}): на этикетке {_fmt(conc)} мг/кг, а в БАД ({cat}) допускается не более "
+                    f"{b['level']}" + ("" if self._form else " (форма продукта не определена — сверьте с категорией)"),
+                    ingredient=ing.name, basis=f"ТР ТС 029/2012, прил. {b['annex']}"))
+                return
         if levels:
             text = "; ".join(f"{re.sub(r'^Биологически активные добавки к пище:?\s*', '', b['category'], flags=re.I) or 'БАД'} — "
                              f"{b['level']}" for b in levels[:3])

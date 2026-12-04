@@ -44,6 +44,9 @@ _EMPTY_VALUE = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\
 _EMPTY_NONE_OK = re.compile(r"^[а-яa-z]*\s*[:\-–—]?\s*([№nN]\s*)?(\[|…|\.\.\.|нет данных|н/д(?![а-я]))")   # «Противопоказания: нет» — это сведение
 
 
+_URL_RE = re.compile(r"(https?://|www\.)\S+|\S+@\S+|[\w.-]+\.(рф|ru|su|com|net|org|by|kz|info)(?![\w])\S*")
+
+
 def _negated(t, m):
     return bool(_NEG_BEFORE.search(t[max(0, m.start() - 30): m.start()]) or _NEG_AFTER.match(t[m.end(): m.end() + 30]))
 
@@ -133,10 +136,18 @@ class LabelChecker:
         return {"status": "ok", "evidence": self._ev(t, hit)}
 
     def _composition_head(self, item, t, comp, product, ctx):
-        if len(product.ingredients) < 2:
+        if not product.ingredients:
             return {"status": "na"}
         hit = _first(item["patterns"], t)
-        return {"status": "ok", "evidence": self._ev(t, hit, 40)} if hit else {"status": "fail", "missing": True}
+        if hit:
+            return {"status": "ok", "evidence": self._ev(t, hit, 40)}
+        if len(product.ingredients) == 1:
+            # однокомпонентный продукт: перечень можно не указывать, только если наименование позволяет установить компонент
+            words = [w for w in re.findall(r"[а-яa-z]{4,}", normalize(product.ingredients[0].name))]
+            if any(w[:max(4, len(w) - 2)] in normalize(product.name or "") for w in words):
+                return {"status": "na"}
+            return {"status": "manual", "message": item.get("single_message", "")}
+        return {"status": "fail", "missing": True}
 
     def _find_country(self, text):
         """Страна, названная первой (ближе к слову «Изготовитель»): адрес импортёра идёт после."""
@@ -263,6 +274,8 @@ class LabelChecker:
             else:
                 seg = seg[seg.rfind(",") + 1:]
             after = re.split(r"[,;.]", t[m.end(): m.end() + 60])[0]
+            if re.search(r"\d\s*(мг|мкг|г)(?![а-я])", after):   # «E300 (аскорбиновая кислота) — 60 мг» — источник витамина, а не добавка
+                continue
             code = "E" + m.group(1) + m.group(2)
             codes.append(code)
             if not words.search(seg) and not words.search(after):
@@ -332,6 +345,10 @@ class LabelChecker:
         if (not name or name == "Без названия" or re.search(r"[а-яё]", low) or not re.search(r"[a-z]", low)
                 or re.search(r"_|\.\w{2,4}$|^(img|dsc|photo|scan|screenshot|снимок)", low)):   # имя файла, а не название
             return {"status": "na"}
+        # русское наименование есть на этикетке («Наименование: «Витамин С в таблетках»») — латинский знак переводить не нужно
+        ru = re.search(r"наименовани\w*[^\n.]{0,20}?[«\"]([^»\"\n]{3,80})[»\"]", t) or re.search(r"«([^»\n]*[а-я][^»\n]{1,80})»", t[:200])
+        if ru and re.search(r"[а-я]{3}", ru.group(1)):
+            return {"status": "ok", "evidence": ru.group(0)[:70]}
         return {"status": "advice", "message": item["message"].replace("{name}", name.strip("«»\" "))}
 
     def _forbid(self, item, t, comp, product, ctx):
@@ -346,9 +363,13 @@ class LabelChecker:
     def _units(self, item, t, comp, product, ctx):
         """Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ."""
         raw = self._raw
-        nospace = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг)(?![а-яА-ЯёЁa-zA-Z])", raw)))[:3]
+        nospace = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])", raw)))[:3]
         dots = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])", raw)))[:3]
-        iu = [i.name for i in product.ingredients if i.unit == "МЕ" and i.amount is not None]
+        # только МЕ — если у того же вещества нет количества в мкг/мг («5 мкг (200 МЕ)» — достаточно)
+        si = {n["id"] for i in product.ingredients if i.unit not in (None, "МЕ") and i.amount is not None
+              for n in [self.match_nutrient(i.name)[0]] if n}
+        iu = [i.name for i in product.ingredients if i.unit == "МЕ" and i.amount is not None
+              and (self.match_nutrient(i.name)[0] or {}).get("id") not in si]
         parts = []
         if nospace:
             parts.append("нет пробела между числом и единицей: «" + "», «".join(nospace) + "»")
@@ -388,9 +409,10 @@ class LabelChecker:
         if f is None or not f.get("images"):
             return {"status": "na"}
         missing = []
+        tt, comp = _URL_RE.sub(" ", t), _URL_RE.sub(" ", comp)   # «клубника.рф» в адресе сайта — не компонент
         for img in f["images"]:
             words = [w for w in re.findall(r"[а-яa-z]+", normalize(str(img))) if len(w) >= 4]
-            if words and not any(w[:max(4, len(w) - 2)] in t or w[:max(4, len(w) - 2)] in comp for w in words):
+            if words and not any(w[:max(4, len(w) - 2)] in tt or w[:max(4, len(w) - 2)] in comp for w in words):
                 missing.append(str(img))
         if missing:
             return {"status": "advice", "message": item["message"].replace("{items}", _fmt_list(missing)), "items": _fmt_list(missing)}

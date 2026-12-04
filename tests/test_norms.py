@@ -217,11 +217,15 @@ def test_sport_product():
 
 
 def test_excluded_additive_is_violation():
-    """E201 (сорбат натрия) исключён из перечня в 2023 г. — нарушение; E202 (сорбат калия) разрешён."""
-    from bad_checker.analyzer import load_db  # noqa: F401
+    """E201 (сорбат натрия) исключён из перечня Решением № 84: до конца переходного периода (Решение № 8) —
+    предупреждение с условиями перехода, после — нарушение; E202 (сорбат калия) разрешён."""
+    import datetime
+    from bad_checker.analyzer import load_db
     r = analyze(product_from_text("Состав: инулин, консервант сорбат натрия (E201), регулятор кислотности E330"))
     f = [x for x in r.findings if x.code == "additive:E201"]
-    assert f and f[0].level.value == "critical" and "Сорбат натрия" in f[0].message and "№ 84" in f[0].message
+    in_transition = datetime.date.today().isoformat() < load_db("additives")["_meta"]["excluded_transition"]["until"]
+    assert f and f[0].level.value == ("warning" if in_transition else "critical") and "Сорбат натрия" in f[0].message
+    assert "№ 84" in f[0].message
     assert not [x for x in r.findings if x.code == "additive:E330" and x.level.value == "critical"]
     r2 = analyze(product_from_text("Состав: инулин, консервант сорбат калия (E202)"))
     assert not [x for x in r2.findings if x.code == "additive:E202" and x.level.value == "critical"]

@@ -61,7 +61,8 @@
   const LATIN_UNITS = new Set(["mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu"]);
   const UNIT_RE = Object.keys(UNIT_ALIASES).sort((a, b) => b.length - a.length).map(esc).join("|");
   const AMOUNT_RE = new RegExp(
-    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])`, "iu");
+    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])` +
+    "(?!\\s*/\\s*(?:кг|л|дм|kg|l)(?![а-яa-z])|\\s*/\\s*100\\s*(?:г|мл|g|ml)(?![а-яa-z]))", "iu");   // «2000 мг/кг», «160 мг/л» — концентрация, а не количество
 
   function toFloat(num, unit = "") {
     num = num.replace(/[ \u00a0\u202f]/g, "");
@@ -130,6 +131,12 @@
     }));
 
     /** Перечень через запятую → части по запятым вне скобок (с учётом вложенных) и не внутри «1,5». */
+    /** Перечень через запятую, где количество (одно) — только у последнего компонента или его нет вовсе:
+        «сахар, подсластитель E955, витамин C — 60 мг» → три компонента. */
+    function listWithLastAmount(part) {
+      const amounts = splitTopLevel(part).map((x) => AMOUNT_RE.test(normalizeAmounts(x)));
+      return amounts.length > 1 && amounts.filter(Boolean).length <= 1 && !amounts.slice(0, -1).some(Boolean);
+    }
     function splitTopLevel(text) {
       const parts = [];
       let cur = "", depth = 0;
@@ -199,7 +206,7 @@
           }
           for (const part of line.split(";")) {
             // перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
-            const pieces = part.includes(",") && !AMOUNT_RE.test(normalizeAmounts(part)) ? splitTopLevel(part) : [part];
+            const pieces = part.includes(",") && listWithLastAmount(part) ? splitTopLevel(part) : [part];
             for (const piece of pieces) push(splitSegment(piece));
           }
         }
@@ -695,6 +702,7 @@
           add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
             "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
         cur = sources(p.ingredients);
+        cur.form = productForm(p.label_text || "");
         pctBasis = new Map();
         for (const ing of p.ingredients) {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
@@ -760,6 +768,33 @@
       return ["critical", `Компонент «${name}» (${cat}) запрещён для использования в БАД${partTxt}. ${item.note}`];
     }
     /** E-коды в составе сверяются с перечнем разрешённых добавок (ТР ТС 029/2012, прил. 2). */
+    const today = () => new Date().toISOString().slice(0, 10);
+    /** «2000 мг/кг», «0,4 г/кг», «160 мг/л» → мг/кг (литр жидкости приравнивается к килограмму). */
+    function concentration(text) {
+      const m = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*\/\s*(кг|л)(?![а-яa-z])/u.exec(text);
+      return m ? parseFloat(m[1].replace(",", ".")) * { мкг: 0.001, мг: 1, г: 1000 }[m[2]] : null;
+    }
+    /** Предел из приложений ТР ТС 029 («350 мг/кг», «1 г/кг», «2 г/л (кг)») → мг/кг; составные пределы — null. */
+    function levelMgPerKg(level) {
+      const m = /^\s*(\d+(?:[.,]\d+)?)\s*(мг|г)\s*\/\s*(кг|л)(\s*\(кг\))?(\s*\(?в готовых к употреблению продуктах\)?)?\s*$/iu.exec(level);
+      return m ? parseFloat(m[1].replace(",", ".")) * (m[2].toLowerCase() === "г" ? 1000 : 1) : null;
+    }
+    /** Формы БАД, к которым относится строка приложения: жидкие / твёрдые / сиропы и жевательные таблетки. */
+    function categoryForms(category) {
+      const c = category.toLowerCase(), out = new Set();
+      if (/сироп|жеват/u.test(c)) out.add("syrup");
+      if (/жидк/u.test(c)) out.add("liquid");
+      if (/тверд|таблет|капсул|порошк|сух/u.test(c)) out.add("solid");
+      return out.size ? out : new Set(["any"]);
+    }
+    /** Форма продукта по тексту этикетки (для пределов пищевых добавок). */
+    function productForm(label) {
+      const t = normalize(label), out = new Set();
+      if (/сироп|жевательн[\p{L}]* таблет/u.test(t)) out.add("syrup");
+      if (/(?<![а-я])(жидк[\p{L}]*|раствор[\p{L}]*|капли|сироп[\p{L}]*|эликсир[\p{L}]*|бальзам[\p{L}]*|напиток)(?![а-я])/u.test(t)) out.add("liquid");
+      if (!out.size && /(?<![а-я])(таблетк[\p{L}]*|капсул[\p{L}]*|порошок|порошк[\p{L}]*|пастилк[\p{L}]*|драже|гранул[\p{L}]*)(?![а-я])/u.test(t)) out.add("solid");
+      return out;
+    }
     function checkAdditives(ing, add) {
       const permitted = additives.permitted, basis = additives._meta.short_source;
       const t = normalize(ing.raw || ing.name), seen = new Set();
@@ -770,8 +805,21 @@
         const excluded = (additives.excluded || {})[code];
         if (excluded) {                    // исключена из перечня разрешённых (Решение Совета ЕЭК № 84)
           log(`  пищевая добавка ${code}: ИСКЛЮЧЕНА (${excluded.basis})`);
-          add("critical", `additive:${code}`, `Пищевая добавка ${code} (${excluded.name}) ${excluded.basis} — применение не допускается`,
+          const tr = additives._meta.excluded_transition;
+          if (tr && excluded.basis.includes("№ 84") && today() < tr.until)
+            add("warning", `additive:${code}`, `Пищевая добавка ${code} (${excluded.name}) ${tr.message.replace("{until}", tr.until.split("-").reverse().join("."))}`,
+              { ingredient: ing.name, basis: tr.basis });
+          else add("critical", `additive:${code}`, `Пищевая добавка ${code} (${excluded.name}) ${excluded.basis} — применение не допускается`,
             { ingredient: ing.name, basis });
+          continue;
+        }
+        const variants = Object.keys(permitted).filter((k) => new RegExp(`^E${num}[a-z]+$`).test(k)).sort();
+        if (!letter && !(code in permitted) && variants.length) {
+          // «E150» без буквы: E150a–E150d — разные добавки с разными условиями применения
+          log(`  пищевая добавка ${code}: без буквенной части (${variants.join(", ")})`);
+          add("warning", `additive:${code}`, `Пищевая добавка «${code}» указана без буквенной части: в перечне это разные добавки — ` +
+            `${variants.slice(0, 5).map((k) => `${k} (${permitted[k].replace(/ *[(].*$/s, "").slice(0, 40)})`).join(", ")}. ` +
+            "Укажите полный индекс: от него зависят условия применения и максимальный уровень", { ingredient: ing.name, basis });
           continue;
         }
         const ok = code in permitted || (!letter && Object.keys(permitted).some((k) => k.slice(1).replace(/[a-z]+$/, "") === num)) ||
@@ -807,6 +855,22 @@
         return;
       }
       const levels = u.bad.filter((b) => b.level && b.level.toLowerCase() !== "согласно тд");
+      const conc = concentration(normalize(ing.raw || ing.name));
+      const limits = levels.map((b) => [b, levelMgPerKg(b.level)]).filter(([, v]) => v != null);
+      if (conc != null && limits.length) {
+        // уровень на этикетке («2000 мг/кг готового продукта») — с пределом для этой формы БАД
+        const form = cur.form || new Set();
+        let fit = limits.filter(([b]) => [...categoryForms(b.category)].some((f) => form.has(f)));
+        if (!fit.length) fit = limits.filter(([b]) => [...categoryForms(b.category)].every((f) => f === "any"));
+        if (!fit.length) fit = limits;
+        const best = fit.reduce((a, x) => (x[1] > a[1] ? x : a));
+        if (conc > best[1] + 1e-9) {
+          const b = best[0], cat = b.category.replace(/^Биологически активные добавки к пище:?\s*[-–]?\s*/i, "") || "БАД";
+          add("warning", `additive_level:${code}`, `Пищевая добавка ${code} (${name}): на этикетке ${fmt(conc)} мг/кг, а в БАД (${cat}) допускается не более ` +
+            `${b.level}${form.size ? "" : " (форма продукта не определена — сверьте с категорией)"}`, { ingredient: ing.name, basis: `ТР ТС 029/2012, прил. ${b.annex}` });
+          return;
+        }
+      }
       if (levels.length) {
         const text = levels.slice(0, 3).map((b) => `${b.category.replace(/^Биологически активные добавки к пище:?\s*/i, "") || "БАД"} — ${b.level}`).join("; ");
         add("info", `additive_level:${code}`, `Пищевая добавка ${code} (${name}) в БАД — не более: ${text} (сверьте с рецептурой)`,
@@ -1123,6 +1187,7 @@
     // значение после заголовка не заполнено: «Импортёр: нет данных», «Срок годности: [срок…]», «СГР отсутствует»
     const EMPTY_VALUE = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|нет(?![а-я])|отсутству\\w*|не (указан|имеется|нанесен)\\w*|н/д(?![а-я]))");
     const EMPTY_NONE_OK = R("^[а-яa-z]*\\s*[:\\-–—]?\\s*([№nN]\\s*)?(\\[|…|\\.\\.\\.|нет данных|н/д(?![а-я]))");   // «Противопоказания: нет» — это сведение
+    const URL_RE = R("(https?://|www\\.)\\S+|\\S+@\\S+|[\\w.-]+\\.(рф|ru|su|com|net|org|by|kz|info)(?![\\w])\\S*");
     const negated = (t, m) => NEG_BEFORE.test(t.slice(Math.max(0, m.index - 30), m.index)) || NEG_AFTER.test(t.slice(m.index + m[0].length, m.index + m[0].length + 30));
     /** Первое совпадение, при котором надпись не отрицается. */
     const firstAffirmed = (pats, t) => {
@@ -1174,9 +1239,16 @@
         return { status: "ok", evidence: ev(t, hit) };
       },
       composition_head(item, t, comp, p) {
-        if (p.ingredients.length < 2) return { status: "na" };
+        if (!p.ingredients.length) return { status: "na" };
         const hit = firstHit(item.patterns, t);
-        return hit ? { status: "ok", evidence: ev(t, hit, 40) } : { status: "fail", missing: true };
+        if (hit) return { status: "ok", evidence: ev(t, hit, 40) };
+        if (p.ingredients.length === 1) {
+          // однокомпонентный продукт: перечень можно не указывать, только если наименование позволяет установить компонент
+          const words = normalize(p.ingredients[0].name).match(/[а-яa-z]{4,}/gu) || [];
+          if (words.some((w) => normalize(p.name || "").includes(w.slice(0, Math.max(4, w.length - 2))))) return { status: "na" };
+          return { status: "manual", message: item.single_message || "" };
+        }
+        return { status: "fail", missing: true };
       },
       manufacturer(item, t, comp, p, ctx) {
         const hit = firstHit(item.patterns, t);
@@ -1265,6 +1337,7 @@
           // «антислеживающие агенты: E470b, E551» — функция для группы; двоеточие после «Состав» — не заголовок группы
           seg = c >= 0 && !R("(состав|ингредиент\\w*)\\s*$").test(seg.slice(0, c)) ? seg.slice(Math.max(0, c - 60)) : seg.slice(seg.lastIndexOf(",") + 1);
           const after = t.slice(m.index + m[0].length, m.index + m[0].length + 60).split(/[,;.]/u)[0];
+          if (R("\\d\\s*(мг|мкг|г)(?![а-я])").test(after)) continue;   // «E300 (аскорбиновая кислота) — 60 мг» — источник витамина, а не добавка
           const code = "E" + m[1] + m[2];
           codes.push(code);
           if (!words.test(seg) && !words.test(after)) missing.push(code);
@@ -1310,6 +1383,9 @@
         const low = name.toLowerCase();
         if (!name || name === "Без названия" || /[а-яё]/u.test(low) || !/[a-z]/u.test(low)
           || /_|\.[\p{L}\p{N}_]{2,4}$|^(img|dsc|photo|scan|screenshot|снимок)/u.test(low)) return { status: "na" };   // имя файла, а не название
+        // русское наименование есть на этикетке («Наименование: «Витамин С в таблетках»») — латинский знак переводить не нужно
+        const ru = R("наименовани\\w*[^\\n.]{0,20}?[«\"]([^»\"\\n]{3,80})[»\"]").exec(t) || R("«([^»\\n]*[а-я][^»\\n]{1,80})»").exec(t.slice(0, 200));
+        if (ru && /[а-я]{3}/u.test(ru[1])) return { status: "ok", evidence: ru[0].slice(0, 70) };
         return { status: "advice", message: item.message.replace("{name}", name.replace(/^[«»"\s]+|[«»"\s]+$/gu, "")) };
       },
       forbid(item, t) {
@@ -1320,9 +1396,11 @@
       // Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ
       units(item, t, comp, p, ctx) {
         const raw = ctx.raw, uniq = (a) => [...new Set(a)].slice(0, 3);
-        const nospace = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг)(?![а-яА-ЯёЁa-zA-Z])/gu)].map((m) => m[0]));
+        const nospace = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])/gu)].map((m) => m[0]));
         const dots = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])/gu)].map((m) => m[0]));
-        const iu = p.ingredients.filter((i) => i.unit === "МЕ" && i.amount != null).map((i) => i.name);
+        // только МЕ — если у того же вещества нет количества в мкг/мг («5 мкг (200 МЕ)» — достаточно)
+        const si = new Set(p.ingredients.filter((i) => i.unit && i.unit !== "МЕ" && i.amount != null).map((i) => findNutrient(i.name)).filter(Boolean).map((n) => n.id));
+        const iu = p.ingredients.filter((i) => i.unit === "МЕ" && i.amount != null && !si.has((findNutrient(i.name) || {}).id)).map((i) => i.name);
         const parts = [];
         if (nospace.length) parts.push("нет пробела между числом и единицей: «" + nospace.join("», «") + "»");
         if (dots.length) parts.push("точка после обозначения единицы: «" + dots.join("», «") + "»");
@@ -1347,9 +1425,11 @@
         const f = pkgFacts(p);
         if (!f || !(f.images || []).length) return { status: "na" };
         const missing = [];
+        const tt = t.replace(new RegExp(URL_RE.source, "gu"), " ");   // «клубника.рф» в адресе сайта — не компонент
+        comp = comp.replace(new RegExp(URL_RE.source, "gu"), " ");
         for (const img of f.images) {
           const words = (normalize(String(img)).match(/[а-яa-z]+/gu) || []).filter((w) => w.length >= 4);
-          if (words.length && !words.some((w) => { const st = w.slice(0, Math.max(4, w.length - 2)); return t.includes(st) || comp.includes(st); })) missing.push(String(img));
+          if (words.length && !words.some((w) => { const st = w.slice(0, Math.max(4, w.length - 2)); return tt.includes(st) || comp.includes(st); })) missing.push(String(img));
         }
         if (missing.length) return { status: "advice", message: item.message.replace("{items}", fmtList(missing)), items: fmtList(missing) };
         return { status: "ok", evidence: fmtList(f.images.map(String)) };

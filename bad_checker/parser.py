@@ -23,7 +23,8 @@ UNIT_ALIASES = {
 
 _UNIT_RE = "|".join(sorted((re.escape(u) for u in UNIT_ALIASES), key=len, reverse=True))
 AMOUNT_RE = re.compile(
-    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*(?:\s*[x×х]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])",
+    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*(?:\s*[x×х]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])"
+    r"(?!\s*/\s*(?:кг|л|дм|kg|l)(?![а-яa-z])|\s*/\s*100\s*(?:г|мл|g|ml)(?![а-яa-z]))",   # «2000 мг/кг», «160 мг/л» — концентрация, а не количество
     re.IGNORECASE,
 )
 
@@ -153,6 +154,14 @@ def _pct_after(segment: str, pos: int) -> float | None:
 _LIST_SPLIT_RE = re.compile(r";|,(?!\d)(?![^();]*\))")
 
 
+def _list_with_last_amount(part: str) -> bool:
+    """Перечень через запятую, где количество (одно) — только у последнего компонента или его нет вовсе:
+    «сахар, подсластитель E955, витамин C — 60 мг» → три компонента."""
+    pieces = split_top_level(part)
+    amounts = [bool(AMOUNT_RE.search(normalize_amounts(x))) for x in pieces]
+    return len(pieces) > 1 and sum(amounts) <= 1 and not any(amounts[:-1])
+
+
 def split_top_level(text: str) -> list[str]:
     """Перечень через запятую → части по запятым вне скобок (с учётом вложенных) и не внутри «1,5»."""
     parts, cur, depth = [], [], 0
@@ -226,7 +235,7 @@ def parse_composition_text(text: str) -> list[Ingredient]:
                     continue
             for part in line.split(";"):
                 # перечень названий через запятую без количеств («Состав: масло, витамин D3 (…), …») — по компонентам
-                pieces = split_top_level(part) if "," in part and not AMOUNT_RE.search(normalize_amounts(part)) else [part]
+                pieces = split_top_level(part) if "," in part and _list_with_last_amount(part) else [part]
                 for piece in pieces:
                     add(split_segment(piece))
     for ing in result:
