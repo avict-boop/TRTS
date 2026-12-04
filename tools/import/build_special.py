@@ -28,8 +28,10 @@ def split_forms(s):
 def forms_table(path):
     res = {}
     for r in rows(path):
-        if len(r) < 2 or r[0] in ("Наименование", "") or r[0].startswith("("):
+        if not r or r[0] in ("Наименование", "") or r[0].startswith("("):
             continue
+        if len(r) < 2:          # «Инозит», «Парааминобензойная кислота»: ячейки с формами нет — форма само вещество
+            r = [r[0], r[0]]
         name = FIX_NAME.get(r[0].translate(SUB), r[0].translate(SUB))
         n = find_nutrient(name)
         if not n:

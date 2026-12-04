@@ -146,3 +146,11 @@ def test_json_input_valid_values():
 def test_no_label_is_not_compliant():
     r = analyze(Product(name="t", ingredients=[Ingredient("Витамин C", 50, "мг")]))
     assert "label_missing" in {f.code for f in r.findings if f.level.value == "warning"} and r.verdict != "СООТВЕТСТВУЕТ"
+
+
+def test_esters_and_names_from_annex():
+    n = nut(("Состав: альфа-токоферила ацетат 30 мг, трихолина цитрат 500 мг, инозитол 500 мг, "
+                                       "ПАБК 50 мг, флаволигнаны 50 мг, среднецепочечные жирные кислоты 1 г"))
+    assert set(n) >= {"vit_e", "choline", "inositol", "paba", "flavolignans"}
+    assert n["vit_e"].daily_amount == pytest.approx(27.33, abs=0.01) and n["vit_e"].low == pytest.approx(13.67, abs=0.01)
+    assert n["choline"].daily_amount == pytest.approx(0.3115, abs=0.001)
