@@ -72,12 +72,22 @@ for r in rows(f"{docs}/mr_t21_raw.jsonl"):
     for key, v in zip(header, r):
         if not key or key in vals:
             continue
-        num = re.match(r"\s*(\d+(?:[ ,.]\d+)*)", v.replace(" ", " "))
-        if num:
-            vals[key] = float(num.group(1).replace(" ", "").replace(",", "."))
+        v = v.replace(" ", " ")
+        f = lambda x: float(x.replace(" ", "").replace(",", "."))
+        sex = re.match(r"\s*(\d+(?:[,.]\d+)?)\s*\(м\)\s*/\s*(\d+(?:[,.]\d+)?)\s*\(д\)", v)   # «0,9 (м) / 1,0 (д)»
+        rng = re.match(r"\s*(\d+(?:[,.]\d+)?)\s*[-–]\s*(\d+(?:[,.]\d+)?)", v)                # «300 - 350»
+        num = re.match(r"\s*(\d+(?:[ ,.]\d+)*)", v)
+        if sex:
+            vals[key] = {"m": f(sex.group(1)), "f": f(sex.group(2))}
+        elif rng:
+            vals[key] = [f(rng.group(1)), f(rng.group(2))]
+        elif num:
+            vals[key] = f(num.group(1))
     if vals and unit:
         k = {"г": 1e6, "мг": 1e3, "мкг": 1}[unit.group(1)] / {"г": 1e6, "мг": 1e3, "мкг": 1}[n["unit"]]
-        norms[n["id"]] = {"label": label, **{a: round(v * k, 4) for a, v in vals.items()}}
+        conv = lambda v: ({s: round(x * k, 4) for s, x in v.items()} if isinstance(v, dict)
+                          else [round(x * k, 4) for x in v] if isinstance(v, list) else round(v * k, 4))
+        norms[n["id"]] = {"label": label, **{a: conv(v) for a, v in vals.items()}}
 
 out = {
  "_meta": {
@@ -85,12 +95,13 @@ out = {
   "forms_adult": "Прил. 7: формы витаминов, витаминоподобных и минеральных веществ для БАД для взрослых",
   "forms_child_under3": "Прил. 9: формы для БАД для детей от 1,5 до 3 лет",
   "plants_children": "Прил. 10: растительное сырьё для БАД для детей от 3 до 14 лет",
-  "child_norms": "МР 2.3.1.0253-21, табл. 21: суточная потребность детей по возрастным группам (в единицах справочника nutrients.json)",
+  "child_norms": "МР 2.3.1.0253-21, табл. 21: суточная потребность детей по возрастным группам (в единицах справочника nutrients.json); значение — число, диапазон [от, до] (в МР указан интервал) или {m, f} (разные нормы для мальчиков и девочек)",
  },
  "forms_adult": adult, "forms_child_under3": child, "plants_children": plants,
  "plants_under3": ["укроп", "фенхель", "ромашка", "anethum", "foeniculum", "chamomilla", "matricaria"],
  "child_norms": norms,
- "child_limits": {"under3_pct": 50, "pct_100": ["vit_a", "vit_d", "selenium", "copper", "zinc", "iodine", "iron"], "pct_other": 200},
+ "child_limits": {"under3_pct": 50, "pct_100": ["vit_a", "vit_d", "selenium", "copper", "zinc", "iodine", "iron"], "pct_other": 200,
+                  "pct_exempt": ["x_пищевые_волокна", "epa", "dha"], "min_age": 1.5},
  "child_allowed_groups": ["Витамины", "Витаминоподобные вещества", "Макроэлементы", "Микроэлементы", "Пищевые волокна",
                           "В т.ч. растворимые", "В т.ч. нерастворимые", "Микроорганизмы"],
  "child_allowed_ids": ["inulin", "fos", "lactulose", "arabinogalactan"],
@@ -102,6 +113,14 @@ out = {
                     "тригидрат", "гептагидрат", "гексагидрат", "пентагидрат"],
  "sport_phrase": "специализированн\\w* пищев\\w* продукц\\w* для питания спортсменов",
 }
+# разделы, которых нет в таблицах-источниках (заполняются вручную по тексту актов) — переносятся из прежнего файла
+_old = f"{sys.argv[1]}/bad_checker/data/special.json"
+if __import__("os").path.exists(_old):
+    prev = json.load(open(_old))
+    for key in ("group_sums", "child_under3_bad_excluded", "forms_not_allowed"):
+        if key in prev:
+            out[key] = prev[key]
+    out["_meta"] = {**prev.get("_meta", {}), **out["_meta"]}
 json.dump(out, open(f"{sys.argv[1]}/bad_checker/data/special.json", "w"), ensure_ascii=False, indent=1)
 # исправления названий после импорта (опечатки источника, обрезанные названия, «то же»)
 sys.path.insert(0, __import__("os").path.dirname(__file__)); __import__("name_fixes").apply_file('special', f"{sys.argv[1]}/bad_checker/data/special.json")

@@ -256,3 +256,40 @@ def test_reference_names_are_clean():
             assert w[1][:1].islower(), src          # вид — со строчной буквы
     for pl in load_db("special")["plants_children"]:
         assert pl["latin"] != "то же" and pl["parts"].lower() != "то же" and pl["parts"] and not pl["latin"].endswith(","), pl
+
+
+# --- аудит норм (norm-probes): источник йода, пол, возраст, диапазоны МР, прил. 9 -------------------
+B = "Биологически активная добавка к пище. "
+
+
+def codes(text, label):
+    return {f.level.value[0] + ":" + f.code for f in analyze(product_from_text("Состав:\n" + text, label_text=B + label)).findings}
+
+
+@pytest.mark.parametrize("text,label,want,not_want", [
+    ("Йод из морских водорослей 500 мкг", "Взрослым.", {"o:within:iodine"}, {"c:over_upper:iodine"}),       # сноска <2>: 1000 мкг
+    ("Йод из морских водорослей 1001 мкг", "Взрослым.", {"c:over_upper:iodine"}, set()),
+    ("Йод 500 мкг", "Взрослым.", {"c:over_upper:iodine"}, set()),                                          # обычный источник: 300
+    ("Йод из морских водорослей 200 мкг\nКалия йодид 200 мкг", "Взрослым.", {"w:over_upper_possible:iodine"}, set()),
+    ("Йод (источник — йодид калия) 20 мкг", "Детям от 2 до 3 лет.", {"c:child_under3_excluded:iodine"}, set()),
+    ("Калий (цитрат калия) 50 мг", "Детям от 2 до 3 лет.", {"c:child_under3_excluded:potassium"}, set()),
+    ("Магний 30 мг", "Детям от 2 до 3 лет.", set(), {"c:child_under3_excluded:magnesium"}),
+    ("Витамин K (менадион) 60 мкг", "Взрослым.", {"w:form_not_allowed:vit_k"}, set()),
+    ("Фолиевая кислота 650 мкг", "Детям от 11 до 14 лет. Для девочек.", {"w:child_over_possible:folate"},
+     {"c:child_over:folate", "c:over_upper:folate"}),                                                      # 300–350 мкг × 200%
+    ("Фтор 1,9 мг", "Для детей от 3 до 6 лет. Для девочек.", {"o:within:fluorine"}, {"c:child_over:fluorine"}),
+    ("Фтор 1,9 мг", "Для детей от 3 до 6 лет.", {"w:child_over_possible:fluorine"}, set()),                # 0,9 (м) / 1,0 (д)
+    ("Магний 100 мг", "Детям с 6 месяцев.", {"w:child_age_unsupported"}, {"c:child_over:magnesium"}),
+    ("Витамин C 210 мг", "Детям от 15 до 17 лет.", {"i:audience_child", "c:child_over:vit_c"}, set()),
+    ("Пищевые волокна 30 г", "Детям от 3 до 6 лет.", set(), {"c:child_over:x_пищевые_волокна"}),
+    ("Магний 50 мг", "Для детей от 1.5 до 3 лет.", {"c:child_over:magnesium"}, set()),                     # «1.5» — не конец фразы
+    ("Витамин C 10 мг", "Для детей от 3 до 6 лет.", {"o:within:vit_c"}, {"w:low_content:vit_c"}),          # 20% от 50 мг
+    ("Витамин C 180 мг", "Девочкам от 7 до 10 лет.", {"c:child_over:vit_c"}, set()),                       # 200% от 60 мг
+    ("Железо 25 мг", "Для мужчин.", {"c:over_upper:iron"}, set()),
+    ("Селен 10 мкг", "Рекомендовано мужчинам.", {"w:low_content:selenium"}, set()),
+    ("Железо 2 мг", "Рекомендовано женщинам.", {"w:low_content:iron"}, set()),
+    ("Селен 20 мкг", "Взрослым.", {"o:within:selenium"}, set()),
+])
+def test_norm_probes(text, label, want, not_want):
+    got = codes(text, label)
+    assert want <= got and not (not_want & got), got

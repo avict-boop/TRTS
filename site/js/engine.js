@@ -367,14 +367,28 @@
     // ---------- формы веществ, дети, спортсмены (как в analyzer.py) ----------
     const FORM_STOP = new Set(special.form_stopwords);
     const PLANT_WORDS = /(?<![а-яa-z])(экстракт|трав|корн|корен|лист|плод|цвет|семен|кора|коры|ягод|extract|herb|root|leaf|fruit|seed|flower|bark)/u;
-    const CHILD_WORD = /(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост)/u;
+    const CHILD_WORD = /(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост|девоч|мальчик)/u;
+    const SEX_M = /(?<![а-яa-z])(мужчин|мальчик|юнош)/u, SEX_F = /(?<![а-яa-z])(женщин|девоч|девуш)/u;
+    const SEX_KEY = { m: "мужчин", f: "женщин" };
     const CHILD_NEG = /противопоказ|не рекоменд|не предназначен|не применять|не давать|кроме|хран|недоступн|берег|от детей/u;
     const AGE_FROM = /(?<![а-я])(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(?:до\s*\d+\s*)?(лет|года|год|мес)/u;
     const AGE_TO = /до\s*(\d+)\s*(лет|года|год)/u;
     const SALT_RE = /(?<![а-я])[а-я]{3,}(ат|ит|ид)(?![а-я])/u;
     const NOT_SOURCE = pyRe(special.salt_not_source);
     const sportRe = pyRe(special.sport_phrase);
-    const CHILD_GROUPS = { "1-2": [1, 3], "3-6": [3, 7], "7-10": [7, 11], "11-14m": [11, 15], "11-14f": [11, 15] };
+    const CHILD_GROUPS = { "1-2": [1, 3], "3-6": [3, 7], "7-10": [7, 11], "11-14m": [11, 15], "11-14f": [11, 15], "15-17m": [15, 18], "15-17f": [15, 18] };
+    /** Возрастные группы МР 2.3.1.0253-21 для продукта (с учётом пола) — как child_groups в analyzer.py. */
+    function childGroups(aud) {
+      const a = aud.min_age, b = aud.max_age;
+      const groups = a < 3 ? ["1-2"] : Object.keys(CHILD_GROUPS).filter((g) => CHILD_GROUPS[g][0] < b && CHILD_GROUPS[g][1] > a);
+      const other = { m: "f", f: "m" }[aud.sex];
+      return groups.filter((g) => !(other && g.endsWith(other)));
+    }
+    /** Потребность группы: число, диапазон [от, до] или {m, f} → [наименьшая, наибольшая] для этого пола. */
+    function childNormRange(v, sex) {
+      const vals = Array.isArray(v) ? v : v && typeof v === "object" ? (sex in v ? [v[sex]] : Object.values(v)) : [v];
+      return [Math.min(...vals), Math.max(...vals)];
+    }
     const CHILD_BASIS = "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55; МР 2.3.1.0253-21, табл. 21";
     const MINERALS_ALL = new Set([...rules.minerals, "potassium", "sodium", "silicon", "cobalt", "fluorine", "vanadium", "boron", "silver"]);
     const SPORT_SKIP = new Set(["label_bad_status", "label_not_drug", "label_scope"]);
@@ -405,17 +419,28 @@
       const t = normalize(label || "");
       const sm = t.match(sportRe);
       if (sm && !/биологически активн[\p{L}]* добавк/u.test(t)) return { kind: "sport", evidence: sm[0] };
-      for (const sent of String(label || "").split(/[.;\n]/).map(normalize)) {   // делим до нормализации: она убирает переносы
+      const m = SEX_M.test(t), f = SEX_F.test(t);
+      const sex = m !== f ? { sex: m ? "m" : "f" } : {};       // для мужчин / для женщин (оба — не уточнено)
+      // делим до нормализации: она убирает переносы; точка между цифрами («1.5 года») — не конец предложения
+      for (const sent of String(label || "").split(/[;\n]|\.(?!\d)/).map(normalize)) {
         if (CHILD_WORD.test(sent) && !CHILD_NEG.test(sent)) {
           const a = sent.match(AGE_FROM), b = sent.match(AGE_TO);
           const age = a ? parseFloat(a[1].replace(",", ".")) / (a[2].startsWith("мес") ? 12 : 1) : null;
-          if (age != null && age >= 14) break;
-          return { kind: "child", min_age: age ?? 3, age_assumed: age == null, max_age: b ? parseFloat(b[1]) : 14, evidence: sent.trim().slice(0, 120) };
+          if (age != null && (age >= 18 || (age >= 14 && sent.includes("взросл")))) break;   // «взрослым и детям старше 14 лет»
+          return { kind: "child", min_age: age ?? 3, age_assumed: age == null,
+            max_age: b ? parseFloat(b[1]) : age != null && age >= 14 ? 18 : 14, evidence: sent.trim().slice(0, 120), ...sex };
         }
       }
-      return { kind: "adult" };
+      return { kind: "adult", ...sex };
     }
+    const FORMS_NOT_ALLOWED = (special.forms_not_allowed || []).map((r) => [r, pyRe(r.pattern)]);
     function checkForm(n, ing, add, aud) {
+      for (const [r, re] of FORMS_NOT_ALLOWED)
+        if (r.id === n.id && re.test(normalize(ing.raw || ing.name))) {
+          add("warning", `form_not_allowed:${n.id}`, `«${ing.name}»: этой формы вещества «${n.name}» нет в перечне форм для БАД. ` +
+            `Разрешены: ${r.allowed}`, { ingredient: ing.name, basis: r.basis });
+          return;
+        }
       const nameN = normalize(ing.name);
       if (!MINERALS_ALL.has(n.id) || !/[а-я]/u.test(nameN)) return;
       if (![...rules.compound_markers, "углекисл", "лимоннокисл", "сернокисл", "хлорист"].some((m) => nameN.includes(m)) && !SALT_RE.test(nameN)) return;
@@ -431,35 +456,71 @@
         { ingredient: ing.name, basis: `Единые сан.-эпид. требования, гл. II, разд. 1, ${annex}` });
     }
     function checkChildAllowed(n, ing, add, aud) {
+      const excl = special.child_under3_bad_excluded;
+      if (aud.min_age < 3 && excl.ids.includes(n.id)) {
+        add("critical", `child_under3_excluded:${n.id}`,
+          `«${ing.name}»: ${n.name} не допускается вносить в БАД для детей до 3 лет — строка прил. 9 со сноской <1> ` +
+          "разрешает это вещество только в других продуктах детского питания", { ingredient: ing.name, basis: excl.basis });
+        return;
+      }
       const table = special[aud.min_age < 3 ? "forms_child_under3" : "forms_adult"];
       if (n.id in table || special.child_allowed_groups.includes(n.group) || special.child_allowed_ids.includes(n.id)) return;
       add("critical", `child_not_allowed:${n.id}`,
         `«${ing.name}» (${n.name}): в БАД для детей допускаются только витамины и минеральные вещества ` +
         "из перечня, пищевые волокна, пробиотики и пребиотики", { ingredient: ing.name, basis: CHILD_BASIS });
     }
+    /** [наименьшая, наибольшая потребность, группа] для детской продукции — или null, если п. 55 к веществу не применяется. */
+    function childNorm(n, aud) {
+      const lim = special.child_limits, norms = special.child_norms[n.id];
+      if (aud.kind !== "child" || !norms || lim.pct_exempt.includes(n.id) || aud.min_age < lim.min_age) return null;
+      const vals = childGroups(aud).filter((g) => g in norms).map((g) => [...childNormRange(norms[g], aud.sex), g]);
+      if (!vals.length) return null;
+      return vals.reduce((m, v) => (v[0] < m[0] || (v[0] === m[0] && (v[1] < m[1] || (v[1] === m[1] && v[2] < m[2]))) ? v : m));
+    }
+    /** Нормы вещества для этого продукта: СПП, пол, источник (йод из водорослей), дети — как _effective в analyzer.py. */
+    function effective(n, aud, items = []) {
+      if (aud.kind === "sport" && n.upper_sport) {
+        log(`  СПП для спортсменов: ВДУ ${n.upper_sport} вместо ${n.upper}`);
+        return { ...n, upper: n.upper_sport, upper_min: null, upper_by_sex: null };
+      }
+      const key = SEX_KEY[aud.sex];
+      if (key && aud.kind === "adult") {
+        if ((n.adequate_by_sex || {})[key]) { log(`  для ${key}: АУП ${n.adequate_by_sex[key]}`); n = { ...n, adequate: n.adequate_by_sex[key] }; }
+        if ((n.upper_by_sex || {})[key]) { log(`  для ${key}: ВДУ ${n.upper_by_sex[key]}`); n = { ...n, upper: n.upper_by_sex[key], upper_min: null, upper_by_sex: null }; }
+      }
+      const src = n.upper_by_source, prim = items.filter((e) => !e.secondary);
+      if (src && prim.length) {
+        const re = pyRe(src.pattern), hits = prim.map((e) => re.test(normalize(e.ing.raw || e.ing.name)));
+        if (hits.every(Boolean)) { log(`  источник «${src.label}»: ВДУ ${src.upper}`); n = { ...n, upper: src.upper }; }
+        else if (hits.some(Boolean)) { log(`  источники разные: ВДУ ${n.upper}–${src.upper}`); n = { ...n, upper: src.upper, upper_soft: n.upper }; }
+      }
+      const cn = aud.kind === "child" && childNorm(n, aud);
+      if (cn) n = { ...n, adequate: cn[0] };        // «не менее 15%» — от потребности детей этого возраста
+      return n;
+    }
+    /** П. 55: доза для детей — доля потребности возрастной группы. true — предел применён. */
     function checkChildDose(n, res, amountStr, ing, add, aud, resLo = res) {
-      const norms = special.child_norms[n.id];
-      if (!norms) return;
-      const a = aud.min_age, b = aud.max_age;
-      const groups = a < 3 ? ["1-2"] : Object.keys(CHILD_GROUPS).filter((g) => CHILD_GROUPS[g][0] < b && CHILD_GROUPS[g][1] > a);
-      const vals = groups.filter((g) => g in norms).map((g) => [norms[g], g]);
-      if (!vals.length) return;
-      const [norm, group] = vals.reduce((m, v) => (v[0] < m[0] || (v[0] === m[0] && v[1] < m[1]) ? v : m));
-      const lim = special.child_limits;
+      const found = childNorm(n, aud);
+      if (!found) return false;
+      const [nlo, nhi, group] = found;
+      const a = aud.min_age, b = aud.max_age, lim = special.child_limits, unit = n.unit;
       const pctLim = a < 3 ? lim.under3_pct : lim.pct_100.includes(n.id) ? 100 : lim.pct_other;
-      const limit = (norm * pctLim) / 100;
-      log(`  дети ${fmt(a)}–${fmt(b)} лет: потребность ${norm} ${n.unit} (группа ${group}), предел ${pctLim}% = ${limit}`);
+      const loLim = (nlo * pctLim) / 100, hiLim = (nhi * pctLim) / 100;
+      log(`  дети ${fmt(a)}–${fmt(b)} лет: потребность ${nlo}–${nhi} ${unit} (группа ${group}), предел ${pctLim}% = ${loLim}–${hiLim}`);
       const low = resLo.daily_amount, ages = group.replace("m", "").replace("f", "");
-      if (low > limit)
-        add("critical", `child_over:${n.id}`,
-          `${n.name}: ${amountStr} — для детей ${ages} лет допускается не более ` +
-          `${pctLim}% суточной потребности (${fmt(limit)} ${n.unit}); превышено ${times(low / limit)}`,
-          { ingredient: ing.name, basis: CHILD_BASIS });
-      else if (res.daily_amount > limit)
-        add("warning", `child_over_possible:${n.id}`,
-          `${n.name}: ${amountStr} — для детей ${ages} лет допускается не более ${pctLim}% суточной ` +
-          `потребности (${fmt(limit)} ${n.unit}); может быть превышено — количество зависит от формы соли`,
-          { ingredient: ing.name, basis: CHILD_BASIS });
+      const who = { m: " (мальчики)", f: " (девочки)" }[aud.sex] || "";
+      const limTxt = loLim === hiLim ? fmt(loLim) : `${fmt(loLim)}–${fmt(hiLim)}`;
+      const head = `${n.name}: ${amountStr} — для детей ${ages} лет${who} допускается не более ${pctLim}% суточной потребности (${limTxt} ${unit})`;
+      if (low > hiLim)
+        add("critical", `child_over:${n.id}`, `${head}; превышено ${times(low / hiLim)}`, { ingredient: ing.name, basis: CHILD_BASIS });
+      else if (res.daily_amount > loLim) {
+        const why = low <= loLim && loLim < res.daily_amount && loLim === hiLim ? "количество зависит от формы соли"
+          : "потребность по МР 2.3.1.0253-21 указана диапазоном или различается для мальчиков и девочек — уточните целевую группу на этикетке";
+        add("warning", `child_over_possible:${n.id}`, `${head}; может быть превышено — ${why}`, { ingredient: ing.name, basis: CHILD_BASIS });
+      } else if (!(n.min_15 && (100 * res.daily_amount) / nlo < 15))
+        add("ok", `within:${n.id}`, `${n.name}: ${amountStr} — ${Math.round((100 * res.daily_amount) / nlo)}% потребности детей ${ages} лет${who}; ` +
+          `не превышает ${pctLim}% (${limTxt} ${unit})`, { ingredient: ing.name, basis: CHILD_BASIS });
+      return true;
     }
     function checkChildPlant(ing, add, aud) {
       const t = normalize(ing.raw || ing.name);
@@ -698,6 +759,11 @@
           add("info", "audience_child",
             `Продукт для детей (${!aud.age_assumed ? "с " + fmt(aud.min_age) + " лет" : "возраст не указан — проверка как для детей с 3 лет"}` +
             `): применены требования к БАД для детей («${aud.evidence.slice(0, 60)}»)`, { basis: CHILD_BASIS });
+        if (aud.kind === "child" && aud.min_age < special.child_limits.min_age)
+          add("warning", "child_age_unsupported",
+            `Продукт для детей с ${fmt(Math.round(aud.min_age * 12))} мес.: нормативы п. 55 для БАД установлены для детей ` +
+            "с 1,5 лет (до 3 лет — не более 50% потребности); на более ранний возраст они не распространяются. " +
+            "Допустимость и дозы — только по документам изготовителя и экспертизе", { basis: CHILD_BASIS });
         else if (aud.kind === "sport")
           add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
             "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
@@ -708,7 +774,7 @@
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
           checkProhibited(ing, add, actives);
           checkAdditives(ing, add);
-          if (aud.kind === "child") checkChildPlant(ing, add, aud);
+          if (aud.kind === "child" && aud.min_age < 14) checkChildPlant(ing, add, aud);   // прил. 10 — для детей от 3 до 14 лет
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount, aud);
         }
         for (const g of cur.groups.values()) checkDose(g, p, add, nutrientsOut, aud);
@@ -946,11 +1012,8 @@
       const aup = n.adequate_by_sex ? Object.values(n.adequate_by_sex) : n.adequate ? [n.adequate] : [];
       let child = [];
       const norms = aud.kind === "child" ? special.child_norms[n.id] : null;
-      if (norms) {
-        const a = aud.min_age, b = aud.max_age;
-        const groups = a < 3 ? ["1-2"] : Object.keys(CHILD_GROUPS).filter((g) => CHILD_GROUPS[g][0] < b && CHILD_GROUPS[g][1] > a);
-        child = groups.filter((g) => g in norms).map((g) => [norms[g], "basis_child"]);
-      }
+      if (norms)
+        child = childGroups(aud).filter((g) => g in norms).flatMap((g) => [...new Set(childNormRange(norms[g], aud.sex))].map((v) => [v, "basis_child"]));
       const trs = tr ? [[tr, "basis"]] : [], aups = aup.map((v) => [v, "basis_aup"]);
       const legal = child.length ? child : trs.length ? trs : aups;
       return [legal, [...trs, ...aups].filter((r) => !legal.some((l) => l[0] === r[0] && l[1] === r[1]))];
@@ -1053,7 +1116,7 @@
       for (const [g] of GROUP_SUMS) {
         let n = nutrientById.get(g.id);
         if (!n) continue;
-        if (aud.kind === "sport" && n.upper_sport) n = { ...n, upper: n.upper_sport };
+        n = effective(n, aud);
         if (n.upper == null) continue;
         const unit = n.unit, parts = [];
         for (const mid of g.members || []) {
@@ -1083,10 +1146,7 @@
       let n = g.n;
       const allItems = g.items, unit = n.unit;
       if (allItems.every((e) => e.secondary)) { log(`${n.name}: только в составе солей других веществ — в состав как самостоятельное вещество не входит`); return; }
-      if (aud.kind === "sport" && n.upper_sport) {
-        log(`  СПП для спортсменов: ВДУ ${n.upper_sport} вместо ${n.upper}`);
-        n = { ...n, upper: n.upper_sport, upper_min: null, upper_by_sex: null };
-      }
+      n = effective(n, aud, allItems);
       const k = p.amounts_per_unit ? p.units_per_day : 1;
       const st = statements(allItems);
       let conflict = false, chosen;
@@ -1130,11 +1190,16 @@
       if (conflict) amountStr += " (по разным разделам этикетки)";
       else if (items.length > 1)
         amountStr += " (сумма: " + items.map((e) => `${e.label} ${amountRange(e.lo * k, e.hi * k, unit, e.lo !== e.hi || !!e.salt)}`).join(" + ") + ")";
-      if (aud.kind === "child") checkChildDose(n, res, amountStr, ing, add, aud, resLo);
+      const child = aud.kind === "child" && checkChildDose(n, res, amountStr, ing, add, aud, resLo);
       if (n.sport_only && aud.kind === "sport") log("  только для СПП для спортсменов — продукт и есть СПП для спортсменов");
       else if (n.sport_only)
         add("warning", `sport_only:${n.id}`, `${n.name}: по Приложению 5 допускается только в специализированной пищевой продукции ` +
           "для питания спортсменов, а не в БАД общего назначения", { ingredient: ing.name, basis });
+      if (child) {        // для детей предел — п. 55 (доля потребности возрастной группы), а не ВДУ для взрослых
+        if (n.min_15 && res.pct_adequate < 15) lowContent(n, res, amountStr, ing, add);
+        else lowPossible(n, res, amountStr, ing, add);
+        return;
+      }
       if (n.upper == null) {
         if (n.adequate && res.pct_adequate < 15 && n.min_15) { lowContent(n, res, amountStr, ing, add); return; }
         lowPossible(n, res, amountStr, ing, add);
@@ -1152,6 +1217,12 @@
           `${lo < hi ? " даже при наименьшем возможном количестве" : ""}` +
           (n.adequate ? `; суточная потребность (${fmt(n.adequate)} ${unit}) превышена ${times(resLo.ratio_adequate)}` : ""),
           { ingredient: ing.name, basis });
+      } else if (n.upper_soft && hi > n.upper_soft) {
+        const src = n.upper_by_source;
+        add("warning", `over_upper_possible:${n.id}`,
+          `${n.name}: ${amountStr} — ВДУ ${fmt(n.upper_soft)} ${unit}, а для источника «${src.label}» — ${fmt(n.upper)} ${unit}. ` +
+          "В составе оба источника, а сколько вещества из каждого — не указано: превышение возможно. Укажите количество из каждого источника",
+          { ingredient: ing.name, basis: `${basis}; ${src.basis}` });
       } else if (hi > n.upper) {
         add("warning", `over_upper_possible:${n.id}`,
           `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) может быть превышен ` +

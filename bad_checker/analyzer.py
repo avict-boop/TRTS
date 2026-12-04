@@ -269,11 +269,34 @@ SALT_TOLERANCE = 0.15     # расхождение «соль ↔ пересчё
 _FORM_SYN = _SPECIAL["form_synonyms"]
 _FORM_STOP = set(_SPECIAL["form_stopwords"])
 _PLANT_WORDS = re.compile(r"(?<![а-яa-z])(экстракт|трав|корн|корен|лист|плод|цвет|семен|кора|коры|ягод|extract|herb|root|leaf|fruit|seed|flower|bark)")
-_CHILD_WORD = re.compile(r"(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост)")
+_CHILD_WORD = re.compile(r"(?<![а-яa-z])(дет(ям|ей|ский|ская|ское|ских)|ребен|подрост|девоч|мальчик)")
+_SEX_M = re.compile(r"(?<![а-яa-z])(мужчин|мальчик|юнош)")
+_SEX_F = re.compile(r"(?<![а-яa-z])(женщин|девоч|девуш)")
 _CHILD_NEG = re.compile(r"противопоказ|не рекоменд|не предназначен|не применять|не давать|кроме|хран|недоступн|берег|от детей")
 _AGE_FROM = re.compile(r"(?<![а-я])(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(?:до\s*\d+\s*)?(лет|года|год|мес)")
 _AGE_TO = re.compile(r"до\s*(\d+)\s*(лет|года|год)")
-CHILD_GROUPS = {"1-2": (1, 3), "3-6": (3, 7), "7-10": (7, 11), "11-14m": (11, 15), "11-14f": (11, 15)}
+CHILD_GROUPS = {"1-2": (1, 3), "3-6": (3, 7), "7-10": (7, 11), "11-14m": (11, 15), "11-14f": (11, 15),
+                "15-17m": (15, 18), "15-17f": (15, 18)}
+SEX_KEY = {"m": "мужчин", "f": "женщин"}
+
+
+def child_groups(aud: dict) -> list:
+    """Возрастные группы МР 2.3.1.0253-21 для продукта (с учётом пола, если он указан на этикетке)."""
+    a, b = aud["min_age"], aud["max_age"]
+    groups = ["1-2"] if a < 3 else [g for g, (lo, hi) in CHILD_GROUPS.items() if lo < b and hi > a]
+    other = {"m": "f", "f": "m"}.get(aud.get("sex"))
+    return [g for g in groups if not (other and g.endswith(other))]
+
+
+def child_norm_range(v, sex=None) -> tuple:
+    """Потребность группы: число, диапазон [от, до] или {m, f} → (наименьшая, наибольшая) для этого пола."""
+    if isinstance(v, dict):
+        vals = [v[sex]] if sex in v else list(v.values())
+    elif isinstance(v, list):
+        vals = v
+    else:
+        vals = [v]
+    return min(vals), max(vals)
 CHILD_BASIS = "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55; МР 2.3.1.0253-21, табл. 21"
 
 
@@ -428,15 +451,19 @@ def detect_audience(label: str) -> dict:
     text = normalize(label or "")
     if re.search(_SPECIAL["sport_phrase"], text) and not re.search(r"биологически активн\w* добавк", text):
         return {"kind": "sport", "evidence": re.search(_SPECIAL["sport_phrase"], text).group(0)}
-    for sent in (normalize(x) for x in re.split(r"[.;\n]", label or "")):   # делим до нормализации: она убирает переносы
+    m, f = _SEX_M.search(text), _SEX_F.search(text)
+    sex = {"sex": "m" if m else "f"} if bool(m) != bool(f) else {}     # для мужчин / для женщин (оба — не уточнено)
+    # делим до нормализации: она убирает переносы; точка между цифрами («1.5 года») — не конец предложения
+    for sent in (normalize(x) for x in re.split(r"[;\n]|\.(?!\d)", label or "")):
         if _CHILD_WORD.search(sent) and not _CHILD_NEG.search(sent):
             a, b = _AGE_FROM.search(sent), _AGE_TO.search(sent)
             age = float(a.group(1).replace(",", ".")) / (12 if a and a.group(2).startswith("мес") else 1) if a else None
-            if age is not None and age >= 14:
-                break
+            if (age is not None and age >= 18) or (age is not None and age >= 14 and "взросл" in sent):
+                break       # «взрослым и детям старше 14 лет» — нормы для взрослых
             return {"kind": "child", "min_age": age if age is not None else 3.0, "age_assumed": age is None,
-                    "max_age": float(b.group(1)) if b else 14.0, "evidence": sent.strip()[:120]}
-    return {"kind": "adult"}
+                    "max_age": float(b.group(1)) if b else (18.0 if age is not None and age >= 14 else 14.0),
+                    "evidence": sent.strip()[:120], **sex}
+    return {"kind": "adult", **sex}
 
 
 class Analyzer:
@@ -476,6 +503,12 @@ class Analyzer:
                 Level.INFO, "audience_child",
                 f"Продукт для детей ({'с ' + _fmt(a['min_age']) + ' лет' if not a.get('age_assumed') else 'возраст не указан — проверка как для детей с 3 лет'}"
                 f"): применены требования к БАД для детей («{a['evidence'][:60]}»)", basis=CHILD_BASIS))
+            if a["min_age"] < _SPECIAL["child_limits"]["min_age"]:
+                report.findings.append(Finding(
+                    Level.WARNING, "child_age_unsupported",
+                    f"Продукт для детей с {_fmt(round(a['min_age'] * 12))} мес.: нормативы п. 55 для БАД установлены для детей "
+                    f"с 1,5 лет (до 3 лет — не более 50% потребности); на более ранний возраст они не распространяются. "
+                    f"Допустимость и дозы — только по документам изготовителя и экспертизе", basis=CHILD_BASIS))
         elif self._aud["kind"] == "sport":
             report.findings.append(Finding(
                 Level.INFO, "audience_sport",
@@ -488,7 +521,7 @@ class Analyzer:
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
             self._check_prohibited(ing, report)
             self._check_additives(ing, report)
-            if self._aud["kind"] == "child":
+            if self._aud["kind"] == "child" and self._aud["min_age"] < 14:      # прил. 10 — для детей от 3 до 14 лет
                 self._check_child_plant(ing, report)
             self._check_nutrient(ing, product, report)
         for g in self._groups.values():
@@ -620,9 +653,8 @@ class Analyzer:
         child = []
         norms = _SPECIAL["child_norms"].get(nutrient["id"]) if aud["kind"] == "child" else None
         if norms:
-            a, b = aud["min_age"], aud["max_age"]
-            groups = ["1-2"] if a < 3 else [g for g, (lo, hi) in CHILD_GROUPS.items() if lo < b and hi > a]
-            child = [(norms[g], "basis_child") for g in groups if g in norms]
+            child = [(v, "basis_child") for g in child_groups(aud) if g in norms
+                     for v in dict.fromkeys(child_norm_range(norms[g], aud.get("sex")))]
         trs = [(tr, "basis")] if tr else []
         aups = [(v, "basis_aup") for v in aup]
         legal = child or trs or aups
@@ -759,16 +791,49 @@ class Analyzer:
                     f"{n['name']}: сумма {amount_range(lo, hi, unit, lo != hi)}/сут ({what}) — в пределах верхнего допустимого "
                     f"уровня для суммы ({upper})", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
 
-    def _effective(self, nutrient: dict) -> dict:
+    def _effective(self, nutrient: dict, items: list | None = None) -> dict:
+        """Нормы вещества для этого продукта: СПП для спортсменов, пол, источник (йод из водорослей), дети."""
         aud = getattr(self, "_aud", {"kind": "adult"})
-        if aud["kind"] == "sport" and nutrient.get("upper_sport"):
-            log.debug("  СПП для спортсменов: ВДУ %s вместо %s", nutrient["upper_sport"], nutrient["upper"])
-            return {**nutrient, "upper": nutrient["upper_sport"], "upper_min": None, "upper_by_sex": None}
-        return nutrient
+        n = nutrient
+        if aud["kind"] == "sport" and n.get("upper_sport"):
+            log.debug("  СПП для спортсменов: ВДУ %s вместо %s", n["upper_sport"], n["upper"])
+            return {**n, "upper": n["upper_sport"], "upper_min": None, "upper_by_sex": None}
+        key = SEX_KEY.get(aud.get("sex"))
+        if key and aud["kind"] == "adult":
+            if (n.get("adequate_by_sex") or {}).get(key):
+                log.debug("  для %s: АУП %s", key, n["adequate_by_sex"][key])
+                n = {**n, "adequate": n["adequate_by_sex"][key]}
+            if (n.get("upper_by_sex") or {}).get(key):
+                log.debug("  для %s: ВДУ %s", key, n["upper_by_sex"][key])
+                n = {**n, "upper": n["upper_by_sex"][key], "upper_min": None, "upper_by_sex": None}
+        src = n.get("upper_by_source")
+        prim = [e for e in items or [] if not e["secondary"]]
+        if src and prim:
+            hits = [bool(re.search(src["pattern"], normalize(e["ing"].raw or e["ing"].name))) for e in prim]
+            if all(hits):
+                log.debug("  источник «%s»: ВДУ %s", src["label"], src["upper"])
+                n = {**n, "upper": src["upper"]}
+            elif any(hits):
+                log.debug("  источники разные: ВДУ %s–%s", n["upper"], src["upper"])
+                n = {**n, "upper": src["upper"], "upper_soft": n["upper"]}
+        if aud["kind"] == "child" and self._child_norm(n):
+            nlo = self._child_norm(n)[0]
+            n = {**n, "adequate": nlo}       # «не менее 15%» — от потребности детей этого возраста
+        return n
+
+    def _child_norm(self, nutrient: dict):
+        """(наименьшая, наибольшая потребность, группа) для детской продукции — или None, если п. 55 к веществу не применяется."""
+        aud = getattr(self, "_aud", {"kind": "adult"})
+        lim = _SPECIAL["child_limits"]
+        norms = _SPECIAL["child_norms"].get(nutrient["id"])
+        if aud["kind"] != "child" or not norms or nutrient["id"] in lim["pct_exempt"] or aud["min_age"] < lim["min_age"]:
+            return None
+        vals = [(*child_norm_range(norms[g], aud.get("sex")), g) for g in child_groups(aud) if g in norms]
+        return min(vals) if vals else None
 
     def _check_dose(self, g: dict, product: Product, report: Report) -> None:
         """Сумма вещества из всех источников за сутки → ВДУ, 15% АУП, нормы для детей."""
-        nutrient, all_items = self._effective(g["n"]), g["items"]
+        nutrient, all_items = self._effective(g["n"], g["items"]), g["items"]
         if all(e["secondary"] for e in all_items):
             log.debug("%s: только в составе солей других веществ — в состав как самостоятельное вещество не входит", nutrient["name"])
             return
@@ -823,8 +888,7 @@ class Analyzer:
             amount_str += " (сумма: " + " + ".join(
                 f"{e['label']} {amount_range(e['lo'] * k, e['hi'] * k, unit, e['lo'] != e['hi'] or bool(e['salt']))}" for e in items) + ")"
         aud = getattr(self, "_aud", {"kind": "adult"})
-        if aud["kind"] == "child":
-            self._check_child_dose(nutrient, res, amount_str, ing, report, aud, res_lo)
+        child = aud["kind"] == "child" and self._check_child_dose(nutrient, res, amount_str, ing, report, aud, res_lo)
         if nutrient.get("sport_only") and aud["kind"] == "sport":
             log.debug("  только для СПП для спортсменов — продукт и есть СПП для спортсменов")
         elif nutrient.get("sport_only"):
@@ -833,6 +897,12 @@ class Analyzer:
                 f"{nutrient['name']}: по Приложению 5 допускается только в специализированной пищевой продукции "
                 f"для питания спортсменов, а не в БАД общего назначения",
                 ingredient=ing.name, basis=basis))
+        if child:       # для детей предел — п. 55 (доля потребности возрастной группы), а не ВДУ для взрослых
+            if nutrient.get("min_15") and res.pct_adequate < 15:
+                self._low_content(nutrient, res, amount_str, ing, report)
+            else:
+                self._low_possible(nutrient, res, amount_str, ing, report)
+            return
         if nutrient["upper"] is None:
             if nutrient.get("adequate") and res.pct_adequate < 15 and nutrient.get("min_15"):
                 self._low_content(nutrient, res, amount_str, ing, report)
@@ -855,6 +925,14 @@ class Analyzer:
                 f"{nutrient['name']}: {amount_str} — верхний допустимый уровень ({upper}) "
                 f"превышен {times(res_lo.ratio_upper)}{' даже при наименьшем возможном количестве' if lo < hi else ''}{extra}",
                 ingredient=ing.name, basis=basis))
+        elif nutrient.get("upper_soft") and hi > nutrient["upper_soft"]:
+            src = nutrient["upper_by_source"]
+            report.findings.append(Finding(
+                Level.WARNING, f"over_upper_possible:{nutrient['id']}",
+                f"{nutrient['name']}: {amount_str} — ВДУ {_fmt(nutrient['upper_soft'])} {unit}, а для источника «{src['label']}» — "
+                f"{_fmt(nutrient['upper'])} {unit}. В составе оба источника, а сколько вещества из каждого — не указано: "
+                f"превышение возможно. Укажите количество из каждого источника",
+                ingredient=ing.name, basis=f"{basis}; {src['basis']}"))
         elif hi > nutrient["upper"]:
             report.findings.append(Finding(
                 Level.WARNING, f"over_upper_possible:{nutrient['id']}",
@@ -1116,6 +1194,13 @@ class Analyzer:
     # --- формы веществ и детские БАД ------------------------------------------
     def _check_form(self, nutrient, ing, report, aud) -> None:
         """Прил. 7 (взрослые) / прил. 9 (дети до 3 лет): соль минерального вещества должна быть из перечня."""
+        for rule in _SPECIAL["forms_not_allowed"]:
+            if rule["id"] == nutrient["id"] and re.search(rule["pattern"], normalize(ing.raw or ing.name)):
+                report.findings.append(Finding(
+                    Level.WARNING, f"form_not_allowed:{nutrient['id']}",
+                    f"«{ing.name}»: этой формы вещества «{nutrient['name']}» нет в перечне форм для БАД. "
+                    f"Разрешены: {rule['allowed']}", ingredient=ing.name, basis=rule["basis"]))
+                return
         if nutrient["id"] not in MINERALS_ALL or not re.search(r"[а-я]", normalize(ing.name)):
             return
         name_n = normalize(ing.name)
@@ -1139,6 +1224,13 @@ class Analyzer:
 
     def _check_child_allowed(self, nutrient, ing, report, aud) -> None:
         """П. 55: в БАД для детей — только витамины и минеральные вещества (прил. 7/9), пищевые волокна, пробиотики, пребиотики."""
+        excl = _SPECIAL["child_under3_bad_excluded"]
+        if aud["min_age"] < 3 and nutrient["id"] in excl["ids"]:
+            report.findings.append(Finding(
+                Level.CRITICAL, f"child_under3_excluded:{nutrient['id']}",
+                f"«{ing.name}»: {nutrient['name']} не допускается вносить в БАД для детей до 3 лет — строка прил. 9 со сноской <1> "
+                f"разрешает это вещество только в других продуктах детского питания", ingredient=ing.name, basis=excl["basis"]))
+            return
         table = _SPECIAL["forms_child_under3" if aud["min_age"] < 3 else "forms_adult"]
         if (nutrient["id"] in table or nutrient.get("group") in _SPECIAL["child_allowed_groups"]
                 or nutrient["id"] in _SPECIAL["child_allowed_ids"]):
@@ -1148,35 +1240,41 @@ class Analyzer:
             f"«{ing.name}» ({nutrient['name']}): в БАД для детей допускаются только витамины и минеральные вещества "
             f"из перечня, пищевые волокна, пробиотики и пребиотики", ingredient=ing.name, basis=CHILD_BASIS))
 
-    def _check_child_dose(self, nutrient, res, amount_str, ing, report, aud, res_lo=None) -> None:
-        norms = _SPECIAL["child_norms"].get(nutrient["id"])
-        if not norms:
-            return
+    def _check_child_dose(self, nutrient, res, amount_str, ing, report, aud, res_lo=None) -> bool:
+        """П. 55: доза для детей — доля потребности возрастной группы (МР 2.3.1.0253-21). True — предел применён."""
+        found = self._child_norm(nutrient)
+        if not found:
+            return False
+        nlo, nhi, group = found
         a, b = aud["min_age"], aud["max_age"]
-        groups = ["1-2"] if a < 3 else [g for g, (lo, hi) in CHILD_GROUPS.items() if lo < b and hi > a]
-        vals = [(norms[g], g) for g in groups if g in norms]
-        if not vals:
-            return
-        norm, group = min(vals)
         lim = _SPECIAL["child_limits"]
         pct_lim = lim["under3_pct"] if a < 3 else (100 if nutrient["id"] in lim["pct_100"] else lim["pct_other"])
-        limit = norm * pct_lim / 100
-        log.debug("  дети %s–%s лет: потребность %s %s (группа %s), предел %s%% = %s", _fmt(a), _fmt(b), norm,
-                  nutrient["unit"], group, pct_lim, limit)
+        lo_lim, hi_lim = nlo * pct_lim / 100, nhi * pct_lim / 100
+        log.debug("  дети %s–%s лет: потребность %s–%s %s (группа %s), предел %s%% = %s–%s", _fmt(a), _fmt(b), nlo, nhi,
+                  nutrient["unit"], group, pct_lim, lo_lim, hi_lim)
         low = (res_lo or res).daily_amount
+        unit = nutrient["unit"]
         ages = group.replace('m', '').replace('f', '')
-        if low > limit:
+        who = {"m": " (мальчики)", "f": " (девочки)"}.get(aud.get("sex"), "")
+        lim_txt = _fmt(lo_lim) if lo_lim == hi_lim else f"{_fmt(lo_lim)}–{_fmt(hi_lim)}"
+        head = f"{nutrient['name']}: {amount_str} — для детей {ages} лет{who} допускается не более {pct_lim}% суточной потребности ({lim_txt} {unit})"
+        if low > hi_lim:
             report.findings.append(Finding(
-                Level.CRITICAL, f"child_over:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — для детей {ages} лет допускается не более "
-                f"{pct_lim}% суточной потребности ({_fmt(limit)} {nutrient['unit']}); превышено {times(low / limit)}",
+                Level.CRITICAL, f"child_over:{nutrient['id']}", f"{head}; превышено {times(low / hi_lim)}",
                 ingredient=ing.name, basis=CHILD_BASIS))
-        elif res.daily_amount > limit:
+        elif res.daily_amount > lo_lim:
+            why = ("количество зависит от формы соли" if low <= lo_lim < res.daily_amount and lo_lim == hi_lim else
+                   "потребность по МР 2.3.1.0253-21 указана диапазоном или различается для мальчиков и девочек — "
+                   "уточните целевую группу на этикетке")
             report.findings.append(Finding(
-                Level.WARNING, f"child_over_possible:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — для детей {ages} лет допускается не более {pct_lim}% суточной "
-                f"потребности ({_fmt(limit)} {nutrient['unit']}); может быть превышено — количество зависит от формы соли",
+                Level.WARNING, f"child_over_possible:{nutrient['id']}", f"{head}; может быть превышено — {why}",
                 ingredient=ing.name, basis=CHILD_BASIS))
+        elif not (nutrient.get("min_15") and 100 * res.daily_amount / nlo < 15):     # мало — см. _low_content
+            report.findings.append(Finding(
+                Level.OK, f"within:{nutrient['id']}",
+                f"{nutrient['name']}: {amount_str} — {round_half_up(100 * res.daily_amount / nlo):g}% потребности детей {ages} лет{who}; "
+                f"не превышает {pct_lim}% ({lim_txt} {unit})", ingredient=ing.name, basis=CHILD_BASIS))
+        return True
 
     def _check_child_plant(self, ing, report) -> None:
         """Растительное сырьё в детских БАД: до 3 лет — только укроп, фенхель, ромашка; 3–14 лет — только прил. 10."""
