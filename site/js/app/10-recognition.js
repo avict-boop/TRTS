@@ -442,11 +442,8 @@
       const texts = src.filter((x) => x.kind === "text").map((x) => x.text), image = src.find((x) => x.kind === "image");
       dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.join("").length} символов), изображений ${src.length - texts.length}${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
       if (texts.length) {
-        const all = texts.join("\n\n");
-        await fromText(all, `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`);
-        // в макете название обычно — первая строка (без кавычек); нужно для проверки «компоненты из названия есть в составе»
-        const first = (all.split("\n").map((l) => l.trim()).find(Boolean) || "");
-        if (!$("pname").value.trim() && first.length <= 60 && !/[:;]|^(бад|биологически|состав)/iu.test(first)) $("pname").value = toReview.autoName = first;
+        // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
+        await fromText(texts.join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно, без распознавания.`, { layout: true });
       }
       else if (image) {
         // текст переведён в кривые (или это скан) — читать придётся с картинки

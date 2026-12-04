@@ -166,6 +166,7 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
       </details>
       <div class="actions bar">
         <button class="btn primary" type="button" id="go">Проверить состав</button>
+        <button class="btn ghost" type="button" id="reparse-ai" title="Отправить исходный текст ИИ и заполнить поля его разбором — так же, как пакетная проверка «Всё через ИИ»">Разобрать через ИИ</button>
         <button class="btn ghost view-photo" type="button" id="photo-open-3" hidden>Фото</button>
       </div>
       <p class="restart-row"><button class="btn ghost small" type="button" id="restart">Начать заново с новой этикетки</button></p>
@@ -228,11 +229,13 @@ try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiP
     </details>
     <div class="batch-opts">
       <div class="field">
-        <label for="batch-mode">Распознавание фото</label>
-        <select id="batch-mode">
-          <option value="ai">ИИ через OpenRouter — точнее</option>
-          <option value="server" hidden>ИИ на сервере</option>
+        <label for="batch-mode">Как проверять</label>
+        <select id="batch-mode" aria-describedby="batch-mode-hint">
+          <option value="ai_all">Всё через ИИ — фото и тексты (как проверка по одному через ИИ)</option>
+          <option value="ai">Фото через ИИ, тексты — без ИИ (как проверка введённого текста)</option>
+          <option value="server" hidden>Фото — ИИ на сервере, тексты — без ИИ</option>
         </select>
+        <small class="hint" id="batch-mode-hint">Каждый продукт проверяется тем же путём, что и при проверке по одному без правок на шаге «Текст».</small>
       </div>
       <div class="field" id="batch-key-wrap" hidden>
         <label for="batch-key">Ключ OpenRouter</label>

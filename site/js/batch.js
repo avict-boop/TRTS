@@ -58,21 +58,24 @@
   // ---------- проверка одного продукта ---------------------------------------------------
   async function processItem(it, mode) {
     it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
-    const images = it.sources.filter((s) => s.kind === "image");
-    // только тексты — проверка движком без обращения к ИИ (детерминированно, без ключа и без сети)
-    if (mode === "ai" && images.length) {
-      // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету
+    const images = it.sources.filter((s) => s.kind === "image"), textSrc = it.sources.filter((s) => s.kind === "text");
+    // «ai_all» — через ИИ и фото, и тексты; «ai» — фото через ИИ, продукт только из текстов — движком без ИИ (без ключа и сети)
+    if ((mode === "ai" && images.length) || mode === "ai_all") {
+      // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету. Только текст — одним текстом,
+      // как кнопка «Разобрать ИИ» на шаге «Текст» при проверке по одному
       try {
         const ui = { set textContent(t) { it.status = t; renderItem(it); } };
-        const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts: it.sources.filter((s) => s.kind === "text").map((s) => s.text),
+        const texts = images.length ? textSrc.map((s) => s.text) : [textSrc.map((s) => s.text).join("\n\n").replace(/\r\n?/g, "\n").trim()];
+        const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts,
           sides: images.length > 1 && !it.joined ? images.map((s) => s.name) : null }, ui);   // фото из одной папки — стороны упаковки
         if (images.length > 1 && !it.joined) ex.pkg = { sides: images.map((s) => s.name), photos: images.length };
-        const p = A().productFromAI(ex);
-        if (!p.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
-        const product = { name: p.name || it.name, ingredients: p.ingredients, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit, label_text: p.label_text, facts: A().factsFromAI(ex) };
+        // продукт — тем же путём, что «Распознать → Проверить состав» по одному: результат позиции = результат по одному
+        const { product, fields } = await A().productFromAIReview(ex);
+        if (!product.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
+        const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product);
-        Object.assign(it, { ai: ex, note: ex.note, text: p.label_text, product, report, perDay: p.units_per_day, perUnit: p.amounts_per_unit, doseNote: p.basisNote,
+        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote,
           photo: images[0] ? images[0].file : null });
         ex.log.final = { verdict: report.verdict, counts: report.counts, findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
         return finishItem(it, product, report);
@@ -97,7 +100,9 @@
     it.text = texts.join("\n\n");
     if ((it.text.match(/\p{L}/gu) || []).length < 15) throw new Error("текст этикетки не найден");
     it.status = "Проверяю состав…"; renderItem(it);
-    const { product, report, perDay, perUnit, doseNote, removed } = await A().analyzeText(it.text, { name: it.name });
+    // макет PDF/Word без фото — как «Загрузить макет» по одному (название — первая строка)
+    const layout = !images.length && it.sources.length > 0 && it.sources.every((x) => x.layout);
+    const { product, report, perDay, perUnit, doseNote, removed } = await A().analyzeText(it.text, { name: it.name, layout });
     it.perUnit = perUnit; it.doseNote = doseNote; it.removed = removed;
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
@@ -126,7 +131,8 @@
     if (!todo.length) return;
     const mode = $("batch-mode").value;
     const needOcr = todo.some((i) => i.sources.some((s) => s.kind === "image"));
-    if (needOcr && mode === "ai" && !A().aiKey()) {
+    const needKey = mode === "ai_all" ? todo.length > 0 : needOcr && mode === "ai";
+    if (needKey && !A().aiKey()) {
       $("batch-key-wrap").hidden = false; $("batch-key").focus();
       A().showError("Вставьте ключ OpenRouter."); return;
     }
@@ -226,7 +232,9 @@
     const imgs = items.filter((i) => i.state === "wait" || i.state === "error").reduce((s, i) => s + i.sources.filter((x) => x.kind === "image").length, 0);
     $("batch-start").textContent = left ? `Проверить ${left === n ? "все" : "оставшиеся"} (${left})` : "Всё проверено";
     $("batch-start").disabled = !left;
-    $("batch-start").title = imgs && $("batch-mode").value === "ai" ? `≈ ${A().plural(imgs, "фото", "фото", "фото")} × $0,01–0,03 в OpenRouter` : "";
+    const m = $("batch-mode").value, aiItems = m === "ai_all" ? items.filter((i) => i.state !== "done").length : 0;
+    $("batch-start").title = m === "ai_all" && aiItems ? `≈ ${A().plural(aiItems, "запрос", "запроса", "запросов")} к ИИ × $0,01–0,03 в OpenRouter`
+      : imgs && m === "ai" ? `≈ ${A().plural(imgs, "фото", "фото", "фото")} × $0,01–0,03 в OpenRouter` : "";
     if (!running) renderResult();
   }
   function renderResult() {
@@ -395,12 +403,12 @@
       if (items.length && !confirm("Очистить очередь и результаты пакетной проверки? Сохранённое в истории останется.")) return;
       items = []; renderAll();
     });
-    $("batch-mode").addEventListener("change", () => { syncKeyField(); renderStats(); });
+    $("batch-mode").addEventListener("change", () => { try { localStorage.setItem("batchMode", $("batch-mode").value); } catch { /* приватный режим */ } syncKeyField(); renderStats(); });
     $("batch-key").addEventListener("change", () => A().setAiKey($("batch-key").value.trim()));
     $("batch-xlsx").addEventListener("click", () => exportBatch("xlsx"));
     $("batch-zip").addEventListener("click", () => exportBatch("zip"));
   }
-  function syncKeyField() { $("batch-key-wrap").hidden = !($("batch-mode").value === "ai" && !A().aiKey()); }
+  function syncKeyField() { $("batch-key-wrap").hidden = !(/^ai/.test($("batch-mode").value) && !A().aiKey()); }
   /** Перетаскивание: файлы и папки целиком (с путями «папка/файл», как при выборе папки). */
   async function droppedFiles(dt) {
     const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
@@ -428,7 +436,11 @@
     onShow() {
       const a = A();
       $("batch-mode").querySelector('[value="server"]').hidden = !a.hasServerVision();
-      if (!running && !items.length) $("batch-mode").value = a.recogMode() === "server" && a.hasServerVision() ? "server" : "ai";
+      if (!running && !items.length) {
+        let saved = null;
+        try { saved = localStorage.getItem("batchMode"); } catch { /* приватный режим */ }
+        $("batch-mode").value = saved === "ai_all" || saved === "ai" ? saved : a.recogMode() === "server" && a.hasServerVision() ? "server" : "ai";
+      }
       if (!$("batch-key").value) $("batch-key").value = a.aiKey();
       syncKeyField(); renderAll();
     },

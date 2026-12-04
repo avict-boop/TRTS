@@ -1,23 +1,28 @@
   // ---------- для пакетной проверки (js/batch.js) -----------------------------------------
-  /** Текст этикетки → продукт и результат проверки (название — из «…» на этикетке или имени файла). */
-  async function analyzeText(text, { name } = {}) {
+  /** Текст этикетки → продукт и результат проверки — тем же путём, что «Ввести текст → Проверить состав» по одному. */
+  async function analyzeText(text, { name, layout = false } = {}) {
     await dataReady;
     if (!engine) throw new Error("справочники не загрузились");
     const prep = BadTextPrep.stripWebNoise(text);
-    if (prep.removed.length) { dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`); text = prep.text; }
-    const d = BadTextPrep.dosing(text), perDay = d.perDay;
-    const product = engine.productFromText(text, { units_per_day: perDay, amounts_per_unit: d.perUnit, label_text: text });
-    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
-    product.name = nm ? `«${nm[1]}»` : name || "Без названия";
-    return { product, report: engine.analyze(product), perDay, perUnit: d.perUnit, doseNote: d.note, removed: prep.removed };
+    if (prep.removed.length) dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`);
+    const f = fieldsFromText(text, { layout });
+    const product = productFromFields(f);
+    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
   const registryCheck = (product) => registryUrl()
     ? BadRegistry.check({ engine, text: product.label_text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr })
     : Promise.resolve(null);
+  /** Анкета ИИ → продукт — тем же путём, что «Распознать → Проверить состав» при проверке по одному (без правок). */
+  async function productFromAIReview(ex) {
+    await dataReady;
+    if (!engine) throw new Error("справочники не загрузились");
+    const f = fieldsFromAI(ex);
+    return { product: productFromFields(f), fields: f };
+  }
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
-    extractWithAI, productFromAI, aiCard, factsFromAI,
+    extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,

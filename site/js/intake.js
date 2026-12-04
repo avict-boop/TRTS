@@ -69,7 +69,7 @@
     const doc = await pdfjs.getDocument({ data: bytes }).promise;
     let text = "";
     for (let i = 1; i <= doc.numPages; i++) text += pageText((await (await doc.getPage(i)).getTextContent()).items) + "\n\n";
-    if ((text.match(/\p{L}/gu) || []).length >= 40) return [{ kind: "text", text: text.trim(), name }];
+    if ((text.match(/\p{L}/gu) || []).length >= 40) return [{ kind: "text", text: text.trim(), name, layout: true }];
     const out = [];
     for (let i = 1; i <= Math.min(doc.numPages, MAX_PDF_PAGES); i++) {
       const page = await doc.getPage(i), vp0 = page.getViewport({ scale: 1 });
@@ -87,7 +87,7 @@
     const e = ext(name);
     if (IMAGE.test(name)) return [{ kind: "image", file: file || new File([await getBytes()], base(name), { type: MIME[e] || "image/jpeg" }), name: base(name) }];
     if (TEXT.test(name)) return splitTexts(decodeText(await getBytes())).map((text, i, all) => ({ kind: "text", text, name: base(name), part: all.length > 1 ? i + 1 : 0 }));
-    if (e === "docx") return [{ kind: "text", text: docxText(await getBytes(), await libs.fflate()), name: base(name) }];
+    if (e === "docx") return [{ kind: "text", text: docxText(await getBytes(), await libs.fflate()), name: base(name), layout: true }];
     if (e === "pdf") return pdfSources(await getBytes(), base(name), await libs.pdfjs());
     skipped.push(`${base(name)} — формат не поддерживается`);
     return [];

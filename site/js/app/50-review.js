@@ -84,18 +84,18 @@
   }
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
-  function fromText(text, note) {
+  function fromText(text, note, opts = {}) {
     layoutNote = ""; $("layout-note").hidden = true;
     setPkgMode(false);
     currentAI = null; restoredFacts = null;
     currentFile = null;
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = null;
-    return toReview(text, note);
+    return toReview(text, note, opts);
   }
 
   /** Шаг 3: разобрать текст на компоненты и разделы, показать для проверки и правки. */
-  async function toReview(text, note) {
+  async function toReview(text, note, opts = {}) {
     await dataReady;
     if (!engine) return;
     $("raw-text").value = text;
@@ -104,22 +104,20 @@
     const prep = BadTextPrep.stripWebNoise(text);
     if (prep.removed.length) dbg(`Убраны блоки сайта: ${prep.removed.join(", ")}`);
     text = prep.text;
-    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
-    if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = nm ? `«${nm[1]}»` : "";
-    const block = engine.extractComposition(text);
-    const product = engine.productFromText(text);
-    dbg(`Разбор для проверки: ${product.ingredients.length} компонентов`);
+    const f = fieldsFromText($("raw-text").value, opts);
+    if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = f.name;
+    dbg(`Разбор для проверки: ${f.rows.filter((r) => r.name).length} компонентов`);
     // сначала — с количеством (это проверяется по нормам), остальные — свёрнутым списком
-    $("comp-list").replaceChildren(...product.ingredients.filter((i) => i.amount != null).map(compRow));
-    $("comp-list-2").replaceChildren(...product.ingredients.filter((i) => i.amount == null).map(compRow));
+    $("comp-list").replaceChildren(...f.rows.filter((r) => r.amount != null).map(compRow));
+    $("comp-list-2").replaceChildren(...f.rows.filter((r) => r.amount == null).map(compRow));
     $("comp-more").open = !$("comp-list").children.length;
     countComps();
     annotateList();
-    const secs = splitSections(text, block === text ? "" : block);
+    const secs = f.secs;
     $("sec-list").replaceChildren(...(secs.length ? secs : [{ title: "", body: "" }]).map(secRow));
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
-    reviewSecs.init = secsNow().join("\n"); reviewSecs.block = block === text ? "" : block;
-    const d = BadTextPrep.dosing(text);
+    reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
+    const d = f.dose;
     $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
     $("perday-hint").textContent = d.note ? `${d.note}. Проверьте.`
       : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
@@ -130,20 +128,78 @@
     showStep(3);
     focusStep(3);
   }
+  /** Анкета ИИ → поля шага «Текст» ровно в том виде, в каком их видит пользователь (без правок).
+      Одна функция для проверки по одному и для пакета: результат позиции пакета = результат той же анкеты по одному. */
+  // строка состава после поля ввода: число «0,5» ↔ 0.5; единица — только из списка (иначе количество не учитывается)
+  const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
+    unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
+    block: +String(c.block || 0) || 0, role: c.role || null });
+  /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
+  function fieldsFromText(raw, { layout = false } = {}) {
+    raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
+    // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
+    const text = BadTextPrep.stripWebNoise(raw).text;
+    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
+    // макет PDF/Word: название обычно — первая строка (без кавычек); нужно для «компоненты из названия есть в составе»
+    const first = layout ? (raw.split("\n").map((l) => l.trim()).find(Boolean) || "") : "";
+    const name = nm ? `«${nm[1]}»` : first.length <= 60 && first && !/[:;]|^(бад|биологически|состав)/iu.test(first) ? first : "";
+    const block = engine.extractComposition(text), compBlock = block === text ? "" : block;
+    const product = engine.productFromText(text);
+    const dose = BadTextPrep.dosing(text);
+    return { rawText: raw, name, compBlock, dose,
+      rows: [...product.ingredients.filter((i) => i.amount != null), ...product.ingredients.filter((i) => i.amount == null)].map(fieldRow),
+      secs: splitSections(text, compBlock).map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })),
+      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, percentLines: [], facts: null };
+  }
+  function fieldsFromAI(ex) {
+    const p = productFromAI(ex);
+    const raw = String(ex.data.transcript || "").replace(/\r\n?/g, "\n");
+    const prep = BadTextPrep.stripWebNoise(raw).text;
+    const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
+    const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
+    const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
+    return {
+      p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
+      rows: [...p.ingredients.filter((i) => i.amount != null), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
+      secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
+      perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit,
+      percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
+    };
+  }
+  /** Поля шага «Текст» → продукт для движка (тот же расчёт для экрана и для пакета). */
+  function productFromFields(f) {
+    const ingredients = f.rows.map((r) => {
+      const name = String(r.name || "").trim(), amount = r.amount;
+      const unit = amount != null ? r.unit || null : null;
+      return { name, amount: unit ? amount : null, unit, label_pct: r.label_pct,
+        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}) };
+    }).filter((i) => i.name);
+    const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
+      `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
+    const secs = f.secs.map((x) => { const t = x.title.trim(), b = x.body.trim(); return t ? `${t}: ${b}` : b; }).filter(Boolean);
+    // текст для проверки этикетки — исходный (там видно, есть ли надпись «Состав», рядом ли функция у E-кода);
+    // если разделы на шаге «Текст» исправлены — разделы + исходный состав
+    const base = BadTextPrep.stripWebNoise(f.rawText).text.trim();
+    const labelText = !base ? [...secs, comp] : f.secsEdited ? [...secs, f.compBlock || comp] : [base];
+    return { name: String(f.name || "").trim() || "Без названия", ingredients, units_per_day: f.perDay ?? 0, amounts_per_unit: f.perUnit,
+      // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
+      label_text: [...labelText, ...f.percentLines].join("\n"),
+      // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
+      facts: f.facts };
+  }
   /** Шаг «Текст» из анкеты ИИ: вещества и дозы — от ИИ, текст этикетки — для проверки маркировки. */
   let currentAI = null;
   async function toReviewAI(ex) {
     await toReview(ex.data.transcript || "", ex.note);
-    const p = productFromAI(ex);
-    $("comp-list").replaceChildren(...p.ingredients.filter((i) => i.amount != null).map(compRow));
-    $("comp-list-2").replaceChildren(...p.ingredients.filter((i) => i.amount == null).map((i) => {
-      return compRow(i); }));   // роль (действующее/вспомогательное) — от ИИ
+    const f = fieldsFromAI(ex), p = f.p;
+    $("comp-list").replaceChildren(...f.rows.filter((r) => r.amount != null).map(compRow));
+    $("comp-list-2").replaceChildren(...f.rows.filter((r) => r.amount == null).map(compRow));   // роль (действующее/вспомогательное) — от ИИ
     $("comp-more").open = !$("comp-list").children.length;
     countComps(); annotateList();
-    if (p.sections.length) $("sec-list").replaceChildren(...p.sections.map((x) => secRow({ title: x.title, body: x.text })));
-    reviewSecs.init = secsNow().join("\n");
-    if (p.name) $("pname").value = toReview.autoName = p.name;
-    $("perday").value = p.units_per_day; $("perunit").checked = p.amounts_per_unit;
+    $("sec-list").replaceChildren(...(f.secs.length ? f.secs : [{ title: "", body: "" }]).map(secRow));
+    reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
+    if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
+    $("perday").value = f.perDay ?? ""; $("perunit").checked = f.perUnit;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
     const warn = ex.checks.filter((c) => c.level === "warning");
@@ -155,6 +211,22 @@
     currentAI = ex;
   }
   $("reparse").addEventListener("click", () => { currentAI = null; toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ)."); });
+  // тот же путь, что пакетная проверка «Всё через ИИ» для текстовых позиций
+  $("reparse-ai").addEventListener("click", async () => {
+    const btn = $("reparse-ai"), text = $("raw-text").value.replace(/\r\n?/g, "\n").trim();
+    if (!text) { showError("Нет исходного текста для разбора."); return; }
+    btn.disabled = true; btn.textContent = "ИИ разбирает…"; showError("");
+    const status = { set textContent(t) { btn.textContent = t ? "ИИ разбирает…" : "Разобрать через ИИ"; } };
+    try {
+      await toReviewAI(await extractWithAI({ texts: [text] }, status));
+    } catch (e) {
+      dbg(`Разбор через ИИ не удался: ${e && (e.stack || e.message) || e}`, "error");
+      showError(`${e.message || String(e)} Поля оставлены как были.`);
+      if (e.needKey) { $("ai-key").scrollIntoView({ block: "center" }); $("ai-key").focus({ preventScroll: true }); }
+    } finally {
+      btn.disabled = false; btn.textContent = "Разобрать через ИИ";
+    }
+  });
   $("restart").addEventListener("click", () => {
     currentFile = null; hasReview = false; $("paste-zone").value = ""; $("pname").value = "";
     if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -166,9 +238,9 @@
 
   /** Проценты суточной потребности, которые ИИ нашёл на этикетке (АУП, РУСП, НФП): таблица в разделы этикетки не входит,
       а для проверки маркировки («указан ли % суточной потребности») они нужны. */
-  function aiPercentLines() {
-    if (!currentAI) return [];
-    const a = (currentAI.data.actives || []).filter((x) => x.percent != null && x.percent_basis && x.percent_basis !== "не указан");
+  function aiPercentLines(ex = currentAI) {
+    if (!ex) return [];
+    const a = (ex.data.actives || []).filter((x) => x.percent != null && x.percent_basis && x.percent_basis !== "не указан");
     return a.length ? ["Процент суточной потребности на этикетке: " + a.map((x) => `${x.name_ru || x.name} — ${x.percent}% от ${x.percent_basis}`).join("; ")] : [];
   }
   /** Собрать продукт из отредактированных полей (а не из сырого текста). */
@@ -179,26 +251,13 @@
     return t ? `${t}: ${b}` : b;
   }).filter(Boolean);
   function productFromReview() {
-    const ingredients = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => {
-      const name = r.querySelector(".c-name").value.trim(), amount = num(r.querySelector(".c-amount").value);
-      const unit = amount != null ? r.querySelector("select").value || null : null;
-      return { name, amount: unit ? amount : null, unit, label_pct: num(r.querySelector(".c-pct").value),
-        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.dataset.block || 0,
-        ...(r.dataset.role ? { role: r.dataset.role } : {}) };
-    }).filter((i) => i.name);
-    const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
-      `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
-    const secs = secsNow();
-    const perDay = num($("perday").value);
-    // текст для проверки этикетки — исходный (там видно, есть ли надпись «Состав», рядом ли функция у E-кода);
-    // если разделы на шаге «Текст» исправлены — разделы + исходный состав
-    const base = BadTextPrep.stripWebNoise($("raw-text").value).text.trim();
-    const labelText = !base ? [...secs, comp] : secs.join("\n") !== reviewSecs.init ? [...secs, reviewSecs.block || comp] : [base];
-    return { name: $("pname").value.trim() || "Без названия", ingredients, units_per_day: perDay ?? 0, amounts_per_unit: $("perunit").checked,
-      // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
-      label_text: [...labelText, ...aiPercentLines()].join("\n"),
-      // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
-      facts: currentAI ? factsFromAI(currentAI) : restoredFacts };
+    const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
+      name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
+      label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null }));
+    const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
+    return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
+      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked,
+      percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
 
   // ---------- шаг 4: проверка -----------------------------------------------------------
