@@ -1816,7 +1816,8 @@
           noUpper ? null : el("div", { class: "meter", role: "img", "aria-label": `${Math.round(n.pct_upper)}% от верхнего допустимого уровня` },
             el("i", { class: isOver ? "over" : st === "maybe" ? "maybe" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
           el("div", { class: "sub" },
-            `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): ` +
+            (n.limit_note ? `Предел: ${BadEngine.limitText(n, fmtNum)} — ${n.limit_note} · потребность: `
+              : `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): `) +
             (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
               (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${BadEngine.pctText(n, "adequate")}%`))),
           isOver && overBasis[n.nutrient_id] ? el("div", { class: "sub dose-basis" }, "Основание: " + overBasis[n.nutrient_id]) : null));

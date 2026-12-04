@@ -143,6 +143,16 @@ CASES = [
     {"text": "Состав:\nОмега-3 5 г\nв т.ч. ЭПК 3 г\nДГК 2 г"},
     {"text": "Состав:\nL-глутамин 4 г", "label_text": "Специализированная пищевая продукция для питания спортсменов."},
     {"text": "Витамин C 100 мг", "label_text": "Срок годности: [срок]. Противопоказания: нет. Импортер: [наименование]. Свидетельство о государственной регистрации № [номер] от [дата]."},
+    # ретест c133d75
+    {"text": "Состав: Магний из цитрата 100 мг, Магний из бисглицината 100 мг\nЙод из йодида калия 301 мкг\nЦинк из оксида цинка 20 мг"},
+    {"text": "Состав: Йод из пресноводных водорослей 500 мкг"},
+    {"text": "Состав: Йод из водорослей 500 мкг"},
+    {"text": "Состав:\nМетионин + цистин 2 г\nв том числе метионин 1 г\nцистин 1 г\nФенилаланин 4 г\nТирозин 3 г"},
+    {"text": "Состав:\nФолаты 650 мкг", "label_text": "Биологически активная добавка к пище. Детям от 11 до 14 лет."},
+    {"text": "Состав:\nVitamin K (menadione) 50 mcg\nВитамин K (фитоменадион) 50 мкг", "label_text": "Биологически активная добавка к пище. Взрослым."},
+    {"text": "Состав:\nВитамин K (менахинон) 10 мкг", "label_text": "Биологически активная добавка к пище. Детям от 2 до 3 лет."},
+    {"text": "Состав:\nВитамин C 30 мг\nЦинк 3 мг", "label_text": "Биологически активная добавка к пище. Детям с 6 месяцев."},
+    {"text": "Состав:\nКалия оротат моногидрат 100 мг\nКалий 10 мг"},
 ]
 
 
@@ -155,7 +165,7 @@ def python_result(c):
     r = analyze(p)
     return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct, i.block] for i in p.ingredients],
-            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6), round(n.low, 6)] for n in r.nutrients],
+            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6), round(n.low, 6), n.upper, n.upper_min, n.limit_note] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings),
             "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"], i["liability"]] for i in r.label_checks]}
 

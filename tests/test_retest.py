@@ -1,0 +1,75 @@
+"""Повторный аудит c133d75: основа массы, источник йода, группы, единый предел, формы, гидраты."""
+import pytest
+
+from bad_checker import analyze
+from bad_checker.models import Ingredient, Product
+from bad_checker.parser import product_from_text
+from bad_checker.report import pct_text
+
+B = "Биологически активная добавка к пище. "
+
+
+def nut(text, label=None):
+    return {n.nutrient_id: n for n in analyze(product_from_text(text, label_text=label)).nutrients}
+
+
+def codes(text, label=None):
+    return {f.level.value[0] + ":" + f.code for f in analyze(product_from_text(text, label_text=label)).findings}
+
+
+@pytest.mark.parametrize("text,nid,amount", [
+    ("Состав: Магний из цитрата 100 мг, Магний из бисглицината 100 мг", "magnesium", 200),
+    ("Состав: Магний (из цитрата) 100 мг, Магний (из бисглицината) 100 мг", "magnesium", 200),
+    ("Состав: Йод из йодида калия 301 мкг", "iodine", 301),
+    ("Состав: Йод (из йодида калия) 301 мкг", "iodine", 301),
+    ("Состав: Цинк из оксида цинка 20 мг", "zinc", 20),
+    ("Состав: Йодид калия 100 мкг", "iodine", 76.45),           # масса соли
+])
+def test_amount_basis_from_salt(text, nid, amount):
+    assert round(nut(text)[nid].daily_amount, 2) == amount
+
+
+@pytest.mark.parametrize("src,want", [
+    ("пресноводных водорослей", "c:over_upper:iodine"),           # ВДУ 300
+    ("морских водорослей", "o:within:iodine"),                     # ВДУ 1000 (сноска к прил. 5)
+    ("ламинарии", "o:within:iodine"),
+    ("водорослей", "w:over_upper_possible:iodine"),                # происхождение не установлено
+])
+def test_iodine_source(src, want):
+    assert want in codes(f"Состав: Йод из {src} 500 мкг")
+
+
+def test_group_total_with_breakdown_and_repeat():
+    got = codes("Состав:\nМетионин + цистин 2 г\nв том числе метионин 1 г\nцистин 1 г")
+    assert "c:over_upper:x_метионин_цистин" not in got and "o:within:x_метионин_цистин" in got
+    p = Product(name="t", ingredients=[Ingredient("L-метионин", 2, "г", block=0), Ingredient("Метионин", 2, "г", block=1)])
+    r = analyze(p)
+    assert {n.nutrient_id: n.daily_amount for n in r.nutrients} == {"x_метионин_цистин": 2}
+
+
+def test_phenylalanine_tyrosine_group():
+    n = nut("Состав:\nФенилаланин 4 г\nТирозин 3 г")["x_фенилаланин_тирозин"]
+    assert (n.daily_amount, n.upper) == (7, 6.9)
+    assert "c:over_upper:x_фенилаланин_тирозин" in codes("Состав:\nФенилаланин 4 г\nТирозин 3 г")
+
+
+def test_child_limit_in_table():
+    n = nut("Состав:\nВитамин C 180 мг", B + "Девочкам от 7 до 10 лет.")["vit_c"]
+    assert (n.upper, pct_text(n)) == (120, "150") and n.limit_note.startswith("детям 7-10")
+    f = nut("Состав:\nФолаты 650 мкг", B + "Детям от 11 до 14 лет.")["folate"]
+    assert (f.upper_min, f.upper, pct_text(f)) == (600, 700, "93–108")
+
+
+def test_vitamin_k_forms_and_infant_age():
+    assert "w:form_not_allowed:vit_k" in codes("Состав:\nVitamin K (menadione) 50 mcg", B + "Взрослым.")
+    assert "w:form_not_allowed:vit_k" not in codes("Состав:\nВитамин K (фитоменадион) 50 мкг", B + "Взрослым.")
+    assert "w:form_not_allowed:vit_k" not in codes("Состав:\nВитамин K (менахинон) 50 мкг", B + "Взрослым.")
+    assert "w:form_not_allowed:vit_k" in codes("Состав:\nВитамин K (менахинон) 10 мкг", B + "Детям от 2 до 3 лет.")
+    got = codes("Состав:\nВитамин C 30 мг", B + "Детям с 6 месяцев.")
+    assert "w:child_age_unsupported" in got and "o:within:vit_c" not in got and "i:child_dose_unchecked:vit_c" in got
+
+
+def test_hydrate_applies_to_second_target():
+    n = nut("Состав:\nКалия оротат моногидрат 100 мг\nКалий 10 мг")
+    assert round(n["potassium"].daily_amount, 2) == 28.42 and round(n["orotic_acid"].daily_amount, 2) == 73.56
+    assert round(nut("Состав:\nКалия оротат 100 мг\nКалий 10 мг")["potassium"].daily_amount, 2) == 30.13

@@ -79,6 +79,9 @@ class NutrientResult:
     upper: float
     # нижняя граница суточного количества (соль с неизвестной водой, МЕ витамина E…); daily_amount — верхняя
     daily_min: Optional[float] = None
+    # применённый предел — диапазоном (детям: потребность группы указана «600–700»): upper — верхняя граница
+    upper_min: Optional[float] = None
+    limit_note: Optional[str] = None      # чей предел применён, если не ВДУ взрослых: «детям 7–10 лет (девочки), 100% потребности»
 
     @property
     def low(self) -> float:
@@ -100,7 +103,7 @@ class NutrientResult:
     @property
     def ratio_upper(self) -> float:
         """Во сколько раз доза больше верхнего допустимого уровня."""
-        return self.daily_amount / self.upper if self.upper else 0.0
+        return self.daily_amount / (self.upper_min or self.upper) if self.upper else 0.0
 
     @property
     def ratio_adequate(self) -> float:

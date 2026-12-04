@@ -20,9 +20,10 @@
       const st = root.BadEngine.overState(n), over = st === "over";
       return { name: n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)),
         adequate: n.adequate == null ? "не уст." : `${num(n.adequate)} ${n.unit}`,
-        upper: n.upper == null ? "не уст." : `${num(n.upper)} ${n.unit}`,
+        upper: n.upper == null ? "не уст." : root.BadEngine.limitText(n, (x) => num(x)) + (/^детям /.test(n.limit_note || "") ? " (дет.)" : ""),
         pctUpper: n.upper == null ? "—" : root.BadEngine.pctText(n) + "%", over, maybe: st === "maybe",
-        status: st ? "ВДУ " + root.BadEngine.overText(n) : n.upper == null ? "ВДУ не установлен" : "В пределах нормы" };
+        status: (st ? (n.limit_note ? "Предел " : "ВДУ ") + root.BadEngine.overText(n) : n.upper == null ? "ВДУ не установлен" : "В пределах нормы")
+          + (n.limit_note ? `; предел — ${n.limit_note}` : "") };
     });
     const LC = (r.label_checks || []).filter((i) => i.status !== "na");
     const LC_IDS = new Set(LC.map((i) => i.id));

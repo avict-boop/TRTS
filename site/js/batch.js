@@ -301,7 +301,7 @@
     done.forEach((it) => it.report.nutrients.forEach((x) => doses.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient,
       +(x.daily_min ?? x.daily_amount).toPrecision(4), +x.daily_amount.toPrecision(4), x.unit,
-      x.adequate ?? "", x.upper ?? "", x.upper ? BadEngine.pctText(x) : "",
+      x.adequate ?? "", x.upper == null ? "" : x.upper_min ? BadEngine.limitText(x) : x.upper, x.upper ? BadEngine.pctText(x) : "",
       BadEngine.overState(x) ? { v: BadEngine.overText(x), fill: BadEngine.overState(x) === "over" ? "critical" : "warning" }
         : x.upper ? "в норме" : "ВДУ не установлен"])));
     // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями

@@ -404,6 +404,16 @@ def salt_fraction(s: dict, ing: Ingredient) -> list | None:
     return f
 
 
+def _also_fraction(s: dict, a: dict, ing: Ingredient) -> list:
+    """Доля второго вещества соли — для той же формы (гидрата), что и первого: «калия оротат моногидрат» —
+    вода учитывается и для оротовой кислоты, и для калия. Соль одной формулы (base): отношение долей постоянно."""
+    f = salt_fraction(s, ing) if s.get("base") and s.get("fraction") else None
+    if not f:
+        return a["fraction"]
+    r = a["fraction"][1] / s["fraction"][1]
+    return [round(f[0] * r, 4), round(f[1] * r, 4)]
+
+
 def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
     """Указана масса соли, а не вещества? → запись из special.json["salts"] (fraction: [от, до] или None — неизвестна).
 
@@ -414,6 +424,27 @@ def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
         return None
     # валентность в скобках — часть названия соли: «железа (II) фосфат» ≠ «железа фосфат» (FePO4, железо III)
     outer = outer_name(re.sub(r"\(\s*(i{1,3}|iv)\s*\)", r" \1 ", normalize(ing.name)))
+    # «Магний из цитрата 100 мг», «Zinc from zinc oxide» — то же, что «Магний (из цитрата)»: количество — для вещества,
+    # если до «из» соли нет («Магния цитрат из …» — масса соли)
+    head = _FROM_RE.split(outer, 1)[0]
+    if head != outer and not _salt_in(nutrient, head):
+        return None
+    return _salt_in(nutrient, outer)
+
+
+_FROM_RE = re.compile(r"\s+(?:из|from|derived from)\s+")
+
+
+def _source_hit(src: dict, t: str) -> str:
+    """Строка состава — из источника с особым ВДУ? yes / maybe (не установлено) / no."""
+    if src.get("pattern_not") and re.search(src["pattern_not"], t):
+        return "no"
+    if re.search(src["pattern"], t):
+        return "yes"
+    return "maybe" if src.get("pattern_maybe") and re.search(src["pattern_maybe"], t) else "no"
+
+
+def _salt_in(nutrient: dict, outer: str) -> dict | None:
     for s, rx in _SALTS:
         if s["nutrient"] == nutrient["id"] and rx.search(outer):
             return s
@@ -549,6 +580,7 @@ class Analyzer:
         for g in self._groups.values():
             self._check_dose(g, product, report)
         self._check_group_sums(product, report)
+        self._limit_unsupported_age(report)
         self._report_pct_basis(report)
 
         self._check_full_text(product, report)
@@ -651,8 +683,9 @@ class Analyzer:
                 n2 = by_id.get(a["nutrient"])
                 v2 = convert(e["ing"].amount, e["ing"].unit, n2) if n2 else None
                 if v2 is not None:
-                    extra.append({**self._source(e["i"], e["ing"], n2, v2), "salt": {"name": e["salt"]["name"], "fraction": a["fraction"]},
-                                  "lo": v2 * a["fraction"][0], "hi": v2 * a["fraction"][1], "role": "count", "secondary": True,
+                    fr = _also_fraction(e["salt"], a, e["ing"])
+                    extra.append({**self._source(e["i"], e["ing"], n2, v2), "salt": {"name": e["salt"]["name"], "fraction": fr},
+                                  "lo": v2 * fr[0], "hi": v2 * fr[1], "role": "count", "secondary": True,
                                   "label": f"{n2['name']} из «{e['ing'].name}»"})
             for x in [e] + extra:
                 if x["role"] in ("count", "total"):
@@ -769,6 +802,23 @@ class Analyzer:
         out += [{"rows": [e], "lo": e["lo"], "hi": e["hi"], "where": f"«{e['ing'].name}»"} for e in items if e["role"] == "total"]
         return out
 
+    def _limit_unsupported_age(self, report: Report) -> None:
+        """Детям младше 1,5 лет норм п. 55 нет: «в пределах ВДУ взрослых» — не вывод о соответствии для этого возраста."""
+        a = self._aud
+        if a["kind"] != "child" or a["min_age"] >= _SPECIAL["child_limits"]["min_age"]:
+            return
+        names = {n.nutrient_id: n for n in report.nutrients}
+        for k, f in enumerate(report.findings):
+            nid = f.code.split(":", 1)[1] if f.code.startswith("within:") else None
+            if nid and nid in names:
+                n = names[nid]
+                report.findings[k] = Finding(
+                    Level.INFO, f"child_dose_unchecked:{nid}",
+                    f"{n.name}: {amount_range(n.low, n.daily_amount, n.unit, n.low != n.daily_amount)}/сут — для детей до 1,5 лет норм п. 55 нет: соответствие дозы не установлено "
+                    f"(с ВДУ для взрослых не сравнивается)", ingredient=f.ingredient, basis=CHILD_BASIS)
+        for n in report.nutrients:
+            n.limit_note = n.limit_note or "для детей до 1,5 лет норм нет — показан ВДУ для взрослых"
+
     def _check_group_sums(self, product: Product, report: Report) -> None:
         """Нормативы для суммы веществ (прил. 5): ПНЖК ω-3 = ЭПК + ДГК + альфа-линоленовая; метионин + цистин.
         Указанный на этикетке итог группы не складывается с её частями — берётся большее."""
@@ -784,16 +834,25 @@ class Analyzer:
                 if r:
                     f = MASS_FACTORS[r.unit] / MASS_FACTORS[unit]
                     parts.append((r.name, r.daily_min * f, r.daily_amount * f))
+            # строки-вещества группы по разделам этикетки: перечень «Состав» и таблица описывают одно и то же —
+            # берётся раздел с наибольшей суммой; строка-итог группы («Метионин + цистин 2 г») — это own, не часть
+            by_block: dict = {}
             for ing in product.ingredients:
-                if ing.amount is not None and ing.unit in MASS_FACTORS and _group_member(ing.name) is g:
+                if (ing.amount is not None and ing.unit in MASS_FACTORS and _group_member(ing.name) is g
+                        and not find_nutrient(ing.name)):
                     v = ing.amount * MASS_FACTORS[ing.unit] / MASS_FACTORS[unit] * k
-                    parts.append((ing.name, v, v))
+                    by_block.setdefault(ing.block or "", []).append((ing.name, v, v))
+            if by_block:
+                parts += max(by_block.values(), key=lambda b: sum(x[2] for x in b))
             if not parts:
                 continue
             lo, hi = sum(p[1] for p in parts), sum(p[2] for p in parts)
             own = got.get(g["id"])
             if own and own.daily_min >= lo:      # итог группы на этикетке не меньше суммы частей — он уже проверен
                 continue
+            if not own:                          # рассчитанная сумма группы — строкой в таблице норм
+                report.nutrients.append(NutrientResult(g["id"], n["name"], " + ".join(p[0] for p in parts), hi, unit,
+                                                       n["adequate"], n["upper"], daily_min=lo))
             what = " + ".join(f"{name} {amount_range(a, b, unit, a != b)}" for name, a, b in parts)
             log.debug("Сумма «%s»: %s = %s; ВДУ %s", n["name"], what, amount_range(lo, hi, unit), n["upper"])
             upper = f"{_fmt(n['upper'])} {unit}"
@@ -831,13 +890,15 @@ class Analyzer:
         src = n.get("upper_by_source")
         prim = [e for e in items or [] if not e["secondary"]]
         if src and prim:
-            hits = [bool(re.search(src["pattern"], normalize(e["ing"].raw or e["ing"].name))) for e in prim]
-            if all(hits):
+            # ВДУ источника — только при явном указании на него («морские водоросли»); «пресноводные» — нет;
+            # просто «водоросли» — происхождение не установлено: ВДУ условный
+            hits = [_source_hit(src, normalize(e["ing"].raw or e["ing"].name)) for e in prim]
+            if all(h == "yes" for h in hits):
                 log.debug("  источник «%s»: ВДУ %s", src["label"], src["upper"])
                 n = {**n, "upper": src["upper"]}
-            elif any(hits):
-                log.debug("  источники разные: ВДУ %s–%s", n["upper"], src["upper"])
-                n = {**n, "upper": src["upper"], "upper_soft": n["upper"]}
+            elif any(h != "no" for h in hits):
+                log.debug("  источники разные или не установлены: ВДУ %s–%s", n["upper"], src["upper"])
+                n = {**n, "upper": src["upper"], "upper_soft": n["upper"], "upper_src_unknown": "maybe" in hits}
         if aud["kind"] == "child" and self._child_norm(n):
             nlo = self._child_norm(n)[0]
             n = {**n, "adequate": nlo}       # «не менее 15%» — от потребности детей этого возраста
@@ -952,8 +1013,11 @@ class Analyzer:
             report.findings.append(Finding(
                 Level.WARNING, f"over_upper_possible:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — ВДУ {_fmt(nutrient['upper_soft'])} {unit}, а для источника «{src['label']}» — "
-                f"{_fmt(nutrient['upper'])} {unit}. В составе оба источника, а сколько вещества из каждого — не указано: "
-                f"превышение возможно. Укажите количество из каждого источника",
+                f"{_fmt(nutrient['upper'])} {unit}. " + (
+                    "Не указано, что водоросли морские: повышенный ВДУ применим только к морским. Укажите происхождение сырья"
+                    if nutrient.get("upper_src_unknown") else
+                    "В составе оба источника, а сколько вещества из каждого — не указано: "
+                    "превышение возможно. Укажите количество из каждого источника"),
                 ingredient=ing.name, basis=f"{basis}; {src['basis']}"))
         elif hi > nutrient["upper"]:
             report.findings.append(Finding(
@@ -1237,11 +1301,15 @@ class Analyzer:
     # --- формы веществ и детские БАД ------------------------------------------
     def _check_form(self, nutrient, ing, report, aud) -> None:
         """Прил. 7 (взрослые) / прил. 9 (дети до 3 лет): соль минерального вещества должна быть из перечня."""
+        under3 = aud["kind"] == "child" and aud["min_age"] < 3
         for rule in _SPECIAL["forms_not_allowed"]:
+            if rule.get("audience") == "under3" and not under3:
+                continue
             if rule["id"] == nutrient["id"] and re.search(rule["pattern"], normalize(ing.raw or ing.name)):
                 report.findings.append(Finding(
                     Level.WARNING, f"form_not_allowed:{nutrient['id']}",
-                    f"«{ing.name}»: этой формы вещества «{nutrient['name']}» нет в перечне форм для БАД. "
+                    f"«{ing.name}»: этой формы вещества «{nutrient['name']}» нет в перечне форм для БАД"
+                    f"{' для детей от 1,5 до 3 лет' if rule.get('audience') == 'under3' else ''}. "
                     f"Разрешены: {rule['allowed']}", ingredient=ing.name, basis=rule["basis"]))
                 return
         if nutrient["id"] not in MINERALS_ALL or not re.search(r"[а-я]", normalize(ing.name)):
@@ -1303,6 +1371,10 @@ class Analyzer:
         who = {"m": " (мальчики)", "f": " (девочки)"}.get(aud.get("sex"), "")
         lim_txt = _fmt(lo_lim) if lo_lim == hi_lim else f"{_fmt(lo_lim)}–{_fmt(hi_lim)}"
         head = f"{nutrient['name']}: {amount_str} — для детей {ages} лет{who} допускается не более {pct_lim}% суточной потребности ({lim_txt} {unit})"
+        for r in (res, res_lo):          # таблица норм и выгрузки — с тем же пределом, что и замечание
+            if r is not None:
+                r.upper, r.upper_min = hi_lim, (lo_lim if lo_lim < hi_lim else None)
+                r.limit_note = f"детям {ages} лет{who}: {pct_lim}% потребности ({lim_txt} {unit})"
         if low > hi_lim:
             report.findings.append(Finding(
                 Level.CRITICAL, f"child_over:{nutrient['id']}", f"{head}; превышено {times(low / hi_lim)}",

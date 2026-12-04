@@ -17,7 +17,7 @@ const out = cases.map((c) => {
   return { verdict: r.verdict, codes: r.findings.map((f) => f.code).sort(),
     fixed: text,
     ingredients: p.ingredients.map((i) => [i.name, i.amount, i.unit, i.label_pct ?? null, i.block || 0]),
-    nutrients: r.nutrients.map((n) => [n.nutrient_id, +n.daily_amount.toFixed(6), +n.daily_min.toFixed(6)]),
+    nutrients: r.nutrients.map((n) => [n.nutrient_id, +n.daily_amount.toFixed(6), +n.daily_min.toFixed(6), n.upper ?? null, n.upper_min ?? null, n.limit_note ?? null]),
     messages: r.findings.map((f) => f.message).sort(),
     label: r.label_checks.map((i) => [i.id, i.status, i.message, i.fix, i.missing, i.liability]) };
 });

@@ -2289,7 +2289,9 @@
    ],
    "min_15": true,
    "upper_by_source": {
-    "pattern": "водоросл|ламинари|морск\\w* капуст|фукус|ascophyllum|laminaria|kelp|келп|fucus",
+    "pattern": "морск\\w* водоросл|бур\\w* водоросл|ламинари|морск\\w* капуст|фукус|ascophyllum|laminaria|kelp|келп|fucus|seaweed|(?:marine|sea|brown) alga",
+    "pattern_maybe": "водоросл|alga",
+    "pattern_not": "пресноводн|freshwater|спирулин|spirulina|хлорелл|chlorella|не морск|неморск|non-marine",
     "upper": 1000,
     "label": "из морских водорослей",
     "basis": "Прил. 5 Решения № 299, сноска <2> к ВДУ йода"
