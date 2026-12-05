@@ -304,12 +304,12 @@ def convert(amount: float, unit: str, nutrient: dict) -> float | None:
 def _fmt(x: float) -> str:
     if x >= 1e6:   # КОЕ пробиотиков: 5000000000 → 5×10^9
         e = len(str(int(x))) - 1
-        return f"{round_half_up(x / 10 ** e, 1):g}×10^{e}"
+        return f"{round_half_up(x / 10 ** e, 1):g}".replace(".", ",") + f"×10^{e}"
     d = 3
     while 0 < x and x * 10 ** (d - 1) < 1 and d < 9:     # 0,0004 мг — не «0»: две значащие цифры
         d += 1
     s = f"{round_half_up(x, d):.{d}f}" if x < 10 else f"{round_half_up(x, 1):.1f}"
-    return s.rstrip("0").rstrip(".")
+    return s.rstrip("0").rstrip(".").replace(".", ",")
 
 
 _SPECIAL = load_db("special")

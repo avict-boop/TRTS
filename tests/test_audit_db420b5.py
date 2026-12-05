@@ -101,7 +101,7 @@ def test_infant_no_adult_basis():
 
 
 def test_small_amounts_not_zero():
-    assert (_fmt(0.0004), _fmt(0.012), _fmt(1.25)) == ("0.0004", "0.012", "1.25")
+    assert (_fmt(0.0004), _fmt(0.012), _fmt(1.25)) == ("0,0004", "0,012", "1,25")
 
 
 @pytest.mark.parametrize("label,facts,status", [

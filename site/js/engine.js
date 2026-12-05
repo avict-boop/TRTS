@@ -299,11 +299,11 @@
 
   // ---------- форматирование ----------------------------------------------------
   function fmt(x) {
-    if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(Math.floor((x / 10 ** e) * 10 + 0.5) / 10)}×10^${e}`; }
+    if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(Math.floor((x / 10 ** e) * 10 + 0.5) / 10)}`.replace(".", ",") + `×10^${e}`; }
     let d = 3;
     while (0 < x && x * 10 ** (d - 1) < 1 && d < 9) d++;   // 0,0004 мг — не «0»: две значащие цифры
     const s = x < 10 ? (Math.floor(x * 10 ** d + 0.5) / 10 ** d).toFixed(d) : (Math.floor(x * 10 + 0.5) / 10).toFixed(1);
-    return s.replace(/0+$/, "").replace(/\.$/, "");
+    return s.replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");   // десятичная запятая, как принято в русском тексте
   }
   function times(ratio) {
     if (ratio > 1 && ratio < 1.05) return `на ${Math.max(1, Math.round((ratio - 1) * 100))}%`;

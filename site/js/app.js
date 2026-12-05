@@ -14,7 +14,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-05.1";
+  const APP_VERSION = "2026-12-05.2";
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1718,7 +1718,9 @@
   const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
   const fmtNum = (x) => {
     if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(x / 10 ** e).toFixed(1)}×10${[...String(e)].map((d) => SUP[d]).join("")}`.replace(".", ","); }
-    return (x >= 100 ? Math.round(x) : +x.toPrecision(3)).toLocaleString("ru-RU");
+    // как в тексте замечаний: половина — вверх (12,55 → 12,6)
+    const k = x > 0 ? 10 ** (2 - Math.floor(Math.log10(x))) : 1;
+    return (x >= 100 ? Math.floor(x + 0.5) : x > 0 ? Math.floor(x * k + 0.5) / k : x).toLocaleString("ru-RU");
   };
 
   // ---------- результат: вердикт → дозы → замечания по группам ------------------------------

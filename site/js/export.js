@@ -8,7 +8,9 @@
     info: "5B4FB0", infoBg: "EFEDFA" };
   const LEVEL = { critical: "Нарушение", warning: "Замечание", info: "Справочно", ok: "В норме" };
 
-  const num = (x, d = 4) => (x == null ? "—" : (+(+x).toPrecision(d)).toLocaleString("ru-RU", { maximumFractionDigits: 3 }));
+  // d значащих цифр с округлением половины вверх — как в тексте замечаний движка (512,55 → 512,6, а не 512,5)
+  const sig = (x, d) => { if (!x) return 0; const k = 10 ** (d - 1 - Math.floor(Math.log10(Math.abs(x)))); return Math.floor(x * k + 0.5) / k; };
+  const num = (x, d = 4) => (x == null ? "—" : sig(+x, d).toLocaleString("ru-RU", { maximumFractionDigits: 3 }));
   const pct = (x) => (x == null ? "—" : Math.round(x).toLocaleString("ru-RU") + "%");
   const times = (r) => root.BadEngine.times(r);
 
