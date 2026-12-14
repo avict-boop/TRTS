@@ -54,8 +54,18 @@ PAGES = {
 }
 
 
+def _node_major():
+    try:
+        out = subprocess.run(["node", "-p", "process.versions.node"], capture_output=True, text=True, timeout=30).stdout
+        return int(out.split(".")[0])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="нет Node.js")
 def test_pdf_hidden_text_layers(tmp_path):
+    if _node_major() < 22:   # pdf.js 6 в Node: Promise.withResolvers и др. — только с Node 22; в браузере это закрывает legacy-сборка
+        pytest.skip("pdf.js 6 в Node требует Node 22+")
     paths = []
     for name, content in PAGES.items():
         make_pdf(tmp_path / name, content)
