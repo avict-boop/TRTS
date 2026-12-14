@@ -29,7 +29,8 @@ SITE = ROOT / "site"                                   # фронтенд (то�
 DATA = Path(__file__).resolve().parent.parent / "data"  # справочники
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8",
-         ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml"}
+         ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml",
+         ".mjs": "text/javascript; charset=utf-8", ".wasm": "application/wasm", ".icc": "application/vnd.iccprofile"}
 MAX_BODY = 15 * 1024 * 1024  # 15 МБ — фото этикетки с запасом
 
 
@@ -106,6 +107,10 @@ def _handle_analyze(payload: dict) -> dict:
     if ocr_text:
         composition = f"{composition}\n{ocr_text}".strip()
         label = f"{label}\n{ocr_text}".strip()
+    if not composition and not label:
+        # пустой запрос — ошибка 400, а не «НЕ СООТВЕТСТВУЕТ» по пустому составу
+        raise ValueError("на изображении не распознан текст — переснимите этикетку крупнее и резче" if image
+                         else "нет данных для анализа: передайте composition_text, label_text или image")
 
     per_day, per_unit = _dosing(payload)
     product = product_from_text(composition, name=_text(payload, "name") or "Без названия",
@@ -166,9 +171,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, cur) if cur else self._json(404, {"error": "нет данных"})
         if path == "/api/registry":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            limit = q.get("limit", ["20"])[0]
+            if not limit.strip().isdigit():
+                return self._json(400, {"error": "limit — целое число от 1 до 50"})
             try:
-                return self._json(200, registry.query(q.get("field", ["NUMB_DOC"])[0], q.get("value", [""])[0],
-                                                      int(q.get("limit", ["20"])[0])))
+                return self._json(200, registry.query(q.get("field", ["NUMB_DOC"])[0], q.get("value", [""])[0], int(limit)))
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             except registry.RegistryError as e:

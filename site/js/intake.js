@@ -74,17 +74,77 @@
     const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
     return new File([blob], `${stem(name)}-стр${i}.jpg`, { type: "image/jpeg" });
   }
+  /** Текст страницы PDF, которого не видно: невидимый слой (режим отрисовки 3 — так сканер кладёт распознанный текст
+      под картинку) или текст под картинкой, нарисованной позже всего текста (в макете остался старый слой).
+      → "invisible" | "covered" | null. Белые прямоугольники поверх текста не распознаются. */
+  async function hiddenText(page, items, OPS) {
+    if (!OPS || typeof page.getOperatorList !== "function") return null;
+    const { fnArray, argsArray } = await page.getOperatorList();
+    const SHOW = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+    const IMG = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup]);
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+      m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let mode = 0, ctm = [1, 0, 0, 1, 0, 0], shown = 0, invisible = 0;
+    const stack = [], over = [];     // over — рамки картинок, нарисованных после последнего текста
+    for (let i = 0; i < fnArray.length; i++) {
+      const fn = fnArray[i], a = argsArray[i] || [];
+      if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) {
+        stack.push([mode, ctm]);
+        if (fn === OPS.paintFormXObjectBegin && Array.isArray(a[0]) && a[0].length === 6) ctm = mul(ctm, a[0]);
+      } else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) { const s = stack.pop(); if (s) [mode, ctm] = s; }
+      else if (fn === OPS.transform && a.length === 6) ctm = mul(ctm, a);
+      else if (fn === OPS.setTextRenderingMode) mode = a[0];
+      else if (SHOW.has(fn)) {
+        const glyphs = a[a.length - 1];
+        const n = Array.isArray(glyphs) ? glyphs.filter((g) => g && typeof g === "object").length : 0;
+        shown += n;
+        if (mode === 3 || mode === 7) invisible += n;
+        if (n) over.length = 0;      // текст поверх картинки виден
+      } else if (IMG.has(fn) && shown) {
+        const xs = [0, ctm[0], ctm[2], ctm[0] + ctm[2]].map((x) => x + ctm[4]), ys = [0, ctm[1], ctm[3], ctm[1] + ctm[3]].map((y) => y + ctm[5]);
+        over.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      }
+    }
+    if (shown && invisible / shown >= 0.5) return "invisible";
+    if (!over.length) return null;
+    let all = 0, under = 0;
+    for (const it of items) {
+      const n = ((it.str || "").match(/\p{L}/gu) || []).length;
+      if (!n) continue;
+      all += n;
+      const x = it.transform[4], y = it.transform[5];
+      if (over.some(([x0, y0, x1, y1]) => x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1)) under += n;
+    }
+    return all && under / all >= 0.5 ? "covered" : null;
+  }
+  /** Предупреждение о скрытом тексте PDF для пользователя: [{page, kind}] → строка или "". */
+  function hiddenNote(hidden) {
+    if (!hidden || !hidden.length) return "";
+    const pages = (k) => hidden.filter((h) => h.kind === k).map((h) => h.page);
+    const inv = pages("invisible"), cov = pages("covered"), st = (p) => `стр. ${p.join(", ")}`;
+    return "Внимание: " + [
+      inv.length ? `на ${st(inv)} текст — невидимый слой распознавания под изображением (так сохраняют сканы): он мог устареть или содержать ошибки распознавания` : "",
+      cov.length ? `на ${st(cov)} текст закрыт изображением, нарисованным поверх: в макете мог остаться старый слой` : "",
+    ].filter(Boolean).join("; ") + ". Сверьте числа с изображением страницы или распознайте её ИИ как фото.";
+  }
+  const pdfAssets = () => typeof document === "undefined" ? {} : {
+    wasmUrl: new URL("js/vendor/pdfjs-wasm/", document.baseURI).href, iccUrl: new URL("js/vendor/pdfjs-iccs/", document.baseURI).href };
   /** opts.preview — страницы с текстом тоже как изображения (previews): сверить текстовый слой с видимым макетом. */
   async function pdfSources(bytes, name, pdfjs, skipped = [], opts = {}) {
-    // isEvalSupported: false — защита от CVE-2024-4367 (выполнение кода из шрифта PDF в pdf.js до 4.2.67)
-    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
-    const texts = [];
-    for (let i = 1; i <= doc.numPages; i++) texts.push(pageText((await (await doc.getPage(i)).getTextContent()).items));
+    // pdf.js 6: шрифты PDF не компилируются в код (CVE-2024-4367 закрыта); wasm — картинки JBIG2/JPEG 2000 и цвет ICC
+    const doc = await pdfjs.getDocument({ data: bytes, ...pdfAssets() }).promise;
+    const texts = [], hidden = [];
     const letters = (t) => (t.match(/\p{L}/gu) || []).length;
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i), items = (await page.getTextContent()).items, text = pageText(items);
+      texts.push(text);
+      const kind = letters(text) >= 40 ? await hiddenText(page, items, pdfjs.OPS).catch(() => null) : null;
+      if (kind) hidden.push({ page: i, kind });
+    }
     const hasText = letters(texts.join("")) >= 40;
     const raster = texts.map((t, i) => i + 1).filter((n) => !hasText || letters(texts[n - 1]) < 40);
     const out = hasText ? [{ kind: "text", text: texts.join("\n\n").trim(), name, layout: true,
-      pages: texts.map((t, i) => i + 1).filter((n) => letters(texts[n - 1]) >= 40) }] : [];
+      pages: texts.map((t, i) => i + 1).filter((n) => letters(texts[n - 1]) >= 40), hidden }] : [];
     for (const i of raster.slice(0, MAX_PDF_PAGES))
       out.push({ kind: "image", file: await renderPage(doc, i, name), name: `${name}, стр. ${i}`, page: i });
     if (opts.preview && hasText) {
@@ -171,5 +231,5 @@
   /** Вставленный текст: несколько составов, разделённых строкой «---». */
   const fromText = (text) => splitTexts(text).map((t, i) => ({ name: `Текст ${i + 1}`, sources: [{ kind: "text", text: t, name: "вставленный текст" }] }));
 
-  return { fromFiles, fromZip, fromText, splitTexts, docxText, pageText, groupPaths, decodeText };
+  return { fromFiles, fromZip, fromText, splitTexts, docxText, pageText, groupPaths, decodeText, hiddenText, hiddenNote };
 });

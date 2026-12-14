@@ -82,6 +82,8 @@ class NutrientResult:
     # применённый предел — диапазоном (детям: потребность группы указана «600–700»): upper — верхняя граница
     upper_min: Optional[float] = None
     limit_note: Optional[str] = None      # чей предел применён, если не ВДУ взрослых: «детям 7–10 лет (девочки), 100% потребности»
+    # потребность — диапазоном (детям 11–14 лет фолаты 300–350 мкг): adequate — нижняя граница, adequate_max — верхняя
+    adequate_max: Optional[float] = None
 
     @property
     def low(self) -> float:
@@ -119,6 +121,17 @@ class NutrientResult:
         d["daily_min"] = self.low
         d["ratio_upper_min"] = round(self.ratio_upper_min, 2)
         return d
+
+
+def fsum(xs) -> float:
+    """Сумма с компенсацией погрешности (алгоритм Неймайера, как sum() в Python 3.12+), одинаковая с fsum в engine.js
+    и не зависящая от версии Python: 1659,1 + 0,05 + 600 = 2259,15, а не 2259,1499999999996."""
+    s = c = 0.0
+    for x in xs:
+        t = s + x
+        c += (s - t) + x if abs(s) >= abs(x) else (x - t) + s
+        s = t
+    return s + c
 
 
 def round_half_up(x: float, ndigits: int = 0) -> float:

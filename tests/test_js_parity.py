@@ -205,6 +205,20 @@ CASES = [
     {"text": "Состав:\nВитамин C 100 мг", "label_text": "Изготовитель: … Принимать по ½ таблетки в день. СГР № 5. ﬁsh oil. Café"},
     {"text": "Состав:\nЦинка глюконат 0 мг\nНатрия монофторфосфат 0 мг"},
     {"text": "Лактобактерии 1,5 млрд КОЕ,2 млрд КОЕ; " + "1" * 3000 + " мг"},
+    # единицы-символы CJK: «㎎», «㎍» (японские и корейские этикетки), в т. ч. с запятой — разделителем тысяч
+    {"text": "Состав:\nВитамин C 1,000㎎\nВитамин D3 25㎍\nЦинк 10 ㎎", "label_text": "Витамин C 1,000㎎, витамин D3 25㎍"},
+    # витамин E: форма эфира, названная на этикетке, сужает долю (dl- / all-rac — 0,4555, d- / RRR — 0,9111)
+    *({"text": f"Состав:\n{nm} 100 мг", "label_text": f"БАД. Состав: {nm} 100 мг."} for nm in (
+        "DL-альфа-токоферола ацетат", "D-альфа-токоферилацетат", "RRR-α-tocopheryl acetate", "all-rac-α-tocopheryl acetate",
+        "токоферола ацетат")),
+    # детям 11–14 лет потребность в фолатах — 300–350 мкг: % потребности диапазоном
+    *({"text": f"Состав:\nФолиевая кислота {a} мкг", "label_text": f"БАД для детей от 11 до 14 лет. Состав: фолиевая кислота {a} мкг"}
+      for a in (200, 650)),
+    # превышение ВДУ йода — у взрослых и у детей: одинаковый совет «исправляется рецептурой»
+    {"text": "Состав: Йод (калия йодид) 500 мкг", "label_text": "БАД к пище. Состав: Йод (калия йодид) 500 мкг"},
+    {"text": "Состав: Йод (калия йодид) 150 мкг", "label_text": "БАД для детей от 3 до 6 лет. Состав: Йод (калия йодид) 150 мкг"},
+    # сумма строк с компенсацией погрешности (Python 3.12 sum ≠ наивное сложение в JS): 1659,1 + 0,05 + 600 = 2259,15
+    {"text": "Ingredients:\nhydroxycitric acid 1659,1 мг\nhca 0,05 мг\nГидроксилимонная кислота | 600 мг | 307% *"},
 ]
 
 
@@ -217,7 +231,7 @@ def python_result(c):
     r = analyze(p)
     return {"verdict": r.verdict, "codes": sorted(f.code for f in r.findings), "fixed": text,
             "ingredients": [[i.name, i.amount, i.unit, i.label_pct, i.block] for i in p.ingredients],
-            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6), round(n.low, 6), n.upper, n.upper_min, n.limit_note] for n in r.nutrients],
+            "nutrients": [[n.nutrient_id, round(n.daily_amount, 6), round(n.low, 6), n.upper, n.upper_min, n.limit_note, n.adequate_max] for n in r.nutrients],
             "messages": sorted(f.message for f in r.findings),
             "label": [[i["id"], i["status"], i["message"], i["fix"], i["missing"], i["liability"]] for i in r.label_checks]}
 

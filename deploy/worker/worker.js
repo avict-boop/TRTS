@@ -5,10 +5,28 @@
 //   GET  /sync/<64 hex>  → { rev, data } | 404       — синхронизация истории: данные зашифрованы
 //   PUT  /sync/<64 hex>  { rev, data } → { rev } | 409 { rev, data }   на устройстве, воркер их не читает.
 //   GET|PUT|DELETE /sync/<64 hex>/files/<32 hex> — зашифрованные фото к записям истории (до 4 МБ).
-// Настройки: ALLOWED_ORIGINS — адреса сайта через запятую; привязка KV-хранилища с именем SYNC.
+// Настройки: ALLOWED_ORIGINS — адреса сайта через запятую; привязка KV-хранилища с именем SYNC;
+// необязательно — привязка Rate Limiting с именем LIMITER (общий счётчик Cloudflare, см. README).
 
 const BASE = "https://nsi.eaeunion.org/api/v1/dictionaries/1995/elements";
 const FIELDS = new Set(["NUMB_DOC", "NAME_PROD"]);
+// Не больше RATE запросов в минуту с одного адреса (ответ 429). С привязкой LIMITER лимит задаётся в ней и считается
+// по всей сети Cloudflare; без неё — счётчик в памяти экземпляра воркера (приблизительный, но останавливает перебор).
+const RATE = 300, WINDOW_MS = 60_000;
+const hits = new Map();
+async function overLimit(env, ip) {
+  if (env.LIMITER && typeof env.LIMITER.limit === "function") {
+    try { return !(await env.LIMITER.limit({ key: ip })).success; } catch { /* привязка не отвечает — считаем сами */ }
+  }
+  const now = Date.now(), h = hits.get(ip);
+  if (!h || now >= h.reset) {
+    if (hits.size >= 10_000) for (const [k, v] of hits) if (now >= v.reset) hits.delete(k);
+    hits.set(ip, { n: 1, reset: now + WINDOW_MS });
+    return false;
+  }
+  return ++h.n > RATE;
+}
+
 const KEEP = ["NUMB_DOC", "STATUS", "DATE_DOC", "NAME_PROD", "OKP_PROD", "DOC_LABEL", "DOC_USEAREA", "DOC_NORM",
   "FIRMMADE_NAME", "FIRMMADE_ADDR", "FIRMMADE_COUNTRY_NAME", "FIRMGET_NAME", "FIRMGET_ADDR", "N_ALFA_NAME", "DOC_GIGHARK"];
 
@@ -23,6 +41,8 @@ export default {
       return new Response(null, { headers: { ...cors,
         "Access-Control-Allow-Methods": "GET, PUT, DELETE", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" } });
     if (origin && !allowed.includes(origin)) return json(403, { error: "сайт не разрешён" });
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    if (await overLimit(env, ip)) return json(429, { error: "слишком много запросов — повторите через минуту" }, { "Retry-After": "60" });
 
     const u = new URL(request.url);
     const file = /^\/sync\/([0-9a-f]{64})\/files\/([0-9a-f]{32})$/.exec(u.pathname);

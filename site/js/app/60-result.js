@@ -371,8 +371,8 @@
           el("div", { class: "sub" },
             (n.limit_note ? `Предел: ${BadEngine.limitText(n, fmtNum)} — ${n.limit_note} · потребность: `
               : `Предел (ВДУ): ${noUpper ? "не установлен" : fmtNum(n.upper) + " " + n.unit} · потребность (АУП): `) +
-            (n.adequate == null ? "не установлена" : `${fmtNum(n.adequate)} ${n.unit} — ` +
-              (n.ratio_adequate >= 1.05 ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${BadEngine.pctText(n, "adequate")}%`))),
+            (n.adequate == null ? "не установлена" : `${BadEngine.adequateText(n, fmtNum)} — ` +
+              (n.ratio_adequate >= 1.05 && !n.adequate_max ? `выше ${BadEngine.times(n.ratio_adequate)}` : `${BadEngine.pctText(n, "adequate")}%`))),
           isOver && overBasis[n.nutrient_id] ? el("div", { class: "sub dose-basis" }, "Основание: " + overBasis[n.nutrient_id]) : null));
     };
     const sorted = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper);

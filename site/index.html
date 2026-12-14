@@ -2,6 +2,9 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<!-- Политика безопасности: код — только файлы этого сайта; сеть — сам сайт, OpenRouter (ИИ) и Cloudflare Worker (реестр,
+     синхронизация; свой адрес Worker tools/build_site.py добавляет из rules.json → backend.url). Встроенных скриптов нет. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://openrouter.ai https://*.workers.dev data: blob:; worker-src 'self' blob:; media-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Анализатор БАД</title>
 <meta name="description" content="Проверка состава и маркировки БАД по законодательству РФ и ЕАЭС: фото этикетки на любом языке, запрещённые компоненты, превышение суточных норм.">
@@ -14,9 +17,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="css/palettes.css">
 <link rel="stylesheet" href="css/app.css">
-<script>/* схема и тема из «Настроек» — до отрисовки, чтобы страница не мигала другим цветом */
-try { var d = document.documentElement, p = JSON.parse(localStorage.getItem("uiPalette") || "null"), t = JSON.parse(localStorage.getItem("uiTheme") || "null");
-  if (p && p !== "navy") d.setAttribute("data-palette", p); if (t === "light" || t === "dark") d.setAttribute("data-theme", t); } catch (e) {}</script>
+<script src="js/theme.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">К содержимому</a>

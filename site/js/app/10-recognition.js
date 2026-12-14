@@ -154,7 +154,10 @@
   $("ai-key").value = store.get("aiKey", "");
   // Ключ сохраняется сразу при вводе (не только при уходе из поля) — вводить его нужно один раз в браузере
   $("ai-key").addEventListener("input", () => store.set("aiKey", $("ai-key").value.trim()));
-  $("ai-key").addEventListener("change", () => { store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`); });
+  $("ai-key").addEventListener("change", () => {
+    store.set("aiKey", $("ai-key").value.trim()); dbg(`Ключ OpenRouter ${$("ai-key").value.trim() ? "сохранён" : "удалён"}`);
+    if ($("ai-key").value.trim()) loadModels();
+  });
   $("ai-model").addEventListener("change", () => { store.set("aiModel", $("ai-model").value); dbg(`Модель: ${$("ai-model").value}`); });
   {
     const saved = store.get("recog", "ai");
@@ -162,8 +165,8 @@
     radio.checked = true;
     applyRecogMode();
   }
-  // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api отсутствует — пункт скрыт
-  fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+  // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api нет — не спрашиваем (иначе 404 в консоли), пункт скрыт
+  if (!/\.github\.io$/i.test(location.hostname)) fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
     if (h && h.registry && h.registry.available) {
       serverApi = "api";
       const reg = h.registry.reachable === false ? `реестр СГР — портал ЕАЭС не ответил (${h.registry.error || "ошибка"})` : "реестр СГР";
@@ -180,25 +183,37 @@
     }
   }).catch(() => {});
 
-  async function initModels() {
-    const cfg = RULES.ai_ocr, sel = $("ai-model");
-    const wanted = store.get("aiModel", cfg.default_model);
-    // полный список OpenRouter — около 800 КБ; храним только модели с изображениями (несколько КБ) и обновляем раз в сутки
-    const cached = store.get("aiModels", null);
-    let models = cached && Array.isArray(cached.list) ? cached.list : [];
-    if (!cached || Date.now() - cached.t > 864e5 || !models.length) {
+  // Полный список OpenRouter — около 800 КБ. Загружаем его, только когда ИИ через OpenRouter действительно нужен:
+  // ключ уже введён, или пользователь открыл выбор модели. Храним только модели с изображениями (несколько КБ) сутки.
+  let modelsLoad = null;
+  const modelsCache = () => { const c = store.get("aiModels", null); return c && Array.isArray(c.list) ? c : null; };
+  const modelsStale = () => { const c = modelsCache(); return !c || !c.list.length || Date.now() - c.t > 864e5; };
+  function initModels() {
+    fillModels(modelsCache()?.list || []);
+    if (modelsStale()) { if (store.get("aiKey", "") && recogMode() === "ai") loadModels(); }
+    else dbg(`OpenRouter: список моделей из памяти браузера (${modelsCache().list.length}, обновится через сутки)`);
+  }
+  function loadModels() {
+    if (!RULES || !modelsStale()) return Promise.resolve();
+    return (modelsLoad ||= (async () => {
       try {
         const t = performance.now();
         const res = await fetch(`${OPENROUTER}/models`);
         const all = (await res.json()).data || [];
-        models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"))
+        const models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"))
           .map((m) => ({ id: m.id, name: m.name, created: m.created, pricing: m.pricing ? { prompt: +m.pricing.prompt, completion: +m.pricing.completion } : null }));
         store.set("aiModels", { t: Date.now(), list: models });
         dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс), сохранено на сутки`);
+        fillModels(models);
       } catch (e) {
         dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
-      }
-    } else dbg(`OpenRouter: список моделей из памяти браузера (${models.length}, обновится через сутки)`);
+      } finally { modelsLoad = null; }
+    })());
+  }
+  function fillModels(list) {
+    const cfg = RULES.ai_ocr, sel = $("ai-model");
+    const wanted = store.get("aiModel", cfg.default_model);
+    const models = list.slice();
     const rank = (id) => { const i = cfg.preferred_models.findIndex((p) => id === p || id.startsWith(p)); return i < 0 ? 99 : i; };
     models.sort((a, b) => rank(a.id) - rank(b.id) || (b.created || 0) - (a.created || 0));
     if (!models.some((m) => m.id === wanted)) models.unshift({ id: wanted, name: wanted });
@@ -209,6 +224,7 @@
       return o;
     }));
   }
+  for (const ev of ["pointerdown", "focus", "keydown"]) $("ai-model").addEventListener(ev, () => loadModels());
 
   /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
   /** Фото для ИИ: обрезка по этикетке и уменьшение до max_image_side. Длинный скриншот (страница сайта) сжимать нельзя —
@@ -454,6 +470,9 @@
       // видимый макет рядом с текстом из файла: текстовый слой PDF может расходиться с тем, что напечатано
       const pagesShown = () => setLayoutPhotos([...texts.flatMap((x) => x.previews || []), ...images].sort((a, b) => a.page - b.page));
       const skipped = r.skipped.length ? ` Не обработано: ${r.skipped.join("; ")}.` : "";
+      // текстовый слой, которого не видно (OCR скана под картинкой, текст под картинкой) — предупредить с номерами страниц
+      const hidden = BadIntake.hiddenNote(texts.flatMap((x) => x.hidden || []));
+      if (hidden) dbg(`Макет «${f.name}»: ${hidden}`, "warn");
       dbg(`Макет «${f.name}»: текстов ${texts.length} (${texts.map((x) => x.text).join("").length} символов), страниц-изображений ${images.length}` +
         `${r.skipped.length ? `; пропущено: ${r.skipped.join("; ")}` : ""}`);
       const pagesTxt = (xs) => xs.map((x) => x.page).join(", ");
@@ -466,7 +485,7 @@
             const status = $("ocr-status");
             showStep(2);
             const ex = await extractWithAI({ files: images.map((x) => x.file), texts: texts.map((x) => x.text) }, status);
-            ex.note = `Макет «${f.name}»: текст взят из файла (стр. ${textPages.join(", ") || "—"}), страницы без текста распознаны ИИ (стр. ${pagesTxt(images)}).${skipped} ${ex.note}`;
+            ex.note = `Макет «${f.name}»: текст взят из файла (стр. ${textPages.join(", ") || "—"}), страницы без текста распознаны ИИ (стр. ${pagesTxt(images)}).${skipped}${hidden ? " " + hidden : ""} ${ex.note}`;
             currentFile = images[0].file;
             if (photoUrl) URL.revokeObjectURL(photoUrl);
             photoUrl = URL.createObjectURL(currentFile);
@@ -477,13 +496,13 @@
         }
         await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно. ${pagesWord(images)} ` +
           "без текста: ничего не прочитано. Если там состав, дозы или сведения этикетки — включите распознавание ИИ (ключ в настройках) " +
-          `или загрузите их как фото.${skipped}`, { layout: true });
+          `или загрузите их как фото.${skipped}${hidden ? " " + hidden : ""}`, { layout: true });
         pagesShown();
       }
       else if (texts.length) {
         // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
         await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из текстового слоя файла, без распознавания. ` +
-          `Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.${skipped}`, { layout: true });
+          (hidden || "Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.") + skipped, { layout: true });
         pagesShown();
       }
       else if (images.length) {

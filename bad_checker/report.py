@@ -56,7 +56,8 @@ def pct_text(n: NutrientResult, of: str = "upper") -> str:
     ref = n.upper if of == "upper" else n.adequate
     if not ref:
         return "—"
-    a, b = pct(100 * n.low / ref), pct(100 * n.daily_amount / ((n.upper_min or ref) if of == "upper" else ref))
+    a = pct(100 * n.low / ((n.adequate_max or ref) if of == "adequate" else ref))
+    b = pct(100 * n.daily_amount / ((n.upper_min or ref) if of == "upper" else ref))
     return f"{b}" if a == b else f"{a}–{b}"
 
 

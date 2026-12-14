@@ -53,14 +53,14 @@
   }
 
   const UNIT_ALIASES = {
-    "мг": "мг", "mg": "мг",
-    "мкг": "мкг", "mcg": "мкг", "µg": "мкг", "μg": "мкг", "ug": "мкг",
+    "мг": "мг", "mg": "мг", "㎎": "мг",
+    "мкг": "мкг", "mcg": "мкг", "µg": "мкг", "μg": "мкг", "ug": "мкг", "㎍": "мкг",
     "г": "г", "гр": "г", "g": "г",
     "ме": "МЕ", "iu": "МЕ", "me": "МЕ", "ui": "МЕ", "i.e.": "МЕ", "ie": "МЕ",
     "кое": "КОЕ", "cfu": "КОЕ",
     "毫克": "мг", "微克": "мкг", "克": "г", "国际单位": "МЕ",
   };
-  const LATIN_UNITS = new Set(["mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu"]);
+  const LATIN_UNITS = new Set(["mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu", "㎎", "㎍"]);
   const UNIT_RE = Object.keys(UNIT_ALIASES).sort((a, b) => b.length - a.length).map(esc).join("|");
   const AMOUNT_RE = new RegExp(
     `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])` +
@@ -316,6 +316,12 @@
     return `в ${n} ${word}`;
   }
   const pct = (x) => Math.floor(x + 0.5);
+  /** Сумма с компенсацией погрешности (алгоритм Неймайера) — как fsum в models.py: 1659,1 + 0,05 + 600 = 2259,15. */
+  function fsum(xs) {
+    let s = 0, c = 0;
+    for (const x of xs) { const t = s + x; c += Math.abs(s) >= Math.abs(x) ? (s - t) + x : (x - t) + s; s = t; }
+    return s + c;
+  }
 
   const LEVEL_ORDER = ["critical", "warning", "info", "ok"];
   const LEVEL_LABEL = { critical: "НАРУШЕНИЕ", warning: "ВНИМАНИЕ", info: "ИНФО", ok: "OK" };
@@ -527,16 +533,18 @@
       for (const r of new Set([res, resLo])) {   // таблица норм и выгрузки — с тем же пределом, что и замечание
         const hi = r.daily_amount, lo = r.daily_min ?? hi;
         Object.assign(r, { upper: hiLim, upper_min: loLim < hiLim ? loLim : null, limit_note: `детям ${ages} лет${who}: ${pctLim}% потребности (${limTxt} ${unit})`,
+          adequate_max: nhi > nlo ? nhi : null,
           pct_upper: (100 * hi) / hiLim, ratio_upper: hi / (loLim < hiLim ? loLim : hiLim), ratio_upper_min: lo / hiLim });
       }
       if (low > hiLim)
-        add("critical", `child_over:${n.id}`, `${head}; превышено ${times(low / hiLim)}`, { ingredient: ing.name, basis: CHILD_BASIS });
+        add("critical", `child_over:${n.id}`, `${head}; превышено ${times(low / hiLim)}. ${OVER_FIX}`, { ingredient: ing.name, basis: CHILD_BASIS });
       else if (res.daily_amount > loLim) {
         const why = low <= loLim && loLim < res.daily_amount && loLim === hiLim ? "количество зависит от формы соли"
           : "потребность по МР 2.3.1.0253-21 указана диапазоном или различается для мальчиков и девочек — уточните целевую группу на этикетке";
         add("warning", `child_over_possible:${n.id}`, `${head}; может быть превышено — ${why}`, { ingredient: ing.name, basis: CHILD_BASIS });
       } else if (!(n.min_15 && (100 * res.daily_amount) / nlo < 15))
-        add("ok", `within:${n.id}`, `${n.name}: ${amountStr} — ${Math.round((100 * res.daily_amount) / nlo)}% потребности детей ${ages} лет${who}; ` +
+        add("ok", `within:${n.id}`, `${n.name}: ${amountStr} — ${pctRange(res)}% потребности детей ${ages} лет${who}` +
+          `${nhi > nlo ? ` (${fmt(nlo)}–${fmt(nhi)} ${unit})` : ""}; ` +
           `не превышает ${pctLim}% (${limTxt} ${unit})`, { ingredient: ing.name, basis: CHILD_BASIS });
       return true;
     }
@@ -635,8 +643,12 @@
       mono: 1, di: 2, tri: 3, tetra: 4, penta: 5, hexa: 6, hepta: 7, octa: 8, nona: 9, deca: 10,
       одно: 1, двух: 2, дву: 2, трех: 3, четырех: 4, пяти: 5, шести: 6, семи: 7, восьми: 8, девяти: 9, десяти: 10 };
     const VIT_E_IU = [0.45, 0.67];
+    // превышение — свойство продукта, а не текста: правка числа на этикетке ничего не исправляет
+    const OVER_FIX = "Исправляется рецептурой: дозу или форму меняет технолог, новое содержание подтверждают испытания; заменить число на этикетке без изменения продукта нельзя";
     const VIT_E_NATURAL = /(?<![a-zа-я])d-?(?:альфа|alpha|α)|(?<![a-zа-я])rrr|природн|натуральн|natural/u;
     const VIT_E_SYNTH = /(?<![a-zа-я])dl-?(?:альфа|alpha|α)?|all-rac|синтетич|synthetic/u;
+    /** Форма витамина E, названная в строке: «dl» — синтетическая (all-rac), «d» — природная (RRR); не названа — null. */
+    function vitEForm(ing) { const t = nameText(ing); return VIT_E_SYNTH.test(t) ? "dl" : VIT_E_NATURAL.test(t) ? "d" : null; }
     function hydrate(name) {
       const m = HYDRATE_RE.exec(normalize(name));
       if (!m) return null;
@@ -647,6 +659,11 @@
     /** Доля вещества в соли [от, до]; если на этикетке назван гидрат — доля для него. */
     function saltFraction(s, ing) {
       const f = s.fraction;
+      if (f && s.stereo) {
+        // эфир витамина E: названа форма — её доля (dl- — половина активности), иначе диапазон
+        const form = vitEForm(ing);
+        return form === "dl" ? [s.stereo[0], s.stereo[0]] : form === "d" ? [s.stereo[1], s.stereo[1]] : f;
+      }
       const w = f ? hydrate(ing.name) : null;
       if (w == null) return f;
       const forms = (s.forms || []).filter(([wt]) => wt === w).map(([, x]) => x);
@@ -1104,7 +1121,7 @@
           }
         }
         if (!parts.size) continue;
-        const total = [...parts.values()].reduce((a, v) => a + v / g.limit, 0), what = [...parts].map(([c, v]) => `${c} ${fmt(v)} мг/кг`).join(" + ");
+        const total = fsum([...parts.values()].map((v) => v / g.limit)), what = [...parts].map(([c, v]) => `${c} ${fmt(v)} мг/кг`).join(" + ");
         log(`  сумма долей ${g.name}: ${what} = ${Math.round(total * 1000) / 1000}`);
         if (total > 1 + 1e-9 && parts.size > 1)   // одна добавка — уже сравнена со своим пределом
           add("warning", "additive_sum", `Пищевые добавки (${g.name}): ${what} — сумма долей от предела ` +
@@ -1238,7 +1255,7 @@
       const b = e.pair;
       if (b.parents[b.parents.length - 1] !== e) return;     // несколько солей с одним пересчётом — сверка один раз
       const ps = b.parents, unit = n.unit;
-      const lo = ps.reduce((a, x) => a + x.lo, 0), hi = ps.reduce((a, x) => a + x.hi, 0);
+      const lo = fsum(ps.map((x) => x.lo)), hi = fsum(ps.map((x) => x.hi));
       log(`  масса соли; количество вещества указано: «${b.ing.name}» ${fmt(b.v)} ${unit}`);
       if (ps.every((x) => x.salt.fraction) && !(lo * (1 - SALT_TOLERANCE) <= b.v && b.v <= hi * (1 + SALT_TOLERANCE))) {
         const names = ps.map((x) => `«${x.ing.name}» ${fmt(x.ing.amount)} ${x.ing.unit}`).join(" + ");
@@ -1254,11 +1271,15 @@
       const s = e.salt, ing = e.ing, unit = n.unit, mass = `${fmt(ing.amount)} ${ing.unit}`;
       let msg;
       if (s.fraction) {
-        const f = e.v ? [e.lo / e.v, e.hi / e.v] : saltFraction(s, ing), w = hydrate(ing.name);   // «0 мг» — доля по формуле
+        const f = e.v ? [e.lo / e.v, e.hi / e.v] : saltFraction(s, ing), w = s.stereo ? null : hydrate(ing.name);   // «0 мг» — доля по формуле
+        const form = s.stereo ? vitEForm(ing) : null;
+        const note = s.stereo
+          ? (form === "dl" ? ", синтетическая форма dl- (all-rac): активна половина" : form === "d" ? ", природная форма d- (RRR)"
+            : ", зависит от формы: природная d- (RRR) или синтетическая dl- (all-rac) — не названа")
+          : `${w ? `, ${w}-водная форма` : w === 0 ? ", безводная форма" : ""}` +
+            `${f[0] !== f[1] ? ", зависит от содержания воды и формы соли — не названы" : ""}`;
         msg = `«${ing.name}» ${mass} — масса соли, а не вещества «${n.name}». Вещества в ней ` +
-          `${amountRange(e.lo, e.hi, unit, true)} (доля ${saltShare({ fraction: f })} по формуле` +
-          `${w ? `, ${w}-водная форма` : w === 0 ? ", безводная форма" : ""}` +
-          `${f[0] !== f[1] ? ", зависит от содержания воды и формы соли — не названы" : ""}); ` +
+          `${amountRange(e.lo, e.hi, unit, true)} (доля ${saltShare({ fraction: f })} по формуле${note}); ` +
           "нормы установлены для самого вещества, дозы проверены по расчёту. " +
           `Укажите на этикетке количество вещества («${n.name} … ${unit}» или «в пересчёте на …»)`;
       } else
@@ -1273,7 +1294,7 @@
       for (const e of items) if (e.role === "count") { if (!blocks.has(e.block)) blocks.set(e.block, []); blocks.get(e.block).push(e); }
       const out = [];
       for (const [b, rows] of blocks) if (rows.some((r) => !r.secondary))
-        out.push({ rows, lo: rows.reduce((a, r) => a + r.lo, 0), hi: rows.reduce((a, r) => a + r.hi, 0),
+        out.push({ rows, lo: fsum(rows.map((r) => r.lo)), hi: fsum(rows.map((r) => r.hi)),
           where: b === 0 ? "перечень «Состав»" : "таблица содержания" });
       for (const e of items) if (e.role === "total") out.push({ rows: [e], lo: e.lo, hi: e.hi, where: `«${e.ing.name}»` });
       return out;
@@ -1281,7 +1302,8 @@
     const pctRange = (res, of = "adequate") => {
       const ref = of === "adequate" ? res.adequate : res.upper;
       if (!ref) return "0";
-      const a = pct((100 * res.daily_min) / ref), b = pct((100 * res.daily_amount) / ref);
+      // потребность диапазоном: наименьший % — от верхней границы потребности, наибольший — от нижней
+      const a = pct((100 * res.daily_min) / ((of === "adequate" && res.adequate_max) || ref)), b = pct((100 * res.daily_amount) / ref);
       return a === b ? String(b) : `${a}–${b}`;
     };
     /** Сумма вещества из всех источников за сутки → ВДУ, 15% АУП, нормы для детей. */
@@ -1337,10 +1359,10 @@
             byBlock.get(b).push([ing.name, v, v]);
           }
         let best = null;
-        for (const rows of byBlock.values()) { const s = rows.reduce((a, x) => a + x[2], 0); if (!best || s > best[0]) best = [s, rows]; }
+        for (const rows of byBlock.values()) { const s = fsum(rows.map((x) => x[2])); if (!best || s > best[0]) best = [s, rows]; }
         if (best) parts.push(...best[1]);
         if (!parts.length) continue;
-        const lo = parts.reduce((a, x) => a + x[1], 0), hi = parts.reduce((a, x) => a + x[2], 0);
+        const lo = fsum(parts.map((x) => x[1])), hi = fsum(parts.map((x) => x[2]));
         const own = got.get(g.id);
         if (own && own.daily_min >= lo) continue;      // итог группы на этикетке не меньше суммы частей — он уже проверен
         if (own) {                                      // итог меньше суммы частей — противоречие: ни одно значение не установлено
@@ -1357,7 +1379,7 @@
         }
         if (!own) out.push({                            // рассчитанная сумма группы — строкой в таблице норм
           nutrient_id: g.id, name: n.name, ingredient: parts.map((x) => x[0]).join(" + "), daily_amount: hi, unit,
-          adequate: n.adequate, upper: n.upper, daily_min: lo,
+          adequate: n.adequate, adequate_max: null, upper: n.upper, daily_min: lo,
           pct_adequate: n.adequate ? (100 * hi) / n.adequate : 0, pct_upper: n.upper ? (100 * hi) / n.upper : 0,
           ratio_adequate: n.adequate ? hi / n.adequate : 0, ratio_upper: n.upper ? hi / n.upper : 0, ratio_upper_min: n.upper ? lo / n.upper : 0,
         });
@@ -1366,7 +1388,7 @@
         const upper = `${fmt(n.upper)} ${unit}`, who = parts.map((x) => x[0]).join(" + ");
         if (lo > n.upper)
           add("critical", `over_upper:${g.id}`, `${n.name}: сумма ${amountRange(lo, hi, unit, lo !== hi)}/сут (${what}) — верхний допустимый уровень ` +
-            `для суммы (${upper}) превышен ${times(lo / n.upper)}`, { ingredient: who, basis: g.basis });
+            `для суммы (${upper}) превышен ${times(lo / n.upper)}. ${OVER_FIX}`, { ingredient: who, basis: g.basis });
         else if (hi > n.upper)
           add("warning", `over_upper_possible:${g.id}`, `${n.name}: сумма до ${amountRange(hi, hi, unit)}/сут (${what}) может превышать верхний допустимый уровень ` +
             `для суммы (${upper})`, { ingredient: who, basis: g.basis });
@@ -1410,7 +1432,7 @@
       log(`${n.name}: ${amountRange(lo, hi, unit, approx)}/сут${items.length > 1 ? ` (источников: ${items.length})` : ""}; АУП ${n.adequate}, ВДУ ${n.upper}`);
       const mk = (daily, min = daily) => ({
         nutrient_id: n.id, name: n.name, ingredient: ing.name, daily_amount: daily, unit,
-        adequate: n.adequate, upper: n.upper, daily_min: min,
+        adequate: n.adequate, adequate_max: null, upper: n.upper, daily_min: min,
         pct_adequate: n.adequate ? (100 * daily) / n.adequate : 0, pct_upper: n.upper ? (100 * daily) / n.upper : 0,
         ratio_adequate: n.adequate ? daily / n.adequate : 0, ratio_upper: n.upper ? daily / n.upper : 0,
         ratio_upper_min: n.upper ? min / n.upper : 0,
@@ -1447,8 +1469,8 @@
         add("critical", `over_upper:${n.id}`,
           `${n.name}: ${amountStr} — верхний допустимый уровень (${upper}) превышен ${times(resLo.ratio_upper)}` +
           `${lo < hi ? " даже при наименьшем возможном количестве" : ""}` +
-          (n.adequate ? `; суточная потребность (${fmt(n.adequate)} ${unit}) превышена ${times(resLo.ratio_adequate)}` : ""),
-          { ingredient: ing.name, basis });
+          (n.adequate ? `; суточная потребность (${fmt(n.adequate)} ${unit}) превышена ${times(resLo.ratio_adequate)}` : "") +
+          `. ${OVER_FIX}`, { ingredient: ing.name, basis });
       } else if (n.upper_soft && hi > n.upper_soft) {
         const src = n.upper_by_source;
         add("warning", `over_upper_possible:${n.id}`,
@@ -1971,8 +1993,14 @@
   function pctText(n, of = "upper") {
     const ref = of === "upper" ? n.upper : n.adequate;
     if (!ref) return "—";
-    const a = pct((100 * doseLow(n)) / ref), b = pct((100 * n.daily_amount) / (of === "upper" ? n.upper_min || ref : ref));
+    const a = pct((100 * doseLow(n)) / (of === "adequate" ? n.adequate_max || ref : ref));
+    const b = pct((100 * n.daily_amount) / (of === "upper" ? n.upper_min || ref : ref));
     return a === b ? `${b}` : `${a}–${b}`;
+  }
+  /** Суточная потребность: «400 мкг» или «300–350 мкг» (детям 11–14 лет — диапазон по МР 2.3.1.0253-21). */
+  function adequateText(n, format = (x) => String(+(+x).toPrecision(4))) {
+    if (n.adequate == null) return "";
+    return (n.adequate_max ? `${format(n.adequate)}–${format(n.adequate_max)}` : format(n.adequate)) + " " + n.unit;
   }
   /** Применённый предел: «900 мг» или «600–700 мг» (детям — потребность группы). */
   function limitText(n, format = (x) => String(+(+x).toPrecision(4))) {
@@ -2015,5 +2043,5 @@
   }
 
   return { createEngine, normalize, latinize, parseIngredient, findSgr, sgrProblems, times, toMarkdown, LEVEL_LABEL,
-    overState, doseText, pctText, overText, limitText };
+    overState, doseText, pctText, overText, limitText, adequateText };
 });

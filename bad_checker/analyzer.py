@@ -9,7 +9,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, pct, round_half_up, times
+from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, fsum, pct, round_half_up, times
 from .parser import AMOUNT_RE, normalize, normalize_amounts, split_top_level
 from . import sgr
 from .labelcheck import LabelChecker
@@ -353,6 +353,8 @@ def child_norm_range(v, sex=None) -> tuple:
         vals = [v]
     return min(vals), max(vals)
 CHILD_BASIS = "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55; МР 2.3.1.0253-21, табл. 21"
+# превышение — свойство продукта, а не текста: правка числа на этикетке ничего не исправляет
+OVER_FIX = "Исправляется рецептурой: дозу или форму меняет технолог, новое содержание подтверждают испытания; заменить число на этикетке без изменения продукта нельзя"
 
 
 def _form_tokens(text: str) -> frozenset:
@@ -423,6 +425,12 @@ _VIT_E_NATURAL = re.compile(r"(?<![a-zа-я])d-?(?:альфа|alpha|α)|(?<![a-z
 _VIT_E_SYNTH = re.compile(r"(?<![a-zа-я])dl-?(?:альфа|alpha|α)?|all-rac|синтетич|synthetic")
 
 
+def vit_e_form(ing: Ingredient) -> str | None:
+    """Форма витамина E, названная в строке: «dl» — синтетическая (all-rac), «d» — природная (RRR); не названа — None."""
+    t = _name_text(ing)
+    return "dl" if _VIT_E_SYNTH.search(t) else "d" if _VIT_E_NATURAL.search(t) else None
+
+
 def hydrate(name: str) -> int | None:
     """Вода, названная в названии соли: «гексагидрат», «6-водный», «·6H2O» → 6; «безводный» → 0; не названа — None."""
     m = _HYDRATE_RE.search(normalize(name))
@@ -438,6 +446,10 @@ def hydrate(name: str) -> int | None:
 def salt_fraction(s: dict, ing: Ingredient) -> list | None:
     """Доля вещества в соли [от, до]; если на этикетке назван гидрат — доля для него."""
     f = s.get("fraction")
+    if f and s.get("stereo"):
+        # эфир витамина E: названа форма — её доля (dl- — половина активности), иначе диапазон
+        form = vit_e_form(ing)
+        return [s["stereo"][0]] * 2 if form == "dl" else [s["stereo"][1]] * 2 if form == "d" else f
     w = hydrate(ing.name) if f else None
     if w is None:
         return f
@@ -529,7 +541,8 @@ def pct_range(res: NutrientResult, of: str = "adequate") -> str:
     ref = res.adequate if of == "adequate" else res.upper
     if not ref:
         return "0"
-    a, b = pct(100 * res.low / ref), pct(100 * res.daily_amount / ref)
+    # потребность диапазоном: наименьший % — от верхней границы потребности, наибольший — от нижней
+    a, b = pct(100 * res.low / ((res.adequate_max or ref) if of == "adequate" else ref)), pct(100 * res.daily_amount / ref)
     return str(b) if a == b else f"{a}–{b}"
 
 
@@ -809,7 +822,7 @@ class Analyzer:
         if b["parents"][-1] is not e:          # несколько солей с одним пересчётом — сверка один раз
             return
         ps, unit = b["parents"], nutrient["unit"]
-        lo, hi = sum(p["lo"] for p in ps), sum(p["hi"] for p in ps)
+        lo, hi = fsum(p["lo"] for p in ps), fsum(p["hi"] for p in ps)
         log.debug("  масса соли; количество вещества указано: «%s» %s %s", b["ing"].name, _fmt(b["v"]), unit)
         if all(p["salt"]["fraction"] for p in ps) and not (lo * (1 - SALT_TOLERANCE) <= b["v"] <= hi * (1 + SALT_TOLERANCE)):
             names = " + ".join(f"«{p['ing'].name}» {_fmt(p['ing'].amount)} {p['ing'].unit}" for p in ps)
@@ -827,12 +840,16 @@ class Analyzer:
         mass = f"{_fmt(ing.amount)} {ing.unit}"
         if s["fraction"]:
             f = [e["lo"] / e["v"], e["hi"] / e["v"]] if e["v"] else salt_fraction(s, ing)   # «0 мг» — доля по формуле
-            w = hydrate(ing.name)
+            w = None if s.get("stereo") else hydrate(ing.name)
             share = salt_share({"fraction": f})
+            form = vit_e_form(ing) if s.get("stereo") else None
+            note = ((", синтетическая форма dl- (all-rac): активна половина" if form == "dl" else
+                     ", природная форма d- (RRR)" if form == "d" else
+                     ", зависит от формы: природная d- (RRR) или синтетическая dl- (all-rac) — не названа") if s.get("stereo") else
+                    f"{f', {w}-водная форма' if w else ', безводная форма' if w == 0 else ''}"
+                    f"{', зависит от содержания воды и формы соли — не названы' if f[0] != f[1] else ''}")
             msg = (f"«{ing.name}» {mass} — масса соли, а не вещества «{name}». Вещества в ней "
-                   f"{amount_range(e['lo'], e['hi'], unit, True)} (доля {share} по формуле"
-                   f"{f', {w}-водная форма' if w else ', безводная форма' if w == 0 else ''}"
-                   f"{', зависит от содержания воды и формы соли — не названы' if f[0] != f[1] else ''}); "
+                   f"{amount_range(e['lo'], e['hi'], unit, True)} (доля {share} по формуле{note}); "
                    "нормы установлены для самого вещества, дозы проверены по расчёту. "
                    f"Укажите на этикетке количество вещества («{name} … {unit}» или «в пересчёте на …»)")
         else:
@@ -848,7 +865,7 @@ class Analyzer:
         for e in items:
             if e["role"] == "count":
                 blocks.setdefault(e["block"], []).append(e)
-        out = [{"rows": rows, "lo": sum(r["lo"] for r in rows), "hi": sum(r["hi"] for r in rows),
+        out = [{"rows": rows, "lo": fsum(r["lo"] for r in rows), "hi": fsum(r["hi"] for r in rows),
                 "where": "перечень «Состав»" if b == 0 else "таблица содержания"}
                for b, rows in blocks.items() if any(not r["secondary"] for r in rows)]
         out += [{"rows": [e], "lo": e["lo"], "hi": e["hi"], "where": f"«{e['ing'].name}»"} for e in items if e["role"] == "total"]
@@ -907,10 +924,10 @@ class Analyzer:
                     v = ing.amount * MASS_FACTORS[ing.unit] / MASS_FACTORS[unit] * k
                     by_block.setdefault(ing.block or "", []).append((ing.name, v, v))
             if by_block:
-                parts += max(by_block.values(), key=lambda b: sum(x[2] for x in b))
+                parts += max(by_block.values(), key=lambda b: fsum(x[2] for x in b))
             if not parts:
                 continue
-            lo, hi = sum(p[1] for p in parts), sum(p[2] for p in parts)
+            lo, hi = fsum(p[1] for p in parts), fsum(p[2] for p in parts)
             own = got.get(g["id"])
             if own and own.daily_min >= lo:      # итог группы на этикетке не меньше суммы частей — он уже проверен
                 continue
@@ -936,7 +953,7 @@ class Analyzer:
                 report.findings.append(Finding(
                     Level.CRITICAL, f"over_upper:{g['id']}",
                     f"{n['name']}: сумма {amount_range(lo, hi, unit, lo != hi)}/сут ({what}) — верхний допустимый уровень "
-                    f"для суммы ({upper}) превышен {times(lo / n['upper'])}", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
+                    f"для суммы ({upper}) превышен {times(lo / n['upper'])}. {OVER_FIX}", ingredient=" + ".join(p[0] for p in parts), basis=g["basis"]))
             elif hi > n["upper"]:
                 report.findings.append(Finding(
                     Level.WARNING, f"over_upper_possible:{g['id']}",
@@ -1082,7 +1099,7 @@ class Analyzer:
             report.findings.append(Finding(
                 Level.CRITICAL, f"over_upper:{nutrient['id']}",
                 f"{nutrient['name']}: {amount_str} — верхний допустимый уровень ({upper}) "
-                f"превышен {times(res_lo.ratio_upper)}{' даже при наименьшем возможном количестве' if lo < hi else ''}{extra}",
+                f"превышен {times(res_lo.ratio_upper)}{' даже при наименьшем возможном количестве' if lo < hi else ''}{extra}. {OVER_FIX}",
                 ingredient=ing.name, basis=basis))
         elif nutrient.get("upper_soft") and hi > nutrient["upper_soft"]:
             src = nutrient["upper_by_source"]
@@ -1352,7 +1369,7 @@ class Analyzer:
                         parts[code] = max(parts.get(code, 0), v)
             if not parts:
                 continue
-            total = sum(v / g["limit"] for v in parts.values())
+            total = fsum(v / g["limit"] for v in parts.values())
             what = " + ".join(f"{c} {_fmt(v)} мг/кг" for c, v in parts.items())
             log.debug("  сумма долей %s: %s = %s", g["name"], what, round(total, 3))
             if total > 1 + 1e-9 and len(parts) > 1:    # одна добавка — уже сравнена со своим пределом
@@ -1531,10 +1548,11 @@ class Analyzer:
         for r in (res, res_lo):          # таблица норм и выгрузки — с тем же пределом, что и замечание
             if r is not None:
                 r.upper, r.upper_min = hi_lim, (lo_lim if lo_lim < hi_lim else None)
+                r.adequate_max = nhi if nhi > nlo else None
                 r.limit_note = f"детям {ages} лет{who}: {pct_lim}% потребности ({lim_txt} {unit})"
         if low > hi_lim:
             report.findings.append(Finding(
-                Level.CRITICAL, f"child_over:{nutrient['id']}", f"{head}; превышено {times(low / hi_lim)}",
+                Level.CRITICAL, f"child_over:{nutrient['id']}", f"{head}; превышено {times(low / hi_lim)}. {OVER_FIX}",
                 ingredient=ing.name, basis=CHILD_BASIS))
         elif res.daily_amount > lo_lim:
             why = ("количество зависит от формы соли" if low <= lo_lim < res.daily_amount and lo_lim == hi_lim else
@@ -1546,7 +1564,8 @@ class Analyzer:
         elif not (nutrient.get("min_15") and 100 * res.daily_amount / nlo < 15):     # мало — см. _low_content
             report.findings.append(Finding(
                 Level.OK, f"within:{nutrient['id']}",
-                f"{nutrient['name']}: {amount_str} — {round_half_up(100 * res.daily_amount / nlo):g}% потребности детей {ages} лет{who}; "
+                f"{nutrient['name']}: {amount_str} — {pct_range(res)}% потребности детей {ages} лет{who}"
+                f"{f' ({_fmt(nlo)}–{_fmt(nhi)} {unit})' if nhi > nlo else ''}; "
                 f"не превышает {pct_lim}% ({lim_txt} {unit})", ingredient=ing.name, basis=CHILD_BASIS))
         return True
 

@@ -6,10 +6,11 @@
   const A = () => window.APP.batch;
   const libs = {
     fflate: () => load("js/vendor/fflate.min.js").then(() => window.fflate),
-    pdfjs: () => load("js/vendor/pdf.min.js").then(() => {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "js/vendor/pdf.worker.min.js";
-      return window.pdfjsLib;
-    }),
+    // pdf.js 6 — модуль ES (legacy-сборка: поддерживает и старые Safari); worker и wasm — рядом в js/vendor
+    pdfjs: () => (loaded.pdfjs ||= import(new URL("js/vendor/pdf.min.mjs", document.baseURI).href).then((m) => {
+      m.GlobalWorkerOptions.workerSrc = new URL("js/vendor/pdf.worker.min.mjs", document.baseURI).href;
+      return m;
+    }, (e) => { delete loaded.pdfjs; throw new Error("Не удалось загрузить модуль чтения PDF. Проверьте интернет."); })),
   };
   const loaded = {};
   function load(src) {
@@ -59,6 +60,9 @@
   async function processItem(it, mode) {
     it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
     const images = it.sources.filter((s) => s.kind === "image"), textSrc = it.sources.filter((s) => s.kind === "text");
+    // текст PDF из скрытого слоя (OCR скана, текст под картинкой) — предупреждение в строке пакета и в отчёте
+    const hidden = BadIntake.hiddenNote(textSrc.flatMap((s) => s.hidden || []));
+    const warn = () => { it.warn = hidden || null; if (hidden) it.note = [it.note, hidden].filter(Boolean).join(" "); };
     // «ai_all» — через ИИ и фото, и тексты; «ai» — фото через ИИ, продукт только из текстов — движком без ИИ (без ключа и сети)
     if ((mode === "ai" && images.length) || mode === "ai_all") {
       // все фото и тексты продукта — одним запросом: ИИ заполняет одну анкету. Только текст — одним текстом,
@@ -78,6 +82,7 @@
         Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote,
           photo: images[0] ? images[0].file : null });
         ex.log.final = { verdict: report.verdict, counts: report.counts, findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
+        warn();
         return finishItem(it, product, report);
       } catch (e) {
         if (e.needKey || !e.parse) throw e;
@@ -108,6 +113,7 @@
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
+    warn();
     return finishItem(it, product, report);
   }
   /** Реестр СГР, история, готово — общее для ИИ и старого способа. */
@@ -186,7 +192,8 @@
       sub = [KIND_TEXT[kindOf(it.report)].toLowerCase(),
         c.critical ? plural(c.critical, "нарушение", "нарушения", "нарушений") : "",
         c.warning ? plural(c.warning, "замечание", "замечания", "замечаний") : "",
-        over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : ""].filter(Boolean).join(" · ");
+        over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : "",
+        it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
     else sub = it.status;
     const li = el("li", { class: `b-item b-${it.state}${it.report ? " k-" + kindOf(it.report) : ""}`, "data-id": it.id },
@@ -259,7 +266,7 @@
     if (!text && photo) {   // ещё не распознано — открыть фото на шаге «Распознать»
       location.hash = "#check"; window.APP.openPhotoFile(photo.file, "пакет"); return;
     }
-    A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.`,
+    A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.${it.warn ? " " + it.warn : ""}`,
       photoFile: photo ? photo.file : null, historyId: it.histId,
       onRun: (report, product, reg) => {
         it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
@@ -302,7 +309,7 @@
     done.forEach((it) => it.report.nutrients.forEach((x) => doses.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.name, x.ingredient,
       +(x.daily_min ?? x.daily_amount).toPrecision(4), +x.daily_amount.toPrecision(4), x.unit,
-      x.adequate ?? "", x.upper == null ? "" : x.upper_min ? BadEngine.limitText(x) : x.upper, x.upper ? BadEngine.pctText(x) : "",
+      x.adequate_max ? BadEngine.adequateText(x) : x.adequate ?? "", x.upper == null ? "" : x.upper_min ? BadEngine.limitText(x) : x.upper, x.upper ? BadEngine.pctText(x) : "",
       BadEngine.overState(x) ? { v: BadEngine.overText(x), fill: BadEngine.overState(x) === "over" ? "critical" : "warning" }
         : x.upper ? "в норме" : "ВДУ не установлен"])));
     // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями

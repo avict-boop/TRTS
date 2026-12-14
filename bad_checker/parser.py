@@ -13,8 +13,8 @@ log = logging.getLogger("bad_checker.parser")
 
 # Единицы → каноническое обозначение
 UNIT_ALIASES = {
-    "мг": "мг", "mg": "мг",
-    "мкг": "мкг", "mcg": "мкг", "µg": "мкг", "μg": "мкг", "ug": "мкг",
+    "мг": "мг", "mg": "мг", "㎎": "мг",
+    "мкг": "мкг", "mcg": "мкг", "µg": "мкг", "μg": "мкг", "ug": "мкг", "㎍": "мкг",
     "г": "г", "гр": "г", "g": "г",
     "ме": "МЕ", "iu": "МЕ", "me": "МЕ", "ui": "МЕ", "i.e.": "МЕ", "ie": "МЕ",
     "кое": "КОЕ", "cfu": "КОЕ",
@@ -51,7 +51,7 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-LATIN_UNITS = {"mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu"}
+LATIN_UNITS = {"mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu", "㎎", "㎍"}
 
 
 def _to_float(num: str, unit: str = "") -> float:
