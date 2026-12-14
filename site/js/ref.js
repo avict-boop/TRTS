@@ -89,7 +89,7 @@
     let group = null;
     for (const e of res.slice(0, shown)) {
       // без поиска — группы (витамины, макроэлементы, п. 1.1…) как оглавление
-      if (!q.trim() && e.group !== group) { group = e.group; list.append(el("li", { class: "ref-group", role: "presentation" }, group)); }
+      if (!q.trim() && e.group !== group) { group = e.group; list.append(el("li", { class: "ref-group" }, group)); }
       list.append(el("li", {}, el("a", { class: "ref-item", href: `#ref/${e.type}/${encodeURIComponent(e.id)}` },
         el("span", { class: "ref-title" }, e.title), q.trim() || e.sub !== group ? el("span", { class: "ref-sub" }, e.sub) : null)));
     }

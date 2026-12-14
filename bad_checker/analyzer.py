@@ -826,7 +826,7 @@ class Analyzer:
         s, ing, unit, name = e["salt"], e["ing"], nutrient["unit"], nutrient["name"]
         mass = f"{_fmt(ing.amount)} {ing.unit}"
         if s["fraction"]:
-            f = [e["lo"] / e["v"], e["hi"] / e["v"]]
+            f = [e["lo"] / e["v"], e["hi"] / e["v"]] if e["v"] else salt_fraction(s, ing)   # «0 мг» — доля по формуле
             w = hydrate(ing.name)
             share = salt_share({"fraction": f})
             msg = (f"«{ing.name}» {mass} — масса соли, а не вещества «{name}». Вещества в ней "

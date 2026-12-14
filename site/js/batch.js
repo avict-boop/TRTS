@@ -377,7 +377,7 @@
   // ---------- события ----------------------------------------------------------------------
   function init() {
     // папку можно выбрать только на компьютере (на iPhone и iPad выбора папок нет)
-    if (!("webkitdirectory" in document.createElement("input")) || A().IS_IOS || /Android/i.test(navigator.userAgent)) $("batch-folder-label").hidden = true;
+    if (!("webkitdirectory" in document.createElement("input")) || A().IS_IOS || /Android/i.test(navigator.userAgent)) { $("batch-folder-label").hidden = true; $("batch-folder").hidden = true; }   // без кнопки поле не нужно (и без подписи)
     $("batch-files").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
     $("batch-folder").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
     const dz = $("batch-drop");

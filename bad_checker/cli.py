@@ -15,7 +15,9 @@ from .report import FORMATTERS
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="bad_checker",
-        description="Анализ состава БАД на соответствие требованиям законодательства РФ/ЕАЭС")
+        description="Анализ состава БАД на соответствие требованиям законодательства РФ/ЕАЭС",
+        epilog="Код возврата: 0 — замечаний нет, 1 — есть предупреждения, 2 — есть нарушения, "
+               "3 — фото не распознано, 4 — файл не прочитан или входные данные неверны.")
     ap.add_argument("file", help="JSON-описание продукта или текстовый файл с составом/этикеткой")
     ap.add_argument("-n", "--per-day", type=float, default=None,
                     help="сколько единиц (таблеток/капсул) принимается в сутки")
@@ -39,14 +41,21 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     from .vision import VisionError
+    from .ocr import OCRUnavailable
     from .parser import InputError
     try:
         product = load_product(args.file, units_per_day=args.per_day, langs=args.lang, ai=args.ai, model=args.model)
     except VisionError as e:
         print(f"Ошибка распознавания ИИ: {e}", file=sys.stderr)
         return 3
+    except OCRUnavailable as e:
+        print(f"Распознавание фото недоступно: {e}", file=sys.stderr)
+        return 3
     except InputError as e:
         print(f"Ошибка во входном JSON: {e}", file=sys.stderr)
+        return 4
+    except (OSError, UnicodeDecodeError) as e:   # нет файла, нет доступа, не UTF-8, не изображение — не путать с кодом 1
+        print(f"Не удалось прочитать файл «{args.file}»: {e}", file=sys.stderr)
         return 4
     report = analyze(product)
     text = FORMATTERS[args.format](report)
@@ -56,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Отчёт сохранён: {args.output} — {report.verdict}")
     else:
         print(text)
-    # Код возврата: 0 — ок, 1 — есть предупреждения, 2 — есть нарушения
+    # Код возврата: 0 — ок, 1 — есть предупреждения, 2 — есть нарушения (3 и 4 — ошибки распознавания и входных данных, выше)
     if report.count(Level.CRITICAL):
         return 2
     return 1 if report.count(Level.WARNING) else 0

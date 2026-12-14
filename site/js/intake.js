@@ -76,7 +76,8 @@
   }
   /** opts.preview — страницы с текстом тоже как изображения (previews): сверить текстовый слой с видимым макетом. */
   async function pdfSources(bytes, name, pdfjs, skipped = [], opts = {}) {
-    const doc = await pdfjs.getDocument({ data: bytes }).promise;
+    // isEvalSupported: false — защита от CVE-2024-4367 (выполнение кода из шрифта PDF в pdf.js до 4.2.67)
+    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
     const texts = [];
     for (let i = 1; i <= doc.numPages; i++) texts.push(pageText((await (await doc.getPage(i)).getTextContent()).items));
     const letters = (t) => (t.match(/\p{L}/gu) || []).length;

@@ -69,12 +69,24 @@ def _dosing(payload: dict) -> tuple[float, bool]:
     return per_day, per_unit
 
 
+def _text(payload: dict, key: str) -> str:
+    """Текстовое поле запроса: строка или отсутствует; другое значение — ошибка 400, а не обрыв соединения."""
+    v = payload.get(key)
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        raise ValueError(f"{key} — ожидается строка")
+    return v.strip()
+
+
 def _handle_analyze(payload: dict) -> dict:
     t0 = time.time()
     log.debug("Запрос: %s", {k: (f"<{len(v)} символов>" if isinstance(v, str) and len(v) > 200 else v)
                              for k, v in payload.items()})
     ocr_text = ""
     image = payload.get("image")
+    if image and not isinstance(image, str):
+        raise ValueError("image — строка base64 или data:image/…;base64,…")
     if image:
         m = re.match(r"data:image/[\w.+-]+;base64,(.*)", image, re.S)
         raw = base64.b64decode(m.group(1) if m else image)
@@ -84,16 +96,19 @@ def _handle_analyze(payload: dict) -> dict:
                 raise vision.VisionError("На сервере не настроен ключ OpenRouter (OPENROUTER_API_KEY)")
             ocr_text = vision.image_to_text_ai(raw, model=payload.get("model"))
         else:
-            ocr_text = image_to_text(raw, langs=payload.get("langs"))
+            try:
+                ocr_text = image_to_text(raw, langs=payload.get("langs"))
+            except OSError as e:                     # не изображение (PIL.UnidentifiedImageError) или битый файл
+                raise ValueError(f"image — не удалось открыть изображение ({e.__class__.__name__})") from None
 
-    composition = (payload.get("composition_text") or "").strip()
-    label = (payload.get("label_text") or "").strip()
+    composition = _text(payload, "composition_text")
+    label = _text(payload, "label_text")
     if ocr_text:
         composition = f"{composition}\n{ocr_text}".strip()
         label = f"{label}\n{ocr_text}".strip()
 
     per_day, per_unit = _dosing(payload)
-    product = product_from_text(composition, name=(payload.get("name") or "Без названия").strip(),
+    product = product_from_text(composition, name=_text(payload, "name") or "Без названия",
                                 units_per_day=per_day, label_text=label)
     product.amounts_per_unit = per_unit
     report = analyze(product)
@@ -213,6 +228,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(503, {"error": str(e)})
         except (ValueError, KeyError) as e:
             self._json(400, {"error": f"Некорректные данные: {e}"})
+        except Exception as e:                       # не обрывать соединение без ответа: ошибка — в журнал, клиенту — 500
+            log.exception("Ошибка анализа")
+            self._json(500, {"error": f"Внутренняя ошибка анализа ({e.__class__.__name__}). Подробности — в журнале сервера"})
 
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), fmt % args)

@@ -29,15 +29,18 @@ AMOUNT_RE = re.compile(
 )
 
 
+_LATIN_ACCENTED_RE = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")
+# дроби и лигатуры: «½» не должно превращаться в «1», «ﬁ» — в «f»; «…» и «№» остаются как есть
+_COMPAT = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ß": "ss"}
+_COMPAT_RE = re.compile("[" + "".join(_COMPAT) + "]")
+
+
 def _strip_latin_accents(text: str) -> str:
-    """é → e, ä → a, ß → ss; кириллицу (й) не трогает."""
-    if text.isascii() or not any("\u00c0" <= ch <= "\u024f" for ch in text):   # нет латиницы с надстрочными знаками — быстро
-        return text
-    out = []
-    for ch in text:
-        d = unicodedata.normalize("NFKD", ch)
-        out.append(d[0] if len(d) > 1 and d[0].isascii() else ch)
-    return "".join(out).replace("ß", "ss")
+    """é → e, ä → a, ß → ss, ½ → 1/2; кириллицу (й) и прочие символы не трогает."""
+    def one(m):
+        d = unicodedata.normalize("NFKD", m.group(0))
+        return d[0] if len(d) > 1 and d[0].isascii() else m.group(0)
+    return _COMPAT_RE.sub(lambda m: _COMPAT[m.group(0)], _LATIN_ACCENTED_RE.sub(one, text))
 
 
 def normalize(text: str) -> str:
@@ -64,7 +67,7 @@ def _to_float(num: str, unit: str = "") -> float:
 
 
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-_BIG_NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(млрд|миллиард\w*|billion|bn|млн|миллион\w*|million)\.?\s*(?=(?:кое|cfu)\b)",
+_BIG_NUMBER_RE = re.compile(r"(?<!\d)(\d+(?:[.,]\d+)?)\s*(млрд|миллиард\w*|billion|bn|млн|миллион\w*|million)\.?\s*(?=(?:кое|cfu)\b)",
                             re.IGNORECASE)
 
 
@@ -401,7 +404,11 @@ def load_product(path: str | Path, units_per_day: float | None = None, langs: st
     else:
         text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
-        product = product_from_dict(json.loads(text))
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise InputError(f"файл не является корректным JSON ({e})") from None
+        product = product_from_dict(data)
     else:
         product = product_from_text(text, name=path.stem)
     if units_per_day is not None:

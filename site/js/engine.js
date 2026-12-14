@@ -34,13 +34,15 @@
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   // ---------- нормализация и разбор ------------------------------------------
+  const LATIN_ACCENTED_RE = /[\u00c0-\u024f\u1e00-\u1eff]/g;
+  // дроби и лигатуры: «½» не должно превращаться в «1», «ﬁ» — в «f»; «…» и «№» остаются как есть
+  const COMPAT = { "½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ß": "ss" };
+  const COMPAT_RE = new RegExp("[" + Object.keys(COMPAT).join("") + "]", "g");
   function stripLatinAccents(text) {
-    let out = "";
-    for (const ch of text) {
+    return text.replace(LATIN_ACCENTED_RE, (ch) => {
       const d = ch.normalize("NFKD");
-      out += d.length > 1 && d.charCodeAt(0) < 128 ? d[0] : ch;
-    }
-    return out.replace(/ß/g, "ss");
+      return d.length > 1 && d.charCodeAt(0) < 128 ? d[0] : ch;
+    }).replace(COMPAT_RE, (ch) => COMPAT[ch]);
   }
   function normalize(text) {
     // Турецкие İ/ı приводим к обычной i (OCR их тоже часто путает)
@@ -81,7 +83,7 @@
   };
 
   const SUPER = { "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9" };
-  const BIG_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*(млрд|миллиард[\p{L}]*|billion|bn|млн|миллион[\p{L}]*|million)\.?\s*(?=(?:кое|cfu)(?![\p{L}\p{N}_]))/giu;
+  const BIG_NUMBER_RE = /(?<!\d)(\d+(?:[.,]\d+)?)\s*(млрд|миллиард[\p{L}]*|billion|bn|млн|миллион[\p{L}]*|million)\.?\s*(?=(?:кое|cfu)(?![\p{L}\p{N}_]))/giu;
   /** «5×10⁹ КОЕ» и «5 млрд КОЕ» → «5×10^9 КОЕ» (для пробиотиков). */
   function normalizeAmounts(text) {
     text = text.replace(/10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, d) => "10^" + [...d].map((c) => SUPER[c]).join(""));
@@ -1252,7 +1254,7 @@
       const s = e.salt, ing = e.ing, unit = n.unit, mass = `${fmt(ing.amount)} ${ing.unit}`;
       let msg;
       if (s.fraction) {
-        const f = [e.lo / e.v, e.hi / e.v], w = hydrate(ing.name);
+        const f = e.v ? [e.lo / e.v, e.hi / e.v] : saltFraction(s, ing), w = hydrate(ing.name);   // «0 мг» — доля по формуле
         msg = `«${ing.name}» ${mass} — масса соли, а не вещества «${n.name}». Вещества в ней ` +
           `${amountRange(e.lo, e.hi, unit, true)} (доля ${saltShare({ fraction: f })} по формуле` +
           `${w ? `, ${w}-водная форма` : w === 0 ? ", безводная форма" : ""}` +
