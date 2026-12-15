@@ -212,7 +212,11 @@ def request(token: str = "") -> dict:
     try:
         d.mkdir(parents=True, exist_ok=True)
         # прямая запись (не переименование): systemd .path (PathChanged) срабатывает на закрытие файла после записи
-        (d / REQUEST_FILE).write_text(json.dumps(body), encoding="utf-8")
+        try:
+            (d / REQUEST_FILE).write_text(json.dumps(body), encoding="utf-8")
+        except PermissionError:                  # файл оставлен другим пользователем (например, root вручную)
+            (d / REQUEST_FILE).unlink()
+            (d / REQUEST_FILE).write_text(json.dumps(body), encoding="utf-8")
     except OSError as e:
         raise UpdateError(f"не удалось записать запрос обновления: {e}", 500) from None
     log.info("Обновления: запрошено обновление %s → %s", body["from"][:7], body["target"][:7])

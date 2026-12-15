@@ -136,13 +136,16 @@ def _sync_file(path: str) -> tuple[str, str] | None:
 class Handler(BaseHTTPRequestHandler):
     server_version = "BADChecker/0.2"
 
+    _head = False                                    # запрос HEAD: заголовки как у GET, без тела
+
     def _send(self, status: int, body: bytes, ctype: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
-        self.wfile.write(body)
+        if not self._head:
+            self.wfile.write(body)
 
     def _json(self, status: int, data: dict) -> None:
         self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -193,6 +196,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "Не найдено"})
         ctype = TYPES.get(target.suffix, "application/octet-stream")
         self._send(200, target.read_bytes(), ctype)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        """Как GET, но без тела (проверки доступности сайта, curl -I); раньше сервер отвечал 501."""
+        self._head = True
+        try:
+            self.do_GET()
+        finally:
+            self._head = False
 
     def do_PUT(self) -> None:  # noqa: N802
         if not self.path.startswith("/api/sync/"):

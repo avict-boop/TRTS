@@ -148,3 +148,15 @@ def test_version_and_update_check():
     index = (SITE / "index.html").read_text(encoding="utf-8")
     for i in ("upd-check", "upd-apply", "upd-status", "upd-banner-go", "upd-banner-close", "upd-token"):
         assert f'id="{i}"' in index, i
+
+
+def test_head_requests(server):
+    """HEAD — заголовки как у GET, без тела (раньше — 501)."""
+    for path, ctype in (("/", "text/html"), ("/version.json", "application/json"), ("/js/app.js", "text/javascript")):
+        with urllib.request.urlopen(urllib.request.Request(server + path, method="HEAD")) as r:
+            get_len = len(urllib.request.urlopen(server + path).read())
+            assert r.status == 200 and r.headers["Content-Type"].startswith(ctype), path
+            assert int(r.headers["Content-Length"]) == get_len and r.read() == b"", path
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(urllib.request.Request(server + "/no-such-file.js", method="HEAD"))
+    assert e.value.code == 404

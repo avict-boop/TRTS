@@ -123,6 +123,19 @@ def test_request_and_status(repo, monkeypatch):
     assert e.value.status == 429                                          # не чаще раза в 30 секунд
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root пишет в любой файл")
+def test_request_replaces_foreign_file(repo, monkeypatch):
+    """Файл запроса без права записи (оставлен root) — заменяется: каталог состояния принадлежит веб-серверу."""
+    state = repo["tmp"] / "state"
+    state.mkdir()
+    (state / updater.REQUEST_FILE).write_text(json.dumps({"requested_at": 1}))
+    (state / updater.REQUEST_FILE).chmod(0o444)
+    monkeypatch.setenv("BAD_UPDATE_DIR", str(state))
+    commit(repo["work"], {"a.txt": "1"}, "Новая функция")
+    assert updater.request()["state"] == "queued"
+    assert json.loads((state / updater.REQUEST_FILE).read_text())["requested_at"] > 1
+
+
 def test_queue_timeout(repo, monkeypatch):
     state = repo["tmp"] / "state"
     state.mkdir()
