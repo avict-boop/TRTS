@@ -282,7 +282,7 @@
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
     report = engine.analyze(product); stale = false; labelTypos = []; aiText = null;
-    lastProduct = product; regState = null;
+    lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },

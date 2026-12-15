@@ -385,7 +385,7 @@
   }
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
+    report = null; stale = false; resetFiles(); regState = null; aiSgr = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }

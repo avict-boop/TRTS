@@ -447,6 +447,16 @@ mark.sgr-del { background: var(--warn-bg); color: var(--text); border-bottom: 2p
 mark.sgr-ins { background: var(--info-bg); color: var(--text); border-bottom: 2px dashed var(--info); padding: 0 1px; }
 .sgr-quote { margin: 8px 0 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .sgr-cmp > .hint { margin: 0; font-size: 12.5px; }
+/* сверка ИИ — по смыслу */
+.sgr-ai { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 10px; }
+.sgr-ai > * { margin: 0; min-width: 0; }
+.sgr-ai .sgr-pct { font-size: 26px; }
+.sgr-ai > .hint { font-size: 12.5px; }
+.sgr-aiv { display: block; font-size: 12.5px; margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
+.sgr-aiv-confirmed { color: var(--warn); } .sgr-aiv-false_alarm { color: var(--ok); }
+.sgr-unv { color: var(--warn); font-size: 13px; }
+.sgr-rows small .sgr-unv { font-size: inherit; }
+.sgr-ai .sgr-chip { white-space: normal; max-width: 8.5em; text-align: center; }
 @media (max-width: 520px) {
 .reg-row { grid-template-columns: 1fr; gap: 0; } .reg-row + .reg-row { margin-top: 6px; } .reg-row dt { font-size: 13px; }
 }

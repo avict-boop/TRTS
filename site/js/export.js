@@ -168,6 +168,24 @@
         { table: { headerRows: 1, widths: ["*", "*", 100], body: [head(["По СГР", "На этикетке", "Итог"], () => false),
           ...g.rows.map((r) => [cell(r.sgr, { fontSize: 8.5 }), cell(r.label, { fontSize: 8.5 }), cell(r.status, { fontSize: 8.5 })])] }, layout, margin: [0, 0, 0, 6] });
       if (g.sgrComposition) content.push({ text: "Состав, как в СГР", style: "h3" }, { text: `Состав: ${g.sgrComposition}.`, fontSize: 9, margin: [0, 0, 0, 6] });
+      if (g.ai) {
+        const a = g.ai, muted = { fontSize: 8.5, color: hex("muted") }, ol = (xs) => ({ ol: xs, fontSize: 9.5, margin: [0, 0, 0, 6] });
+        content.push({ text: "Сверка ИИ — по смыслу", style: "h3", headlineLevel: 1 },
+          { text: [{ text: a.overall + "  ", bold: true, fontSize: 13, color: hex(a.tone === "info" ? "accent" : a.tone) }, { text: a.levelText, bold: true }, a.model ? { text: `  (${a.model})`, ...muted } : ""], margin: [0, 0, 0, 4] },
+          ...(a.summary ? [{ text: a.summary, fontSize: 9.5, margin: [0, 0, 0, 4] }] : []),
+          ...(a.agreement.total ? [{ text: `Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
+            (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", ...muted, margin: [0, 0, 0, 4] }] : []),
+          ...(a.unverified ? [{ text: `В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []));
+        if (a.falseAlarms.length) content.push({ text: `Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] },
+          ol(a.falseAlarms.map((f) => ({ text: [`${f.text}`, f.comment ? { text: `\nИИ: ${f.comment}`, ...muted } : ""], margin: [0, 0, 0, 3] }))));
+        if (a.missed.length) content.push({ text: `Отличия, которых нет в замечаниях программы (${a.missed.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] }, ol(a.missed));
+        if (a.must.length) content.push({ text: `Что исправить, по мнению ИИ (${a.must.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] }, ol(a.must));
+        if (a.optional.length) content.push({ text: `По желанию — формулировки (${a.optional.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] }, { ...ol(a.optional), color: hex("muted") });
+        if (a.sections.length) content.push({ table: { headerRows: 1, widths: [90, "*", "*", 70], body: [head(["Раздел", "СГР", "Этикетка", "ИИ"], () => false),
+          ...a.sections.map((x) => [cell(x.title, { fontSize: 8.5 }), cell(x.sgr || "—", { fontSize: 8.5 }), cell(x.label || "—", { fontSize: 8.5 }),
+            cell(x.status + (x.comment ? `. ${x.comment}` : ""), { fontSize: 8.5 })])] }, layout, margin: [0, 2, 0, 4] });
+        content.push({ text: "Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист.", ...muted, margin: [0, 0, 0, 6] });
+      }
     }
     if (m.fixed) {
       content.push(h2("Черновик исправлений этикетки"), { text: [
@@ -334,6 +352,30 @@
           ...g.rows.map((r) => [tc(run(r.sgr, { size: 18 }), { w: V[0] }), tc(run(r.label, { size: 18 }), { w: V[1] }), tc(run(r.status, { size: 18 }), { w: V[2] })])], V, true));
       }
       if (g.sgrComposition) children.push(h3("Состав, как в СГР"), p(run(`Состав: ${g.sgrComposition}.`, { size: 19 })));
+      if (g.ai) {
+        const a = g.ai, sub = (t) => p(run(t, { bold: true, size: 19 }), { spacing: { before: 80, after: 40 } });
+        const num = (xs, muted) => xs.map((x, i) => p([run(`${i + 1}. `, { color: COLORS.muted }), ...(Array.isArray(x) ? x : [run(x, { color: muted ? COLORS.muted : undefined })])],
+          { indent: { left: 300, hanging: 300 }, spacing: { after: 60 } }));
+        children.push(h3("Сверка ИИ — по смыслу"),
+          p([run(a.overall + "  ", { bold: true, size: 26, color: COLORS[a.tone === "info" ? "accent" : a.tone] }), run(a.levelText, { bold: true }),
+            ...(a.model ? [run(`  (${a.model})`, { size: 17, color: COLORS.muted })] : [])], { spacing: { after: 80 } }));
+        if (a.summary) children.push(p(run(a.summary, { size: 19 }), { spacing: { after: 80 } }));
+        if (a.agreement.total) children.push(p(run(`Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
+          (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", { size: 18, color: COLORS.muted }), { spacing: { after: 80 } }));
+        if (a.unverified) children.push(p(run(`В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, { size: 18, color: COLORS.warning })));
+        if (a.falseAlarms.length) children.push(sub(`Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`),
+          ...num(a.falseAlarms.map((f) => [run(f.text), ...(f.comment ? [run(` ИИ: ${f.comment}`, { size: 17, color: COLORS.muted })] : [])])));
+        if (a.missed.length) children.push(sub(`Отличия, которых нет в замечаниях программы (${a.missed.length})`), ...num(a.missed));
+        if (a.must.length) children.push(sub(`Что исправить, по мнению ИИ (${a.must.length})`), ...num(a.must));
+        if (a.optional.length) children.push(sub(`По желанию — формулировки (${a.optional.length})`), ...num(a.optional, true));
+        if (a.sections.length) {
+          const S = [22, 30, 30, 18];
+          children.push(table([[th("Раздел", S[0]), th("СГР", S[1]), th("Этикетка", S[2]), th("ИИ", S[3])],
+            ...a.sections.map((x) => [tc(run(x.title, { size: 18 }), { w: S[0] }), tc(run(x.sgr || "—", { size: 18 }), { w: S[1] }), tc(run(x.label || "—", { size: 18 }), { w: S[2] }),
+              tc(run(x.status + (x.comment ? `. ${x.comment}` : ""), { size: 18 }), { w: S[3] })])], S, true));
+        }
+        children.push(p(run("Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист.", { size: 17, color: COLORS.muted }), { spacing: { before: 80 } }));
+      }
     }
     if (m.fixed) {
       children.push(h2("Черновик исправлений этикетки"),

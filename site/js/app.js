@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-15.5";
-  const APP_BUILD = "6198b9c771eb";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-15.6";
+  const APP_BUILD = "e81d45abf78b";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1071,7 +1071,7 @@
   }
   /** Новые исходные данные — результат прежней проверки больше не относится к ним. */
   function dropReport() {
-    report = null; stale = false; resetFiles(); regState = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
+    report = null; stale = false; resetFiles(); regState = null; aiSgr = null; runHook = null; replaceHistory = null; recheck = null; openedEntry = null;
     $("result").innerHTML = EMPTY_RESULT;
     document.body.classList.remove("has-report");
   }
@@ -1621,7 +1621,7 @@
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
     report = engine.analyze(product); stale = false; labelTypos = []; aiText = null;
-    lastProduct = product; regState = null;
+    lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
@@ -1806,7 +1806,123 @@
       fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
       rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
         status: SGR_ROW[rowKind(r)][0] + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
-      sgrComposition: c ? c.sgrText : "" };
+      sgrComposition: c ? c.sgrText : "", ai: sgrAIFact(st) };
+  }
+  // ---------- сверка с СГР с помощью ИИ (rules.json → ai_sgrcheck): по смыслу, по нажатию кнопки ----------
+  // ИИ видит утверждённую этикетку из реестра, текст этикетки и замечания программы: подтверждает или снимает каждое,
+  // добавляет пропущенное. Цитаты ИИ сверяются с исходными текстами (BadSgrAI.normalize).
+  let aiSgr = null;                          // { st, busy, data, error, cost, model } — к какой проверке реестра относится
+  const aiSgrFor = (st) => (st && aiSgr && aiSgr.st === st ? aiSgr : null);
+  const AI_VERDICT = { confirmed: "ИИ: отличие подтверждает", false_alarm: "ИИ: по смыслу не отличие", unsure: "ИИ: не уверен" };
+  const AI_SEC = { same: ["совпадает", "ok"], wording: ["другая формулировка", "info"], differs: ["отличается", "warning"],
+    missing: ["нет на этикетке", "critical"], not_in_registry: ["нет в записи реестра", "info"] };
+  const AI_ORDER = { same: "порядок компонентов — как в СГР", differs: "порядок компонентов отличается", unknown: "" };
+  async function runAISgrCheck() {
+    const st = regState;
+    if (!st || st.report !== report || st.status !== "found" || !st.labelDiff) return;
+    const key = aiKey();
+    if (!key) { showError("Для сверки с СГР с помощью ИИ нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
+    if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
+    const cfg = RULES.ai_sgrcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    const args = { record: st.record, labelText: lastProduct ? lastProduct.label_text : "", diff: st.labelDiff, model };
+    aiSgr = { st, busy: true }; refreshSgrCard();
+    dbg(`=== ИИ: сверка с СГР ${st.record.data.NUMB_DOC} v${cfg.version}, модель ${model}, замечаний программы ${st.labelDiff.fixes.length} ===`);
+    let next;
+    try {
+      let r = await postAI(key, BadSgrAI.buildRequest(cfg, { ...args, strict: true }));
+      if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
+        dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
+        r = await postAI(key, BadSgrAI.buildRequest(cfg, { ...args, strict: false }));
+      }
+      if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
+        : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
+      const content = (r.data.choices && r.data.choices[0] && r.data.choices[0].message && r.data.choices[0].message.content) || "";
+      const cost = r.data.usage ? r.data.usage.cost : null;
+      dbg(`Сверка с СГР (ИИ): HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 3000)}`);
+      const parsed = BadAIExtract.parseReply(content);
+      if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
+      const data = BadSgrAI.normalize(parsed.data, args);
+      if (data.overall == null && !data.sections.length && !data.findings.length) throw new Error("ИИ не дал оценки — повторите");
+      next = { st, data, cost, model: (r.data.model || model).split("/").pop() };
+    } catch (e) {
+      dbg(`Сверка с СГР (ИИ): ${e.message}`, "error");
+      next = { st, error: e.message };
+    }
+    if (!aiSgr || aiSgr.st !== st) return;     // пока ждали — новая проверка
+    aiSgr = next; refreshSgrCard(true);
+  }
+  /** Перерисовать карточку «Этикетка и СГР» на месте: раскрытые блоки остаются раскрытыми. */
+  function refreshSgrCard(done) {
+    const h = document.getElementById("sec-sgrlabel"), old = h && h.nextElementSibling;
+    if (!old || !old.classList.contains("sgr-cmp")) return;
+    const nodes = sgrLabelCard();
+    if (!nodes) return;
+    const card = nodes[1], open = new Set([...old.querySelectorAll("details[open][data-k]")].map((x) => x.dataset.k));
+    card.querySelectorAll("details[data-k]").forEach((x) => { if (open.has(x.dataset.k)) x.open = true; });
+    old.replaceWith(card);
+    // отчёт PDF/Word — с мнением ИИ; готовится заранее, чтобы на iPhone сохранялся одним нажатием
+    if (done) prefetchFiles();
+    if (done) { const t = card.querySelector("#sgr-ai-h"); if (t) t.focus({ preventScroll: true }); }
+  }
+  /** Блок «Сверка ИИ (по смыслу)» в карточке: кнопка, ожидание, ошибка или итог. */
+  function sgrAIBlock(st) {
+    const ai = aiSgrFor(st), x = ai && ai.data;
+    const head = el("p", { class: "reg-sub", id: "sgr-ai-h", tabindex: "-1" }, "Сверка ИИ — по смыслу");
+    const btn = (label) => el("button", { type: "button", class: "btn ghost small", onclick: runAISgrCheck,
+      title: "ИИ сравнит этикетку с утверждённой по смыслу и проверит замечания программы (OpenRouter, около $0,05–0,10)" }, label);
+    if (ai && ai.busy) return el("div", { class: "sgr-ai" }, head,
+      el("p", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ сравнивает этикетку с утверждённой… обычно 20–60 секунд"));
+    if (!x) return el("div", { class: "sgr-ai" }, head,
+      ai && ai.error ? el("p", { class: "error", role: "alert" }, "Сверка ИИ не выполнена: " + ai.error) : el("p", { class: "hint" },
+        "Программа сравнивает тексты слово в слово. ИИ сравнит по смыслу: подтвердит или снимет каждое замечание программы и добавит пропущенное."),
+      el("div", { class: "reg-actions" }, btn(ai && ai.error ? "Повторить сверку ИИ" : "Сверить с помощью ИИ")));
+    const tone = x.level ? SGR_TONE[x.level] : "info", ag = x.agreement;
+    const list = (xs, f) => el("ol", { class: "label-list sgr-fixes" }, ...xs.map(f));
+    const li = (lv, ...kids) => el("li", { class: "lv-" + lv }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, ...kids));
+    const must = x.fixes.filter((f) => f.priority === "must"), opt = x.fixes.filter((f) => f.priority !== "must");
+    const fa = x.findings.filter((f) => f.verdict === "false_alarm");
+    const quote = (label, q, found) => q ? el("small", {}, `${label}: «${q}»`, found === false ? el("b", { class: "sgr-unv" }, " — такой цитаты в тексте нет") : null) : null;
+    const comp = x.composition, compRows = [
+      comp.missing.length ? el("small", {}, "Нет на этикетке: " + comp.missing.join("; ")) : null,
+      comp.extra.length ? el("small", {}, "Нет в СГР: " + comp.extra.join("; ")) : null,
+      ...comp.different.map((r) => el("small", {}, `СГР: «${r.sgr || "—"}» → этикетка: «${r.label || "—"}»${r.comment ? ` — ${r.comment}` : ""}`)),
+      AI_ORDER[comp.order] ? el("small", {}, AI_ORDER[comp.order]) : null,
+      comp.comment ? el("small", {}, comp.comment) : null].filter(Boolean);
+    return el("div", { class: "sgr-ai" }, head,
+      el("div", { class: "sgr-head sgr-" + tone },
+        el("div", { class: "sgr-pct" }, x.overall == null ? "—" : `${x.overall}%`),
+        el("div", {}, el("b", {}, x.levelText ? x.levelText.charAt(0).toUpperCase() + x.levelText.slice(1) + " по смыслу" : "Оценка не дана"),
+          el("p", { class: "hint" }, `${ai.model}${ai.cost != null ? `, $${(+ai.cost).toFixed(3)}` : ""}`))),
+      x.summary ? el("p", { class: "sgr-quote" }, x.summary) : null,
+      ag.total ? el("p", { class: "hint" }, `Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
+        (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
+      x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
+      fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
+        list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
+      x.missed.length ? el("div", {}, el("p", { class: "reg-sub" }, `ИИ нашёл отличия, которых нет в замечаниях программы (${x.missed.length})`),
+        list(x.missed, (m) => li("warning", m))) : null,
+      must.length ? el("div", {}, el("p", { class: "reg-sub" }, `Что исправить, по мнению ИИ (${must.length})`), list(must, (f) => li("warning", f.text)))
+        : el("p", { class: "hint" }, "Обязательных исправлений ИИ не назвал."),
+      opt.length ? el("details", { class: "sgr-minor", "data-k": "ai-opt" }, el("summary", {}, `По желанию — формулировки (${opt.length})`), list(opt, (f) => li("info", f.text))) : null,
+      x.sections.length ? el("details", { class: "sgr-det", "data-k": "ai-sec" }, el("summary", {}, `Разделы по мнению ИИ (${x.sections.length})`),
+        el("ul", { class: "sgr-rows" }, ...x.sections.map((s) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, s.title),
+          ...(s.status === "same" ? [] : [quote("СГР", s.sgr, s.sgrFound), quote("Этикетка", s.label, s.labelFound)]),
+          s.comment ? el("small", {}, s.comment) : null), el("span", { class: "sgr-chip sgr-" + AI_SEC[s.status][1] }, AI_SEC[s.status][0]))))) : null,
+      compRows.length || comp.status !== "differs" ? el("details", { class: "sgr-det", "data-k": "ai-comp" }, el("summary", {}, "Состав по мнению ИИ"),
+        el("ul", { class: "sgr-rows" }, el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, "Состав"), ...compRows),
+          el("span", { class: "sgr-chip sgr-" + AI_SEC[comp.status][1] }, AI_SEC[comp.status][0])))) : null,
+      el("p", { class: "hint" }, "Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист."),
+      el("div", { class: "reg-actions" }, btn("Сверить ИИ ещё раз")));
+  }
+  /** Мнение ИИ — для отчёта (PDF, Word, текст). */
+  function sgrAIFact(st) {
+    const ai = aiSgrFor(st), x = ai && ai.data;
+    if (!x) return null;
+    return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes,
+      falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
+      missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
+      sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
   }
   /** Карточка «Этикетка и СГР»: насколько этикетка совпадает с утверждённой, где расхождения и что поправить. */
   function sgrLabelCard() {
@@ -1819,9 +1935,15 @@
       el("span", { class: "sgr-meter", "aria-hidden": "true" }, el("i", { style: `width:${v == null ? 0 : Math.round(v * 100)}%` })),
       el("small", {}, note));
     const fixes = d.fixes, must = fixes.filter((f) => f.level === "warning"), minor = fixes.filter((f) => f.level !== "warning");
+    const ai = aiSgrFor(st), aiData = ai && ai.data;
+    // мнение ИИ о замечании программы — по номеру в общем списке (как в запросе к модели)
+    const aiMark = (f) => {
+      const v = aiData && aiData.findings.find((x) => x.id === fixes.indexOf(f) + 1);
+      return v ? el("small", { class: "sgr-aiv sgr-aiv-" + v.verdict }, AI_VERDICT[v.verdict], v.comment ? ` — ${v.comment}` : "") : null;
+    };
     const fixList = (xs) => el("ol", { class: "label-list sgr-fixes" }, ...xs.map((f) => el("li", { class: "lv-" + f.level },
       el("span", { class: "dot", "aria-hidden": "true" }),
-      el("span", {}, f.text, f.insert && f.area === "section" ? el("small", {}, "Текст СГР: ", f.insert) : null))));
+      el("span", {}, f.text, f.insert && f.area === "section" ? el("small", {}, "Текст СГР: ", f.insert) : null, aiMark(f)))));
     const copyBtn = (text, label) => el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
       try { await navigator.clipboard.writeText(text); e.target.textContent = "Скопировано"; } catch { e.target.textContent = "Не удалось скопировать"; } } }, label);
     const marked = (ops, keep) => ops.filter((o) => o.t === "same" || o.t === keep).flatMap((o, i) => [i ? " " : "",
@@ -1837,9 +1959,10 @@
       fixes.length ? el("div", {},
         ...(must.length ? [el("p", { class: "reg-sub" }, `Что поправить, чтобы этикетка совпадала с СГР (${must.length})`), fixList(must)]
           : [el("p", { class: "hint" }, "Обязательных исправлений нет.")]),
-        minor.length ? el("details", { class: "sgr-minor" }, el("summary", {}, `Другие отличия — по желанию, для полного совпадения (${minor.length})`), fixList(minor)) : null)
+        minor.length ? el("details", { class: "sgr-minor", "data-k": "minor" }, el("summary", {}, `Другие отличия — по желанию, для полного совпадения (${minor.length})`), fixList(minor)) : null)
         : el("p", { class: "hint" }, "Отличий от утверждённой этикетки не найдено."),
-      c ? el("details", { class: "sgr-det" }, el("summary", {}, `Состав по компонентам (${c.rows.length})`),
+      sgrAIBlock(st),
+      c ? el("details", { class: "sgr-det", "data-k": "rows" }, el("summary", {}, `Состав по компонентам (${c.rows.length})`),
         el("ul", { class: "sgr-rows" }, ...c.rows.map((r) => el("li", { class: "d" + r.depth },
           el("div", {}, el("span", { class: "sgr-nm" }, r.sgr || r.label),
             r.status === "extra" ? el("small", {}, "есть только на этикетке")
@@ -1847,7 +1970,7 @@
             r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null),
           chip(SGR_ROW[rowKind(r)])))),
         c.moved.length ? el("p", { class: "hint" }, "Не на своём месте: " + c.moved.map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ")) : null) : null,
-      d.sections.length || d.phrases.length ? el("details", { class: "sgr-det" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
+      d.sections.length || d.phrases.length ? el("details", { class: "sgr-det", "data-k": "sections" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
         el("ul", { class: "sgr-rows" },
           ...d.sections.map((x) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, x.title),
             ...(x.status === "same" ? []
@@ -1858,7 +1981,7 @@
           ...d.phrases.map((x) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, `«${x.text}»`), el("small", {}, "фраза из СГР")),
             chip(x.found ? SGR_SEC.same : SGR_SEC.missing)))),
         el("p", { class: "hint" }, el("mark", { class: "sgr-del" }, "Выделено"), " в тексте СГР — нет на этикетке; ", el("mark", { class: "sgr-ins" }, "выделено"), " на этикетке — нет в СГР.")) : null,
-      c ? el("details", { class: "sgr-det" }, el("summary", {}, "Состав, как в СГР"),
+      c ? el("details", { class: "sgr-det", "data-k": "sgrcomp" }, el("summary", {}, "Состав, как в СГР"),
         el("p", { class: "sgr-quote" }, c.sgrText), el("div", { class: "reg-actions" }, copyBtn(`Состав: ${c.sgrText}.`, "Скопировать состав"))) : null,
       el("p", { class: "hint" }, "Сравнение по тексту: «другая запись» — то же вещество, записанное иначе (допустимо). Решение о расхождениях принимает специалист.")));
     return nodes;
@@ -1988,7 +2111,7 @@
   function refreshFixedBox() {
     const old = document.querySelector(".lf-box");
     if (old && report) { const n = fixedLabelBox(report); n.open = true; old.replaceWith(n); }
-    if (aiText && aiText.data) resetFiles();     // отчёт PDF/Word — с учётом найденных опечаток
+    if (aiText && aiText.data) prefetchFiles();  // отчёт PDF/Word — с учётом найденных опечаток, заранее (iPhone)
   }
   function aiTextCheckButton() {
     if (aiText && aiText.busy) return el("span", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ проверяет текст…");
@@ -2321,6 +2444,22 @@
       if (sl.rows.length) out.push("", "### Отличия в составе", "", "| По СГР | На этикетке | Итог |", "|---|---|---|",
         ...sl.rows.map((r) => `| ${r.sgr.replace(/\|/g, "/")} | ${r.label.replace(/\|/g, "/")} | ${r.status} |`));
       if (sl.sgrComposition) out.push("", "### Состав, как в СГР", "", `Состав: ${sl.sgrComposition}.`);
+      const a = sl.ai;
+      if (a) {
+        const ag = a.agreement, num = (xs) => xs.map((x, i) => `${i + 1}. ${x}`);
+        out.push("", "### Сверка ИИ — по смыслу", "", `**${a.overall}** — ${a.levelText}${a.model ? ` (${a.model})` : ""}`);
+        if (a.summary) out.push("", a.summary);
+        if (ag.total) out.push("", `_Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
+          (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
+        if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
+        if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
+        if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
+        if (a.must.length) out.push("", "**Что исправить, по мнению ИИ:**", "", ...num(a.must));
+        if (a.optional.length) out.push("", "**По желанию — формулировки:**", "", ...num(a.optional));
+        if (a.sections.length) out.push("", "| Раздел | СГР | Этикетка | ИИ |", "|---|---|---|---|",
+          ...a.sections.map((x) => `| ${[x.title, x.sgr || "—", x.label || "—", x.status + (x.comment ? `. ${x.comment}` : "")].map((v) => v.replace(/\|/g, "/").replace(/\n/g, " ")).join(" | ")} |`));
+        out.push("", "_Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист._");
+      }
     }
     const fx = fixedFor(report, lastProduct, labelTypos);
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",

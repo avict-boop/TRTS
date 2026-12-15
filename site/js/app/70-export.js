@@ -92,6 +92,22 @@
       if (sl.rows.length) out.push("", "### Отличия в составе", "", "| По СГР | На этикетке | Итог |", "|---|---|---|",
         ...sl.rows.map((r) => `| ${r.sgr.replace(/\|/g, "/")} | ${r.label.replace(/\|/g, "/")} | ${r.status} |`));
       if (sl.sgrComposition) out.push("", "### Состав, как в СГР", "", `Состав: ${sl.sgrComposition}.`);
+      const a = sl.ai;
+      if (a) {
+        const ag = a.agreement, num = (xs) => xs.map((x, i) => `${i + 1}. ${x}`);
+        out.push("", "### Сверка ИИ — по смыслу", "", `**${a.overall}** — ${a.levelText}${a.model ? ` (${a.model})` : ""}`);
+        if (a.summary) out.push("", a.summary);
+        if (ag.total) out.push("", `_Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
+          (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
+        if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
+        if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
+        if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
+        if (a.must.length) out.push("", "**Что исправить, по мнению ИИ:**", "", ...num(a.must));
+        if (a.optional.length) out.push("", "**По желанию — формулировки:**", "", ...num(a.optional));
+        if (a.sections.length) out.push("", "| Раздел | СГР | Этикетка | ИИ |", "|---|---|---|---|",
+          ...a.sections.map((x) => `| ${[x.title, x.sgr || "—", x.label || "—", x.status + (x.comment ? `. ${x.comment}` : "")].map((v) => v.replace(/\|/g, "/").replace(/\n/g, " ")).join(" | ")} |`));
+        out.push("", "_Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист._");
+      }
     }
     const fx = fixedFor(report, lastProduct, labelTypos);
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
