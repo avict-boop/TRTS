@@ -28,6 +28,12 @@
     return { start, end: lineEnd(text, start) };
   }
 
+  // числа и единицы фрагмента: «100 мкг» → «100|мкг»
+  const amountSig = (s) => [...String(s).toLowerCase().matchAll(/\d+(?:[.,]\d+)?|мкг|мг|ме(?![а-яё])|кое|%|(?<![а-яё])г(?![а-яё])/gu)]
+    .map((m) => m[0].replace(",", ".")).join("|");
+  /** Меняет ли правка число или единицу. */
+  const changesAmount = (a, b) => amountSig(a) !== amountSig(b);
+
   /**
    * @param {string} text исходный текст этикетки
    * @param {Array} items report.label_checks
@@ -75,6 +81,12 @@
     }
     for (const ty of opts.typos || []) {
       if (!ty || !ty.wrong || !ty.right || ty.wrong === ty.right) continue;
+      // «опечатка», меняющая число или единицу («100 мкг» → «10 мкг»), — не опечатка, а другое количество: только вручную
+      if (changesAmount(ty.wrong, ty.right)) {
+        manual.push({ title: "Исправление числа или единицы", message: `ИИ предлагает заменить «${ty.wrong}» на «${ty.right}» — меняется количество`,
+          fix: "Сверьте с рецептурой и документами; если это действительно опечатка — исправьте вручную" });
+        continue;
+      }
       const k = text.indexOf(ty.wrong);
       if (k >= 0 && !edits.some((e) => e.len && k < e.pos + e.len && e.pos < k + ty.wrong.length))
         edits.push({ pos: k, len: ty.wrong.length, s: ty.right, order: edits.length });
@@ -94,5 +106,5 @@
     return { segments, plain, edits: edits.length, manual };
   }
 
-  return { build, compositionRange };
+  return { build, compositionRange, changesAmount };
 });

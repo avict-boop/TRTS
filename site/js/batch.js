@@ -79,7 +79,7 @@
         const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product);
-        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote,
+        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: true,
           photo: images[0] ? images[0].file : null });
         ex.log.final = { verdict: report.verdict, counts: report.counts, findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
         warn();
@@ -108,8 +108,8 @@
     it.status = "Проверяю состав…"; renderItem(it);
     // макет PDF/Word без фото — как «Загрузить макет» по одному (название — первая строка)
     const layout = !images.length && it.sources.length > 0 && it.sources.every((x) => x.layout);
-    const { product, report, perDay, perUnit, doseNote, removed } = await A().analyzeText(it.text, { name: it.name, layout });
-    it.perUnit = perUnit; it.doseNote = doseNote; it.removed = removed;
+    const { product, report, perDay, perUnit, doseNote, doseFound, removed } = await A().analyzeText(it.text, { name: it.name, layout });
+    it.perUnit = perUnit; it.doseNote = doseNote; it.doseFound = doseFound; it.removed = removed;
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
@@ -193,7 +193,9 @@
         c.critical ? plural(c.critical, "нарушение", "нарушения", "нарушений") : "",
         c.warning ? plural(c.warning, "замечание", "замечания", "замечаний") : "",
         over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : "",
-        it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : ""].filter(Boolean).join(" · ");
+        it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : "",
+        // режим приёма не найден или взят наибольший из нескольких — пересчёт на сутки надо проверить
+        it.doseFound === false ? "режим приёма не найден — принят 1 приём в сутки, проверьте" : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
     else sub = it.status;
     const li = el("li", { class: `b-item b-${it.state}${it.report ? " k-" + kindOf(it.report) : ""}`, "data-id": it.id },

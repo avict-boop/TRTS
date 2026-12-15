@@ -14,6 +14,23 @@
   const pct = (x) => (x == null ? "—" : Math.round(x).toLocaleString("ru-RU") + "%");
   const times = (r) => root.BadEngine.times(r);
 
+  const PRINT_NOTE = "Предварительный отчёт программы — не является разрешением на печать. Решение о печати принимает ответственный специалист по утверждённому макету, фото этикетки и документам.";
+  /** Готовность к печати: что ещё осталось сделать до решения о печати (по данным программы). */
+  function printReadiness(r, meta = {}) {
+    const c = r.counts || {}, left = [];
+    const manual = (r.label_checks || []).filter((i) => i.status === "manual").length;
+    if (c.critical) left.push(`устранить нарушения (${c.critical})`);
+    if (c.warning) left.push(`разобрать замечания (${c.warning})`);
+    if (manual) left.push(`уточнить пункты этикетки вручную (${manual})`);
+    if (!r.registry_checked) left.push("сверить СГР с Единым реестром ЕАЭС");
+    else if ((r.findings || []).some((f) => f.code === "sgr_label_none")) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
+    const doubts = (meta.doubts || []).length;
+    if (doubts) left.push(`сверить с фото места, где ИИ сомневается (${doubts})`);
+    return { ready: !left.length, left, note: PRINT_NOTE,
+      status: left.length ? `Не готово к печати — осталось: ${left.join("; ")}.`
+        : "Готово к печати по данным программы: замечаний нет, ручных пунктов нет, СГР сверено с реестром." };
+  }
+
   /** Единая модель отчёта для всех форматов. */
   function model(r, meta) {
     const c = r.counts;
@@ -51,7 +68,7 @@
       product: meta.product || "Без названия",
       date: date.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
       fileDate: [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((x) => String(x).padStart(2, "0")).join("-"),
-      verdict: r.verdict, kind, summary: meta.summary || "",
+      verdict: r.verdict, kind, summary: meta.summary || "", print: printReadiness(r, meta),
       counts: [["Нарушений", c.critical || 0, "critical"], ["Замечаний", c.warning || 0, "warning"], ["Справочно", c.info || 0, "info"]],
       facts: [
         ["Приёмов в сутки", meta.perDay != null ? num(meta.perDay) : "—"],
@@ -106,6 +123,8 @@
       box([{ text: m.verdict, bold: true, fontSize: 15, color: hex(m.kind === "ok" ? "ok" : m.kind) },
         m.summary ? { text: m.summary, margin: [0, 3, 0, 0] } : null,
         { margin: [0, 6, 0, 0], text: m.counts.flatMap(([t, n, k], i) => [i ? "     " : "", { text: `${t}: `, color: hex("muted") }, { text: String(n), bold: true, color: n && k !== "info" ? hex(k) : hex("text") }]) },
+        { text: m.print.status, bold: true, fontSize: 9.5, color: hex(m.print.ready ? "ok" : "warning"), margin: [0, 6, 0, 0] },
+        { text: m.print.note, fontSize: 8.5, color: hex("muted"), margin: [0, 2, 0, 0] },
       ].filter(Boolean), m.kind === "ok" ? "ok" : m.kind),
       h2("Исходные данные"),
       { table: { widths: [150, "*"], body: m.facts.map(([k, v]) => [cell(k, { color: hex("muted") }), cell(v)]) }, layout, margin: [0, 0, 0, 6] },
@@ -283,6 +302,8 @@
         ...(m.summary ? [p(run(m.summary), { spacing: { before: 60 } })] : []),
         p(m.counts.flatMap(([t, n, k], i) => [run((i ? "      " : "") + t + ": ", { color: COLORS.muted }),
           run(String(n), { bold: true, color: n && k !== "info" ? COLORS[k] : COLORS.text })]), { spacing: { before: 100 } }),
+        p(run(m.print.status, { bold: true, size: 19, color: m.print.ready ? COLORS.ok : COLORS.warning }), { spacing: { before: 100 } }),
+        p(run(m.print.note, { size: 17, color: COLORS.muted }), { spacing: { before: 40 } }),
       ] })] })] });
 
     const children = [
@@ -454,5 +475,5 @@
     return { blob: new Blob([blob], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), name: fileName(m, "docx") };
   }
 
-  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition };
+  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition, printReadiness };
 })(typeof window !== "undefined" ? window : globalThis);

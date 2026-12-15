@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-15.8";
-  const APP_BUILD = "5f583759bf46";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-15.9";
+  const APP_BUILD = "c96b7d008536";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -593,7 +593,13 @@
   function productFromAI(ex) {
     const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
     for (const l of p.log) dbg(`  → ${l}`);
-    const cmp = BadAIExtract.compareWithParser(p, engine.productFromText(ex.data.transcript || ""), engine);
+    const parsed = engine.productFromText(ex.data.transcript || "");
+    const cmp = BadAIExtract.compareWithParser(p, parsed, engine);
+    // вещество с количеством есть в тексте, а ИИ его не вернул — предупредить (не только в журнале)
+    for (const m of BadAIExtract.missedActives(p, parsed, engine)) {
+      const message = `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав`;
+      if (ex.checks && !ex.checks.some((c) => c.message === message)) ex.checks.push({ level: "warning", field: "actives", message });
+    }
     dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
     ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
     ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,
@@ -888,13 +894,23 @@
     const was = new Map((base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info").map((f) => [f[1], f]));
     const now = new Map(rep.findings.filter((f) => f.level !== "ok" && f.level !== "info").map((f) => [f.code, f]));
     const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
-    const out = { fixed: [], kept: [], unknown: [], added: [] };
+    // «превышение» → «возможное превышение» того же вещества — замечание сохранилось (смягчилось), а не устранено
+    const rel = (c) => String(c).replace(/_possible(?=:|$)/, "");
+    const DOSE_CODE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
+    const nowRel = new Map([...now.keys()].map((c) => [rel(c), c]));
+    const out = { fixed: [], kept: [], unknown: [], added: [] }, matched = new Set();
     for (const [code, f] of was) {
-      if (now.has(code)) out.kept.push(now.get(code).message);
+      const c2 = now.has(code) ? code : nowRel.get(rel(code));
+      if (c2) { out.kept.push(now.get(c2).message); matched.add(c2); }
+      // замечания реестра СГР появляются, только когда реестр ответит: до этого их нельзя считать устранёнными
+      else if (/^sgr_(?:registry|label)_/.test(code) && !rep.registry_checked) out.unknown.push(`${f[2] || code} — реестр СГР ещё не перепроверен`);
       else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
+      // превышение «устранено», только если вещество есть в новом тексте и его доза проверена; пропало вещество — нельзя сказать
+      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1]))
+        out.unknown.push(`${f[2] || code} — вещество не найдено в новом тексте, проверьте состав`);
       else out.fixed.push(f[2] || code);
     }
-    for (const [code, f] of now) if (!was.has(code)) out.added.push(f.message);
+    for (const [code, f] of now) if (!was.has(code) && !matched.has(code)) out.added.push(f.message);
     return out;
   }
   function deleteHistory(ids) {
@@ -1515,8 +1531,9 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
-    $("perday-hint").textContent = d.note ? `${d.note}. Проверьте.`
-      : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
+    $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
+      ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
+      : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
     const cleaned = prep.removed.length ? ` Убраны блоки сайта с другими товарами: ${prep.removed.join(", ")}.` : "";
     $("review-note").textContent = `${layoutNote ? layoutNote + " " : ""}${note || ""}${cleaned} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
@@ -1728,6 +1745,8 @@
       dbg(`Реестр ЕАЭС: ${r.status}${r.number ? " " + r.number : ""}, замечаний ${r.findings.length}`);
       // «сверьте в реестре» больше не нужно — реестр уже проверен
       applyRegistry(report, r);
+      // повторная проверка: замечания реестра теперь известны — пересчитать, что устранено
+      if (recheck) recheck.diff = recheckDiff(recheck.base, report);
       saveHistory(product);
       if (runHook) runHook(report, product, regState);
     } catch (e) {
@@ -1747,8 +1766,11 @@
   }
   /** Результат проверки по реестру → в отчёт: «сверьте в реестре» больше не нужно, замечания — в итог. */
   function applyRegistry(rep, r) {
+    // повторная проверка реестра для того же отчёта — прежние замечания реестра заменяются, а не дублируются
+    rep.findings = rep.findings.filter((f) => !/^sgr_(?:registry|label)_/.test(f.code));
     if (r.status === "found" || r.status === "not_found") rep.findings = rep.findings.filter((f) => f.code !== "sgr_found");
     mergeFindings(r.findings.filter((f) => f.level !== "ok"), rep);
+    rep.registry_checked = true;
   }
   /** «Как ИИ прочитал этикетку»: что вернул ИИ, проверки ответа, журнал для отладки. */
   function aiCard(ex) {
@@ -1828,18 +1850,21 @@
   const SGR_TONE = { full: "ok", mostly: "info", partial: "warning", low: "critical" };
   const SGR_ROW = { same: ["совпадает", "ok"], wording: ["другая запись", "info"], covered: ["по составляющим", "info"],
     spelling: ["опечатка", "warning"], partial: ["неполное название", "warning"], partialLabel: ["уточнено", "info"],
-    missing: ["нет на этикетке", "critical"], extra: ["нет в СГР", "warning"] };
+    missing: ["нет на этикетке", "critical"], extra: ["нет в СГР", "warning"], form: ["другая форма вещества", "warning"],
+    amount: ["другое количество", "warning"] };
   const SGR_SEC = { same: ["совпадает", "ok"], close: ["почти совпадает", "info"], differs: ["отличается", "warning"],
     missing: ["нет на этикетке", "critical"], manual: ["проверьте", "info"] };
   const sgrPct = (x) => `${Math.floor(x * 100 + 0.5)}%`;
-  const rowKind = (r) => (r.status === "partial" && r.longer === "label" ? "partialLabel" : r.status);
+  const rowKind = (r) => (r.amount && ["same", "wording", "covered"].includes(r.status) ? "amount"
+    : r.status === "partial" && r.longer === "label" ? "partialLabel" : r.status);
   /** Сводка сверки с СГР: проценты и подписи (для карточки и отчёта). */
   function sgrSummary(d) {
     const c = d.composition, phr = d.phrases || [], secs = d.sections || [];
     const okSec = secs.filter((x) => x.status === "same" || x.status === "close").length + phr.filter((x) => x.found).length;
     return [
       c ? ["Состав", c.score, `${c.sgrCount - c.counts.missing} из ${c.sgrCount} компонентов СГР есть на этикетке` +
-        (c.counts.extra ? `; лишних — ${c.counts.extra}` : "") + (c.counts.spelling + c.counts.partial ? `; написано иначе — ${c.counts.spelling + c.counts.partial}` : "")]
+        (c.counts.extra ? `; лишних — ${c.counts.extra}` : "") + (c.counts.spelling + c.counts.partial ? `; написано иначе — ${c.counts.spelling + c.counts.partial}` : "") +
+        (c.counts.form ? `; другая форма вещества — ${c.counts.form}` : "") + (c.counts.amount ? `; другое количество — ${c.counts.amount}` : "")]
         : ["Состав", null, d.compositionMissing ? "на этикетке не найден перечень «Состав:»"
           : d.partial ? "в реестре не опубликован — он в приложении к свидетельству: сверьте по нему" : "в записи реестра нет перечня состава"],
       c ? ["Порядок компонентов", c.order, c.moved.length ? `не на своём месте — ${c.moved.length}` : "как в СГР"] : null,
@@ -1862,8 +1887,8 @@
     return { number: st.record.data.NUMB_DOC, overall: sgrPct(d.overall), levelText: d.levelText, tone: SGR_TONE[d.level], note: sgrScope(d).note,
       parts: sgrSummary(d).map(([t, v, note]) => [t, v == null ? "—" : sgrPct(v), note]),
       fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
-      rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
-        status: SGR_ROW[rowKind(r)][0] + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
+      rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn || r.amount).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
+        status: SGR_ROW[rowKind(r)][0] + (r.amount ? ` (в СГР ${r.amount.sgr}, на этикетке ${r.amount.label})` : "") + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
       sgrComposition: c ? c.sgrText : "", ai: sgrAIFact(st) };
   }
   // ---------- сверка с СГР с помощью ИИ (rules.json → ai_sgrcheck): по смыслу, по нажатию кнопки ----------
@@ -2032,7 +2057,8 @@
           el("div", {}, el("span", { class: "sgr-nm" }, r.sgr || r.label),
             r.status === "extra" ? el("small", {}, "есть только на этикетке")
               : r.label && r.label !== r.sgr ? el("small", {}, "на этикетке: ", r.label) : null,
-            r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null),
+            r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null,
+            r.amount ? el("small", { class: "sgr-fn" }, `количество по СГР — ${r.amount.sgr}, на этикетке — ${r.amount.label}`) : null),
           chip(SGR_ROW[rowKind(r)])))),
         c.moved.length ? el("p", { class: "hint" }, "Не на своём месте: " + c.moved.map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ")) : null) : null,
       d.sections.length || d.phrases.length ? el("details", { class: "sgr-det", "data-k": "sections" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
@@ -2143,6 +2169,8 @@
     if (!key) { showError("Для проверки текста нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    // ответ придёт через десятки секунд: если за это время запущена новая проверка — он относится к прежней этикетке
+    const forProduct = lastProduct;
     aiText = { busy: true }; refreshFixedBox();
     const body = (strict) => ({ model, temperature: 0,
       messages: [{ role: "user", content: cfg.prompt + (strict ? "" : "\n\nОтветь ТОЛЬКО JSON-объектом по схеме:\n" + JSON.stringify(cfg.schema)) + "\n\nТекст этикетки:\n" + text }],
@@ -2161,14 +2189,18 @@
       const parsed = BadAIExtract.parseReply(content);
       const cost = r.data.usage ? r.data.usage.cost : null;
       dbg(`Проверка текста: HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 2000)}`);
+      if (lastProduct !== forProduct) { dbg("Проверка текста: за время ожидания запущена новая проверка — ответ к ней не относится", "warn"); return; }
       if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
       const d = parsed.data;
       d.translation = d.translation || []; d.unclear = d.unclear || [];
       // опечатку можно исправить в тексте, только если её фрагмент действительно есть в тексте
-      d.typos = (d.typos || []).filter((t) => t && t.wrong && t.right && t.wrong !== t.right).map((t) => ({ ...t, found: text.includes(t.wrong) }));
-      labelTypos = d.typos.filter((t) => t.found);
+      d.typos = (d.typos || []).filter((t) => t && t.wrong && t.right && t.wrong !== t.right)
+        .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right) }));
+      // правка, меняющая число или единицу, в исправленный текст сама не попадает
+      labelTypos = d.typos.filter((t) => t.found && !t.amount);
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
+      if (lastProduct !== forProduct) return;
       dbg(`Проверка текста ИИ: ${e.message}`, "error");
       aiText = { error: e.message };
     }
@@ -2195,7 +2227,8 @@
       el("p", { class: "lc-title" }, `ИИ: проверка текста — ${n ? `замечаний ${n}` : "замечаний нет"}`,
         el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
       d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
-        t.reason ? ` — ${t.reason}` : "", t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
+        t.reason ? ` — ${t.reason}` : "", t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
+          : t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
       d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x))),
         el("p", { class: "lc-basis" }, "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2)")) : null,
       d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
@@ -2277,8 +2310,10 @@
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
+    const pr = BadExport.printReadiness(r, { doubts: aiDoubts() });
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
-      el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + ".")))];
+      el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + "."))),
+      el("div", { class: "print-note " + (pr.ready ? "ready" : "not-ready") }, el("p", { class: "print-status" }, pr.status), el("p", { class: "hint" }, pr.note))];
     if (photoBtn) nodes.push(el("div", { class: "photo-check" }, photoBtn, el("span", { class: "hint" }, "Цифры не совпадают с этикеткой? Исправьте их на шаге «Текст».")));
     if (recheck) nodes.push(recheckBox(recheck));
     if (openedEntry && openedEntry.snap && (openedEntry.verdict !== r.verdict || (openedEntry.rules && openedEntry.rules !== window.BAD.rulesHash)))
@@ -2792,7 +2827,8 @@
     if (prep.removed.length) dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`);
     const f = fieldsFromText(text, { layout });
     const product = productFromFields(f);
-    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note, removed: prep.removed };
+    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note,
+      doseFound: f.dose.found !== false, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
   const registryCheck = (product) => registryUrl()

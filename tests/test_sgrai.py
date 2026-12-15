@@ -128,7 +128,8 @@ def test_normalize_untrusted_reply():
     empty = {}
     (c, e, s), _ = run([{"reply": bad}, {"reply": empty}, {"reply": {"overall": "73.6"}}])
     n = c["normalized"]
-    assert n["overall"] == 100 and n["level"] == "full"
+    # 100%, но 16 замечаний программы ИИ не оценил — «полностью» не ставится
+    assert n["overall"] == 100 and n["level"] == "mostly"
     assert n["sections"][0]["status"] == "differs" and len(n["sections"]) == 12
     assert [(f["id"], f["verdict"]) for f in n["findings"]] == [(1, "false_alarm"), (2, "unsure")]
     assert n["agreement"] == {"total": 18, "confirmed": 0, "falseAlarm": 1, "unsure": 1, "unrated": 16}

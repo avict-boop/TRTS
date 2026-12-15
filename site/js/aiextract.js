@@ -41,28 +41,45 @@
     return cfg.units[k] || null;
   }
 
-  /** Проверки ответа ИИ: подтверждения есть в тексте этикетки, единицы известны, дозировка непротиворечива. */
+  // числа текста как значения: «12,5» = 12.5; «100» не содержит «10»
+  const numbers = (s) => new Set((flat(s).match(/\d+(?:\.\d+)?/g) || []).map(Number));
+  // количество в тексте этикетки: «10 мг», «12,5 мкг», «500 МЕ»
+  const AMOUNT_IN_TEXT = /\d+(?:[.,]\d+)?\s*(?:мг|мкг|ме|mg|mcg|µg|iu|кое|cfu)(?![\p{L}])/iu;
+
+  /** Проверки ответа ИИ: подтверждения есть в тексте этикетки, количество совпадает с подтверждением,
+      единицы известны, дозировка непротиворечива. */
   function validate(data, cfg) {
-    const out = [], tr = flat(data.transcript);
+    const out = [], tr = flat(data.transcript), trNums = numbers(data.transcript);
     const add = (level, field, message) => out.push({ level, field, message });
     if (!data.transcript || data.transcript.length < 40) add("warning", "transcript", "ИИ вернул очень короткий текст этикетки");
+    // ни одного вещества с количеством, а в тексте количества есть — ИИ мог пропустить действующие вещества
+    if (!(data.actives || []).length && AMOUNT_IN_TEXT.test(data.transcript || ""))
+      add("warning", "actives", "в тексте этикетки есть количества веществ, а ИИ не вернул ни одного вещества с количеством — проверьте состав");
     (data.actives || []).forEach((a, i) => {
       const f = `actives[${i}] ${a.name_ru || a.name}`;
       if (a.amount == null) add("warning", f, "количество не прочитано");
       else if (!(a.amount > 0)) add("warning", f, `странное количество ${a.amount}`);
       if (a.amount != null && !normUnit(a.unit, cfg)) add("warning", f, `неизвестная единица «${a.unit}»`);
-      const ev = flat(a.evidence);
+      const ev = flat(a.evidence), amt = a.amount != null ? +a.amount : null;
       if (!ev) add("info", f, "нет подтверждения (evidence)");
-      else if (tr && !tr.includes(ev)) {
-        // подтверждение не нашлось целиком — есть ли хотя бы число?
-        const num = a.amount != null ? flat(String(a.amount)) : "";
-        add(num && tr.includes(num) ? "info" : "warning", f, `подтверждение «${String(a.evidence).slice(0, 60)}» не найдено в тексте этикетки дословно${num && tr.includes(num) ? " (число есть)" : ""}`);
+      else {
+        // количество должно быть в самой цитате: «Витамин D3 100 мкг» при количестве 10 — ошибка чтения
+        const evNums = numbers(a.evidence);
+        if (amt != null && evNums.size && !evNums.has(amt))
+          add("warning", f, `количество ${a.amount} ${a.unit || ""} не совпадает с подтверждением «${String(a.evidence).slice(0, 60)}»`);
+        if (tr && !tr.includes(ev)) {
+          // подтверждение не нашлось целиком — есть ли в тексте хотя бы это число (как число, а не часть другого)?
+          const has = amt != null && trNums.has(amt);
+          add(has ? "info" : "warning", f, `подтверждение «${String(a.evidence).slice(0, 60)}» не найдено в тексте этикетки дословно${has ? " (число есть)" : ""}`);
+        }
       }
     });
     const b = data.amount_basis || {}, d = data.dosing || {};
     if (!b.kind || b.kind === "unknown") add("warning", "amount_basis", "не указано, на что даны количества (на 1 единицу, порцию или сутки) — считаю на 1 единицу");
     if (b.kind === "per_serving" && !(b.units > 0)) add("warning", "amount_basis", "порция из нескольких единиц, но их число не указано");
     if (d.units_per_intake == null && d.intakes_per_day == null && b.kind !== "per_day") add("warning", "dosing", "способ приёма не найден — считаю 1 единицу в сутки");
+    for (const [k, t] of [["units_per_intake", "единиц за приём"], ["intakes_per_day", "приёмов в день"]])
+      if (d[k] != null && !(+d[k] > 0)) add("warning", "dosing", `странный способ приёма: ${t} — ${d[k]}; проверьте по тексту этикетки`);
     for (const x of data.doubts || []) add("warning", "doubts", `ИИ сомневается: ${x}`);
     return out;
   }
@@ -107,6 +124,18 @@
       facts: data.packaging ? { eac: data.packaging.eac_mark, datamatrix: data.packaging.datamatrix, pack: data.packaging.pack_marks } : null };
   }
 
+  /** Вещества, которые правила нашли в тексте с количеством, а ИИ не вернул совсем (только нормируемые — по справочнику). */
+  function missedActives(aiProduct, parsed, engine) {
+    // у ИИ вещество должно быть с количеством: только в перечне состава — доза не проверится
+    const ids = new Set(aiProduct.ingredients.filter((i) => i.amount != null).map((i) => (engine.findNutrient(i.name) || {}).id).filter(Boolean));
+    const out = new Map();
+    for (const p of parsed.ingredients.filter((i) => i.amount != null)) {
+      const n = engine.findNutrient(p.name);
+      if (n && !ids.has(n.id) && !out.has(n.id)) out.set(n.id, { name: n.name, raw: `${p.name} ${p.amount} ${p.unit}` });
+    }
+    return [...out.values()];
+  }
+
   /** Сравнение с разбором текста правилами (запасной способ) — для отладки: что нашёл ИИ и чего не нашли правила. */
   function compareWithParser(aiProduct, parsed, engine) {
     const key = (i) => { const n = engine.findNutrient(i.name); return n ? n.id : i.name.toLowerCase(); };
@@ -118,5 +147,5 @@
     return lines;
   }
 
-  return { buildRequest, parseReply, validate, toProduct, compareWithParser, normUnit, flat };
+  return { buildRequest, parseReply, validate, toProduct, compareWithParser, missedActives, normUnit, flat };
 });

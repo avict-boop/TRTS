@@ -248,6 +248,10 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, 0); 
 .verdict .ico { flex: none; fill: currentColor; }
 .verdict-title { margin: 0; }
 .verdict p { margin: 3px 0 0; }
+.print-note { margin: 4px 0 10px; }
+.print-note p { margin: 2px 0 0; }
+.print-note .print-status { font-weight: 600; color: var(--warn); }
+.print-note.ready .print-status { color: var(--ok); }
 .v-critical { background: var(--crit-bg); color: var(--crit); }
 .v-warning { background: var(--warn-bg); color: var(--warn); }
 .v-ok { background: var(--ok-bg); color: var(--ok); }

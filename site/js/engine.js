@@ -1151,7 +1151,7 @@
         else if (groupMember(ing.name)) log(`  входит в норматив суммы «${groupMember(ing.name).id}» — проверяется сумма`);
         else if (pyRe(rules.carrier_pattern).test(normalize(ing.name))) log("  носитель / наполнитель — не нормируется");
         else if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
-          add("info", "unknown_ingredient",
+          add("warning", "unknown_ingredient",
             `«${ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе`,
             { ingredient: ing.name });
         return;
@@ -1579,6 +1579,21 @@
     const EAEU = LC.countries_eaeu.map((n) => [n, countryRe(n)]), FOREIGN = LC.countries_foreign.map((n) => [n, countryRe(n)]);
     const LATIN_C = LC.countries_latin.map((n) => "(?<![a-z])" + pyEsc(n) + "(?![a-z])");
     const ev = (t, m, n = 70) => t.slice(m.index, m.index + n).trim();
+    // даты «01.07.2026», «07.2026», «01/07/26»
+    const DATE = "(\\d{1,2})[./](\\d{1,2})[./](\\d{4}|\\d{2})(?!\\d)|(\\d{1,2})[./](\\d{4})(?!\\d)";
+    const MADE_RE = new RegExp(`(?:дат[а-я]* (?:изготовления|производства|выработки|выпуска)|изготовлен[а-я]*)\\s*[:\\-–—]?\\s*(?:${DATE})`, "u");
+    const EXP_RE = new RegExp(`(?:годен до|годна до|годно до|употребить до|использовать до|срок годности до)\\s*[:\\-–—]?\\s*(?:${DATE})`, "u");
+    const dateOf = (m) => {
+      const [d, mo, y] = m[1] ? [+m[1], +m[2], +m[3]] : [1, +m[4], +m[5]];
+      return { key: (y < 100 ? 2000 + y : y) * 10000 + mo * 100 + d, text: m[0].replace(/^[^\d]*/u, "") };
+    };
+    /** «Годен до» не позже даты изготовления → [дата изготовления, годен до]; иначе null. */
+    function dateOrder(t) {
+      const a = MADE_RE.exec(t), b = EXP_RE.exec(t);
+      if (!a || !b) return null;
+      const made = dateOf(a), exp = dateOf(b);
+      return exp.key <= made.key ? [made.text, exp.text] : null;
+    }
     const UNIT_RE = "(таблет|капсул|саше|пакет|драже|порци|пастил|стик|мерн)";
     function findCountry(text) {   // страна, названная первой: адрес импортёра идёт после
       let best = null;
@@ -1607,6 +1622,8 @@
           const win = t.slice(hit.index, hit.index + hit[0].length + (item.window ?? 80));
           if (!firstHit(item.need, win)) return { status: "fail", message: item.quality_message, evidence: ev(t, hit) };
         }
+        const bad = item.date_order ? dateOrder(t) : null;
+        if (bad) return { status: "fail", message: item.order_message.replace("{exp}", bad[1]).replace("{made}", bad[0]), evidence: ev(t, hit, 90) };
         return { status: "ok", evidence: ev(t, hit) };
       },
       composition_head(item, t, comp, p) {
@@ -1626,6 +1643,9 @@
         if (!hit) return { status: "fail", missing: true };
         const win = t.slice(hit.index, hit.index + (item.window ?? 260));
         if (emptyAfter(t, hit)) return unfilled(item, t, hit);
+        // «Изготовитель: см. упаковку» — ссылки вместо сведений (страна в окне может быть из адреса импортёра)
+        if (item.placeholder && R(item.placeholder).test(t.slice(hit.index + hit[0].length, hit.index + hit[0].length + 40)))
+          return { status: "fail", message: item.placeholder_message, evidence: ev(t, hit, 60) };
         let [country, foreign] = findCountry(win);
         if (!country) { const m = R("страна\\w*[^.;\\n]{0,40}").exec(t); if (m) [country, foreign] = findCountry(m[0]); }
         if (country) {
@@ -1903,6 +1923,19 @@
         if (it.status === "fail") add("warning", it.id, it.message, { basis: it.basis });
         else if (it.status === "advice" || it.status === "info") add("info", it.id, it.message, { basis: it.basis });
       }
+      /** Таблица «Вещество | Содержание | % от …»: есть ли у вещества число в колонке процентов.
+          true — есть, false — строка есть, колонка пустая, null — таблицы с процентами или строки вещества нет. */
+      function tablePct(t, name) {
+        const lines = t.split("\n").filter((l) => l.includes("|"));
+        const head = lines.find((l) => l.includes("%"));
+        if (!head) return null;
+        const cols = head.split("|").map((c, k) => (c.includes("%") ? k : -1)).filter((k) => k >= 0);
+        const nm = normalize(name).trim();
+        const row = nm && lines.find((l) => l !== head && normalize(l.split("|")[0]).trim() === nm);
+        if (!cols.length || !row) return null;
+        const cells = row.split("|");
+        return cols.some((k) => /\d/.test(cells[k] || ""));
+      }
       // БАД: для биологически активных компонентов — % от суточной потребности
       if (nutrientsOut.some((n) => (findNutrient(n.ingredient) || {}).min_15)) {
         const m = t.match(pctRule);
@@ -1911,11 +1944,17 @@
         else {
           // % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
           const rows = p.ingredients.filter((i) => i.amount != null).map((i) => [i, findNutrient(i.name)]).filter(([, n]) => n && n.min_15);
-          const has = new Set(rows.filter(([i]) => i.label_pct != null).map(([, n]) => n.id));
+          // в таблице «Вещество | Содержание | % от …» процент бывает без знака «%» («83») — он тоже указан
+          const inTable = new Map(rows.map(([i]) => [i, tablePct(label, i.name)]));
+          const has = new Set(rows.filter(([i]) => i.label_pct != null || inTable.get(i) === true).map(([, n]) => n.id));
           const lack = [...new Set(rows.filter(([, n]) => !has.has(n.id)).map(([, n]) => n.name))];
-          if (has.size && lack.length) {
-            add("warning", "label_pct", `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`, { basis: rules.label_pct.basis });
-            pctNotDone(items, `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`);
+          // колонка процентов в таблице есть, а у вещества она пустая
+          const emptyCol = rows.some(([i]) => inTable.get(i) === false);
+          if (lack.length && (has.size || emptyCol)) {
+            const msg = has.size ? `% от суточной потребности указан не у всех веществ — нет у: ${lack.join(", ")}`
+              : `% от суточной потребности: колонка в таблице есть, а значения не указаны — нет у: ${lack.join(", ")}`;
+            add("warning", "label_pct", msg, { basis: rules.label_pct.basis });
+            pctNotDone(items, msg);
           }
         }
       }
@@ -1975,7 +2014,14 @@
 
     /** Название пищевой добавки по индексу E (ТР ТС 029/2012, прил. 2): «E330» → «Лимонная кислота». */
     const additiveName = (code) => (additives.permitted[code] || "").replace(/\s*\(.*$/s, "").trim() || null;
-    return { analyze, productFromText, findNutrient, additiveName, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
+    /** Химическая форма (соль) вещества, названная в строке: «магния цитрат» → «магния цитрат» (special.salts); нет — null. */
+    const saltOf = (name) => {
+      const n = findNutrient(name);
+      if (!n) return null;
+      const t = normalize(name), hit = SALTS.find(([s, re]) => s.nutrient === n.id && re.test(t));
+      return hit ? hit[0].name : null;
+    };
+    return { analyze, productFromText, findNutrient, additiveName, saltOf, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
   }
 
   // ---------- доза в отчёте: диапазон [daily_min, daily_amount] и превышение ВДУ — несомненное или возможное ----------

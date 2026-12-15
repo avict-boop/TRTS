@@ -38,16 +38,49 @@
 
   const UNIT = "(таблет|капсул|саше|пакет|драже|порци|пастил|мерн|стик|флакон|ампул|tablet|capsule|softgel|serving|scoop|sachet|kaps[üu]l|tablet)";
 
-  /** Приёмов (единиц) в сутки: «по 2 капсулы 2 раза в день» → 4. */
+  const NUM = "(\\d+(?:[.,]\\d+)?|½|¼|¾|\\d+\\s*/\\s*\\d+)";
+  const FRAC = { "½": 0.5, "¼": 0.25, "¾": 0.75 };
+  const toNum = (x) => FRAC[x] ?? (/\//.test(x) ? (([a, b]) => +a / +b)(x.split("/")) : +x.replace(",", "."));
+  // «по 1–3 капсулы», «по ½ таблетки», «2 капсулы», «take 2 capsules»; «от 1 до 3 капсул»
+  const COUNT_RE = new RegExp(`(?:(по|take|принимать|принимают)\\s+)?(?:от\\s+)?${NUM}(?:\\s*(?:[-–—]|до|to|or|или)\\s*${NUM})?\\s*${UNIT}`, "giu");
+  const TIMES_RE = /(\d+)(?:\s*[-–—]\s*(\d+))?\s*(?:раз|раза|times|kez)|(однократно|один раз|once)|(дважды|два раза|twice)|(трижды|три раза|thrice|three times)|(четыре раза|four times)/iu;
+  const fmtN = (n) => String(Math.round(n * 100) / 100).replace(".", ",");
+
+  /** Приёмов (единиц) в сутки: «по 2 капсулы 2 раза в день» → 4. Диапазон («по 1–3 капсулы») — наибольшее значение
+      (для проверки верхнего допустимого уровня); несколько групп («взрослым по 1, детям по 2») — наибольшая.
+      → { n, from, note } или null. */
   function perDay(text) {
+    let best = null, cap = null;
     for (const sent of String(text).split(/[.;\n]/)) {
-      const s = sent.toLowerCase();
-      if (!/(в день|в сутки|ежедневно|daily|per day|a day|günde)/.test(s)) continue;
-      const m = s.match(new RegExp("(?:по|take|принимать)\\s*(\\d+)\\s*" + UNIT, "u"));
-      const k = s.match(/(\d+)\s*(раз|раза|times|kez)/);
-      if (m) return { n: (+m[1]) * (k ? +k[1] : 1), from: sent.trim() };
+      const s = sent.toLowerCase().replace(/(\d)\s*,\s*(\d)/g, "$1,$2");
+      if (!/(в день|в сутки|ежедневно|daily|per day|a day|günde|сутки)/.test(s)) continue;
+      const hits = [...s.matchAll(COUNT_RE)].filter((m) => !/(содерж|в\s*$)/u.test(s.slice(Math.max(0, m.index - 12), m.index)));
+      // сначала «по N …» / «take N …»; если таких нет — просто «N капсулы … в день»
+      const use = hits.some((m) => m[1]) ? hits.filter((m) => m[1]) : hits;
+      use.forEach((m, i) => {
+        const lo = toNum(m[2]), hi = m[3] != null ? toNum(m[3]) : lo;
+        if (!(hi > 0)) return;
+        const seg = s.slice(m.index + m[0].length, use[i + 1] ? use[i + 1].index : s.length);
+        const k = TIMES_RE.exec(seg) || (i === 0 ? TIMES_RE.exec(s.slice(0, m.index)) : null);
+        const kHi = !k ? 1 : k[1] ? +(k[2] || k[1]) : k[3] ? 1 : k[4] ? 2 : k[5] ? 3 : 4;
+        const kLo = k && k[1] ? +k[1] : kHi;
+        const n = hi * kHi, hit = { n, from: sent.trim(), range: hi !== lo || kHi !== kLo, lo: lo * kLo };
+        // «не более 4 капсул в сутки» — предел, а не режим приёма: только если режима нет
+        if (/(не\s+более|не\s+больше|не\s+превыша\p{L}*|максимум|up to|no more than|max\.?)\s*$/u.test(s.slice(Math.max(0, m.index - 20), m.index))) {
+          if (!cap || n > cap.n) cap = { ...hit, cap: true };
+          return;
+        }
+        if (!best || n > best.n) best = { ...hit, groups: !!best || undefined };
+        else if (n !== best.n) best.groups = true;
+      });
     }
-    return null;
+    best = best || cap;
+    if (!best) return null;
+    const notes = [];
+    if (best.cap) notes.push(`режим приёма не указан, есть только предел «не более ${fmtN(best.n)} в сутки» — для проверки взят он`);
+    else if (best.range) notes.push(`приём от ${fmtN(best.lo)} до ${fmtN(best.n)} в сутки — для проверки взят наибольший (${fmtN(best.n)})`);
+    if (best.groups) notes.push(`для разных групп разный приём — для проверки взят наибольший (${fmtN(best.n)} в сутки)`);
+    return { n: best.n, from: best.from, note: notes.join("; ") };
   }
 
   /** На сколько единиц указаны количества: «Содержание в 2 капсулах» → 2, «в суточной дозе» → daily. */
@@ -70,13 +103,17 @@
 
   /** Итог для проверки: приёмов в сутки с учётом основы дозировки. → { perDay, perUnit, note } */
   function dosing(text) {
-    const g = perDay(text), b = doseBasis(text);
-    if (b && b.daily) return { perDay: 1, perUnit: false, note: `Количества указаны на суточную дозу («${b.from}»)`, from: g && g.from };
+    const g = perDay(text), b = doseBasis(text), gNote = g && g.note ? `; ${g.note}` : "";
+    if (b && b.daily) return { perDay: 1, perUnit: false, note: `Количества указаны на суточную дозу («${b.from}»)`, from: g && g.from, found: true };
     if (b && b.n > 1) {
-      const per = g ? Math.max(1, Math.round((g.n / b.n) * 100) / 100) : 1;
-      return { perDay: per, perUnit: true, note: `Количества указаны на ${b.n} ед. («${b.from}»)${g ? `; принимается ${g.n} в сутки → ${per} раз(а) по ${b.n}` : ""}`, from: g && g.from };
+      // количества на b.n единиц, принимается g.n единиц в сутки → g.n / b.n таких порций (в т. ч. половина: 1 капсула из 2)
+      const per = g ? Math.round((g.n / b.n) * 100) / 100 : 1;
+      return { perDay: per, perUnit: true, found: !!g,
+        note: `Количества указаны на ${b.n} ед. («${b.from}»)${g ? `; принимается ${fmtN(g.n)} ед. в сутки → ${fmtN(per)} × количество на ${b.n} ед.${gNote}`
+          : "; сколько единиц принимается в сутки, в тексте не найдено — принята 1 порция"}`, from: g && g.from };
     }
-    return { perDay: g ? g.n : 1, perUnit: true, note: "", from: g && g.from, found: !!g };
+    if (!g) return { perDay: 1, perUnit: true, note: "Режим приёма в тексте не найден — принят 1 приём в сутки", from: null, found: false };
+    return { perDay: g.n, perUnit: true, note: g.note ? g.note[0].toUpperCase() + g.note.slice(1) : "", from: g.from, found: true };
   }
 
   return { stripWebNoise, perDay, doseBasis, dosing };

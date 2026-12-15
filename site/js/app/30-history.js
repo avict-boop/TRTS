@@ -145,13 +145,23 @@
     const was = new Map((base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info").map((f) => [f[1], f]));
     const now = new Map(rep.findings.filter((f) => f.level !== "ok" && f.level !== "info").map((f) => [f.code, f]));
     const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
-    const out = { fixed: [], kept: [], unknown: [], added: [] };
+    // «превышение» → «возможное превышение» того же вещества — замечание сохранилось (смягчилось), а не устранено
+    const rel = (c) => String(c).replace(/_possible(?=:|$)/, "");
+    const DOSE_CODE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
+    const nowRel = new Map([...now.keys()].map((c) => [rel(c), c]));
+    const out = { fixed: [], kept: [], unknown: [], added: [] }, matched = new Set();
     for (const [code, f] of was) {
-      if (now.has(code)) out.kept.push(now.get(code).message);
+      const c2 = now.has(code) ? code : nowRel.get(rel(code));
+      if (c2) { out.kept.push(now.get(c2).message); matched.add(c2); }
+      // замечания реестра СГР появляются, только когда реестр ответит: до этого их нельзя считать устранёнными
+      else if (/^sgr_(?:registry|label)_/.test(code) && !rep.registry_checked) out.unknown.push(`${f[2] || code} — реестр СГР ещё не перепроверен`);
       else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
+      // превышение «устранено», только если вещество есть в новом тексте и его доза проверена; пропало вещество — нельзя сказать
+      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1]))
+        out.unknown.push(`${f[2] || code} — вещество не найдено в новом тексте, проверьте состав`);
       else out.fixed.push(f[2] || code);
     }
-    for (const [code, f] of now) if (!was.has(code)) out.added.push(f.message);
+    for (const [code, f] of now) if (!was.has(code) && !matched.has(code)) out.added.push(f.message);
     return out;
   }
   function deleteHistory(ids) {

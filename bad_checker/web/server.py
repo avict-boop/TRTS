@@ -115,6 +115,9 @@ def _handle_analyze(payload: dict) -> dict:
                          else "нет данных для анализа: передайте composition_text, label_text или image")
 
     per_day, per_unit = _dosing(payload)
+    # только текст этикетки — состав берётся из него (как на сайте: разбор всего текста), а не «нет состава»
+    if not composition:
+        composition = label
     product = product_from_text(composition, name=_text(payload, "name") or "Без названия",
                                 units_per_day=per_day, label_text=label)
     product.amounts_per_unit = per_unit

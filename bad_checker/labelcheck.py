@@ -80,6 +80,27 @@ def _fmt_list(names):
     return ", ".join(names[:8]) + (f" и ещё {len(names) - 8}" if len(names) > 8 else "")
 
 
+
+# даты «01.07.2026», «07.2026», «01/07/26»
+_DATE = r"(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)|(\d{1,2})[./](\d{4})(?!\d)"
+_MADE_RE = re.compile(r"(?:дат[а-я]* (?:изготовления|производства|выработки|выпуска)|изготовлен[а-я]*)\s*[:\-–—]?\s*(?:" + _DATE + ")")
+_EXP_RE = re.compile(r"(?:годен до|годна до|годно до|употребить до|использовать до|срок годности до)\s*[:\-–—]?\s*(?:" + _DATE + ")")
+
+
+def _date_of(m):
+    d, mo, y = (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m.group(1) else (1, int(m.group(4)), int(m.group(5)))
+    return (2000 + y if y < 100 else y) * 10000 + mo * 100 + d, re.sub(r"^[^\d]*", "", m.group(0))
+
+
+def _date_order(t):
+    """«Годен до» не позже даты изготовления → (дата изготовления, годен до); иначе None (как dateOrder в engine.js)."""
+    a, b = _MADE_RE.search(t), _EXP_RE.search(t)
+    if not a or not b:
+        return None
+    made, exp = _date_of(a), _date_of(b)
+    return (made[1], exp[1]) if exp[0] <= made[0] else None
+
+
 class LabelChecker:
     def __init__(self, rules: dict, match_nutrient, tech_re: re.Pattern):
         self.cfg = rules["label_check"]
@@ -133,6 +154,10 @@ class LabelChecker:
             win = t[hit.start(): hit.end() + item.get("window", 80)]
             if not _first(item["need"], win):
                 return {"status": "fail", "message": item["quality_message"], "evidence": self._ev(t, hit)}
+        bad = _date_order(t) if item.get("date_order") else None
+        if bad:
+            return {"status": "fail", "message": item["order_message"].replace("{exp}", bad[1]).replace("{made}", bad[0]),
+                    "evidence": self._ev(t, hit, 90)}
         return {"status": "ok", "evidence": self._ev(t, hit)}
 
     def _composition_head(self, item, t, comp, product, ctx):
@@ -166,6 +191,9 @@ class LabelChecker:
         win = t[hit.start(): hit.start() + item.get("window", 260)]
         if _empty_after(t, hit):
             return {"status": "fail", "message": f"«{item['title']}» — сведения не заполнены", "evidence": self._ev(t, hit, 50)}
+        # «Изготовитель: см. упаковку» — ссылка вместо сведений (страна в окне может быть из адреса импортёра)
+        if item.get("placeholder") and re.search(item["placeholder"], t[hit.end(): hit.end() + 40]):
+            return {"status": "fail", "message": item["placeholder_message"], "evidence": self._ev(t, hit, 60)}
         country, foreign = self._find_country(win)
         if not country:   # «Страна изготовления: Турция» — в другом месте этикетки
             m = re.search(r"страна\w*[^.;\n]{0,40}", t)

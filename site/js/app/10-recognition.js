@@ -510,7 +510,13 @@
   function productFromAI(ex) {
     const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
     for (const l of p.log) dbg(`  → ${l}`);
-    const cmp = BadAIExtract.compareWithParser(p, engine.productFromText(ex.data.transcript || ""), engine);
+    const parsed = engine.productFromText(ex.data.transcript || "");
+    const cmp = BadAIExtract.compareWithParser(p, parsed, engine);
+    // вещество с количеством есть в тексте, а ИИ его не вернул — предупредить (не только в журнале)
+    for (const m of BadAIExtract.missedActives(p, parsed, engine)) {
+      const message = `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав`;
+      if (ex.checks && !ex.checks.some((c) => c.message === message)) ex.checks.push({ level: "warning", field: "actives", message });
+    }
     dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
     ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
     ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,

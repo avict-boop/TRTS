@@ -15,9 +15,12 @@
   /** Слово → ключ сравнения: строчные, ё → е, без знаков; в коротких словах и словах с цифрами кириллица,
       похожая на латиницу, — латиницей («С» и «C», «В6» и «B6», «+25°С» и «+25°C» совпадают). */
   function wordKey(w) {
-    let k = String(w).toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, "");
+    const s = String(w).toLowerCase().replace(/ё/g, "е");
+    // минус перед числом — часть значения: «от −5 °С» и «от +5 °С» — разное (плюс не важен: «+5» = «5»)
+    const neg = /^[-−–]\d/.test(s) ? "-" : "";
+    let k = s.replace(/[^\p{L}\p{N}]+/gu, "");
     if (k.length <= 3 || /\d/.test(k)) k = k.replace(/[авекмнорстух]/g, (c) => LOOK[c]);
-    return k;
+    return k && neg + k;
   }
   const words = (s) => String(s || "").split(/[^\p{L}\p{N}]+/u).map(wordKey).filter(Boolean);
   // одно и то же вещество под разными названиями
@@ -58,6 +61,16 @@
   const fnPlural = (f) => /[иы]$/.test(String(f || "").trim().split(/\s+/)[0] || "");
 
   const AMOUNT_TAIL = /\s*[-–—:]?\s*\d+(?:[.,]\d+)?\s*(?:мг|мкг|г|ме|iu|%|мл|кое|тэ|рэ|ниацинов\S*)(?![\p{L}]).*$/iu;
+  // количество компонента («цинк 10 мг») — сверяется с СГР: другое количество — другая рецептура
+  const AMOUNT_CAP = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г|ме|iu|%|мл|кое|тэ|рэ)(?![\p{L}])/iu;
+  const MASS = { мкг: 0.001, мг: 1, г: 1000 };
+  const unitKey = (u) => { const k = u.toLowerCase(); return k === "iu" ? "ме" : k; };
+  /** Разные ли количества: мг/мкг/г — в одних единицах; несравнимые единицы (мкг и МЕ) — не сравниваются. */
+  function amountDiffers(a, b) {
+    if (MASS[a.u] && MASS[b.u]) { const x = a.v * MASS[a.u], y = b.v * MASS[b.u]; return Math.abs(x - y) > 1e-9 * Math.max(x, y); }
+    return a.u === b.u && a.v !== b.v;
+  }
+  const fmtAmount = (a) => `${String(a.v).replace(".", ",")} ${a.u === "ме" ? "МЕ" : a.u === "кое" ? "КОЕ" : a.u}`;
   const OPEN = "([{‹", CLOSE = ")]}›";
 
   /** Части списка через разделители вне скобок; запятая между цифрами («1,5») — не разделитель. */
@@ -91,6 +104,8 @@
     let fn = null, m;
     if ((m = PREFIX.exec(s))) { fn = m[1]; s = s.slice(m[0].length); }
     if (!fn && (m = SUFFIX.exec(s))) { fn = m[1]; s = s.slice(0, m.index).trim(); }
+    const tail = AMOUNT_TAIL.exec(s), am = tail && AMOUNT_CAP.exec(tail[0]);
+    const amount = am ? { v: +am[1].replace(",", "."), u: unitKey(am[2]) } : null;
     s = s.replace(AMOUNT_TAIL, "").trim();
     if (fn && fnPlural(fn) && / и /.test(s) && splitTop(s, ",").length === 1 && tailGroup(s) < 0)
       return s.split(/ и /).map((x) => ({ ...parseItem(x)[0], fn }));
@@ -103,7 +118,7 @@
       if (splitTop(inner, ",;").length >= 2 || PREFIX.test(inner)) children.push(...parseList(inner));
       else for (const sub of parseItem(inner)) { names.push(...sub.names); children.push(...sub.children); if (!fn && sub.fn) fn = sub.fn; }
     } else names.push(s);
-    return [{ raw: raw.replace(/\s+/g, " ").replace(/^[\s.,;]+|[\s.,;]+$/g, ""), names: names.filter((n) => /[\p{L}\p{N}]{2}/u.test(n)), fn, children }];
+    return [{ raw: raw.replace(/\s+/g, " ").replace(/^[\s.,;]+|[\s.,;]+$/g, ""), names: names.filter((n) => /[\p{L}\p{N}]{2}/u.test(n)), fn, children, amount }];
   }
   /** Перечень «А; Б, В (носители); Г (Д, Е)» → дерево компонентов. Функция во множественном числе
       («…, вода (носители)», «антиокислители: …») относится ко всем компонентам своей группы. */
@@ -354,6 +369,9 @@
     return words(a).length >= 3 && /биологическ|бад|источник|в\s+качестве|для\s/iu.test(a) && !/^[А-ЯЁ ]{6,}:/u.test(a) ? a : null;
   }
 
+  // отрицание: одно слово меняет смысл фразы на обратный
+  const NEG = /^(?:не|нет|ни|без)$/iu;
+  const negIn = (t) => /(?:^|[^\p{L}])(?:не|нет|ни|без)(?![\p{L}])/iu.test(t);
   /** Слова с позициями в исходной строке — для подсветки расхождений. */
   function tokens(s) {
     const out = [];
@@ -461,7 +479,19 @@
     return best;
   }
   /** Есть ли фраза на этикетке: доля её слов в лучшем месте текста. */
-  const phraseFound = (phrase, labelKeys) => { const P = tokens(phrase).map((t) => t.k); return P.length ? locate(P, labelKeys).sim : 1; };
+  /** Насколько фраза СГР есть на этикетке; пропущенное или добавленное отрицание — фразы нет (смысл обратный). */
+  const phraseFound = (phrase, labelKeys, idx, text) => {
+    const T = tokens(phrase), P = T.map((t) => t.k);
+    if (!P.length) return 1;
+    const l = locate(P, labelKeys);
+    if (l.sim > 0 && idx && text) {
+      const pre = idx[l.from - 1];
+      const window = text.slice((pre && NEG.test(pre.w) && !/[.!?;:\n]/.test(text.slice(pre.i + pre.w.length, idx[l.from].i)) ? pre : idx[l.from]).i,
+        idx[l.to].i + idx[l.to].w.length);
+      if (wordDiff(phrase, window).ops.some((o) => o.t !== "same" && negIn(o.text))) return Math.min(l.sim, 0.5);
+    }
+    return l.sim;
+  };
 
   /** Срок годности в месяцах: «3 года», «24 месяца», «18 мес.». */
   function months(s) {
@@ -522,15 +552,19 @@
         row.label = have ? have.text : null;
         if (!have) Object.assign(row, { status: "missing", sim: 0 });
         else if (have.months != null) {
-          const ok = Math.abs(want - have.months) <= 1;
+          // по датам на этикетке месяц может не сойтись из-за округления; число, написанное прямо, — должно совпасть
+          const ok = have.byDates ? Math.abs(want - have.months) <= 1 : want === have.months;
           Object.assign(row, { status: ok ? "same" : "differs", sim: ok ? 1 : 0.3, byDates: have.byDates });
         } else Object.assign(row, { status: "manual", sim: 0.8 });
         continue;
       }
       if (sec.org) {
         // организация: совпадает ли название (адрес записывают по-разному)
-        const want = orgWords(sgr), inLabel = words(lab || "");
-        const found = want.length && want.some((w) => inLabel.includes(w)), anywhere = want.length && want.some((w) => keys.includes(w));
+        // та же организация — если на этикетке есть почти все значимые слова названия (одно общее слово —
+        // «Альфа Фарма» и «Альфа Косметик» — не та же организация)
+        const want = orgWords(sgr), inLabel = words(lab || ""), need = Math.ceil(want.length * 2 / 3);
+        const found = want.length && want.filter((w) => inLabel.includes(w)).length >= need,
+          anywhere = want.length && want.filter((w) => keys.includes(w)).length >= need;
         if (!lab && !anywhere) Object.assign(row, { status: "missing", sim: 0 });
         else {
           const d = lab ? wordDiff(sgr, lab) : null;
@@ -553,6 +587,11 @@
         if (loc.sim < 0.85 && P.length >= 3) { const w = locate(P, keys); if (w.sim > loc.sim) loc = w; }
         tot += P.length; got += loc.sim * P.length;
         if (loc.sim > 0) {
+          // «не», «нет», «без» прямо перед найденной фразой (окно начинается с первого совпавшего слова — его не видно)
+          const pre = idx[loc.from - 1];
+          if (pre && NEG.test(pre.w) && !NEG.test(tokens(sent)[0].w) && !/[.!?;:\n]/.test(L.text.slice(pre.i + pre.w.length, idx[loc.from].i))) {
+            ops.push({ t: "ins", text: pre.w }); exact = false;
+          }
           const d = wordDiff(sent, L.text.slice(idx[loc.from].i, idx[loc.to].i + idx[loc.to].w.length));
           ops.push(...d.ops);
           if (d.ops.some((o) => o.t !== "same")) exact = false;
@@ -561,7 +600,11 @@
       const sim = tot ? got / tot : 1;
       row.diff = ops;
       if (!lab && sim >= 0.5) row.label = "текст найден на этикетке без этого заголовка";
-      Object.assign(row, exact ? { status: "same", sim: 1 } : !lab && sim < 0.5 ? { status: "missing", sim: 0 } : { status: sim >= 0.9 ? "close" : "differs", sim });
+      // добавлено или пропущено отрицание — смысл обратный, даже если остальные слова совпали
+      const neg = ops.filter((o) => o.t !== "same" && negIn(o.text));
+      if (neg.length) row.negation = neg.map((o) => `${o.t === "ins" ? "на этикетке лишнее" : "на этикетке нет"} «${o.text.trim()}»`);
+      Object.assign(row, exact ? { status: "same", sim: 1 } : !lab && sim < 0.5 ? { status: "missing", sim: 0 }
+        : neg.length ? { status: "differs", sim: Math.min(sim, 0.5) } : { status: sim >= 0.9 ? "close" : "differs", sim });
     }
     return out;
   }
@@ -586,9 +629,12 @@
         const norm = forms.map(({ n, code }) => { const w = words(fold(n)); return { compact: w.join(""), sorted: [...w].sort().join(" "), tokens: w, name: code || n,
           code: !!code, own: words(n).join(""), ownSorted: words(n).sort().join("") }; })
           .filter((n) => n.compact);
-        let nid = null;
+        let nid = null, salt = null;
         if (ctx.engine && !it.fn) for (const n of it.names) { const x = ctx.engine.findNutrient(n); if (x) { nid = x.id; break; } }
-        const u = { raw: it.raw, names: it.names, fn: it.fn ? fnCanon(it.fn) : null, fnRaw: it.fn, norm, nid, parent, top: t, pos: units.length, kids: [] };
+        // химическая форма («магния цитрат») — разные формы одного вещества не взаимозаменяемы
+        if (nid && ctx.engine.saltOf) salt = ctx.engine.saltOf(it.names.join(" "));
+        const u = { raw: it.raw, names: it.names, fn: it.fn ? fnCanon(it.fn) : null, fnRaw: it.fn, norm, nid, salt, amount: it.amount || null,
+          parent, top: t, pos: units.length, kids: [] };
         units.push(u);
         if (parent) parent.kids.push(u);
         if (it.children.length) walk(it.children, u, t);
@@ -623,9 +669,11 @@
     // запись «инозит» против «инозит (мио-инозитол)»: то же вещество, но без уточнения в скобках
     if (best.kind === "same" && a.norm.length !== b.norm.length) best = { ...best, score: 0.97, kind: "wording" };
     if (best.score < 0.5 && a.nid && a.nid === b.nid && !a.fn && !b.fn) best = { score: 0.5, kind: "wording", byId: true };
+    // одно вещество, но другая соль («магния цитрат» — «магния оксид», «…лактат» — «…малат»): не другая запись, а другая форма
+    if (a.nid && a.nid === b.nid && a.salt && b.salt && a.salt !== b.salt) best = { score: 0.4, kind: "form" };
     return best;
   }
-  const W = { same: 1, wording: 0.9, covered: 0.9, spelling: 0.8, partial: 0.75, missing: 0 };
+  const W = { same: 1, wording: 0.9, covered: 0.9, spelling: 0.8, partial: 0.75, form: 0.3, missing: 0 };
 
   /** Длиннейшая неубывающая подпоследовательность: какие компоненты стоят «на своих местах». */
   function lisKeep(seq) {
@@ -652,7 +700,7 @@
     const mS = new Map(), mL = new Map();
     for (const p of pairs) if (!mS.has(p.a) && !mL.has(p.b)) { mS.set(p.a, p); mL.set(p.b, p); }
 
-    const rows = [], counts = { same: 0, wording: 0, covered: 0, spelling: 0, partial: 0, missing: 0, extra: 0, fn: 0 };
+    const rows = [], counts = { same: 0, wording: 0, covered: 0, spelling: 0, partial: 0, form: 0, missing: 0, extra: 0, fn: 0, amount: 0 };
     let sum = 0;
     const anyKid = (u, m) => u.kids.some((k) => m.has(k) || anyKid(k, m));
     for (const a of S) {
@@ -667,6 +715,10 @@
         const fa = a.fn, fb = p.b.fn;
         if (fa && fb && fa !== fb) { row.fn = { sgr: fa, label: fb }; w -= 0.1; counts.fn++; }
         else if (fa && !fb) { row.fn = { sgr: fa, label: null }; w -= 0.1; counts.fn++; }
+        // количество указано и в СГР, и на этикетке — должно совпадать
+        if (a.amount && p.b.amount && amountDiffers(a.amount, p.b.amount)) {
+          row.amount = { sgr: fmtAmount(a.amount), label: fmtAmount(p.b.amount) }; w -= 0.5; counts.amount++;
+        }
       }
       counts[status]++;
       sum += Math.max(0, w);
@@ -723,13 +775,15 @@
     let comp = null, sgrComp = D.comps[0] || "";
     if (labComp) for (const c of D.comps) { const r = compareComposition(c, labComp, ctx); if (r && (!comp || r.score > comp.score)) { comp = r; sgrComp = c; } }
     const sections = compareSections(D, L);
-    const labelKeys = tokens(L.text).map((t) => t.k);
-    const phrases = D.phrases.map((p) => { const f = phraseFound(p, labelKeys); return { text: p, found: f >= 0.85, sim: f }; });
+    const labelIdx = tokens(L.text), labelKeys = labelIdx.map((t) => t.k);
+    const phrases = D.phrases.map((p) => { const f = phraseFound(p, labelKeys, labelIdx, L.text); return { text: p, found: f >= 0.85, sim: f }; });
 
     // проценты
     const secRows = [...sections.map((s) => ({ w: s.weight, v: s.sim })), ...phrases.map((p) => ({ w: 1, v: p.found ? 1 : 0 }))];
     const secScore = secRows.length ? secRows.reduce((a, r) => a + r.w * r.v, 0) / secRows.reduce((a, r) => a + r.w, 0) : null;
-    const parts = [[comp && comp.score, 0.5], [comp && comp.order, 0.15], [secScore, 0.35]].filter(([v]) => v != null);
+    // в СГР состав есть, а на этикетке перечня нет — состав не совпал (0), а не «не сверялся»
+    const compScore = comp ? comp.score : sgrComp && !labComp ? 0 : null;
+    const parts = [[compScore, 0.5], [comp && comp.order, 0.15], [secScore, 0.35]].filter(([v]) => v != null);
     const overall = parts.length ? parts.reduce((a, [v, w]) => a + v * w, 0) / parts.reduce((a, [, w]) => a + w, 0) : null;
     const lv = overall == null ? null : LEVELS.find(([min]) => overall >= min - 1e-9);
 
@@ -749,6 +803,10 @@
         fix("warning", "composition", `Исправить написание: ${q(r.labelMatch || r.labelName)} → ${q(r.sgrMatch || nameOf(r.unit))}`, r.sgrMatch || nameOf(r.unit));
       for (const r of R.filter((x) => x.status === "partial" && x.longer === "sgr"))
         fix("warning", "composition", `Указать полное название, как в СГР: ${q(r.labelMatch || r.labelName)} → ${q(r.sgrMatch || nameOf(r.unit))}`, r.sgrMatch || nameOf(r.unit));
+      for (const r of R.filter((x) => x.status === "form"))
+        fix("warning", "composition", `${q(r.labelName)} — другая форма вещества: в СГР ${q(r.sgrName)}. Форма должна быть как в СГР — другая форма означает другую рецептуру и требует нового СГР`, r.sgrName);
+      for (const r of R.filter((x) => x.amount))
+        fix("warning", "composition", `Количество ${q(nameOf(r.unit))}: в СГР ${r.amount.sgr}, на этикетке ${r.amount.label} — укажите как в СГР или проверьте рецептуру`);
       for (const r of R.filter((x) => x.fn))
         fix("warning", "composition", r.fn.label
           ? `${q(nameOf(r.unit))}: функциональный класс по СГР — ${q(r.fn.sgr)}, на этикетке — ${q(r.fn.label)}`
@@ -783,14 +841,16 @@
         const clip = (o) => o.text.replace(/^[\s.,;:]+|[\s.,;:]+$/g, "");
         const word3 = (x) => /[\p{L}\d]{3,}/u.test(x);              // отдельные предлоги («в», «и») — не повод перечислять
         const del = (s.diff || []).filter((o) => o.t === "del").map(clip).filter(word3), ins = (s.diff || []).filter((o) => o.t === "ins").map(clip).filter(word3);
-        const what = [del.length ? `нет ${list(del, 4)}` : "", ins.length ? `лишнее ${list(ins, 4)}` : ""].filter(Boolean).join("; ");
+        const what = [s.negation ? `смысл другой: ${s.negation.join(", ")}` : "", del.length ? `нет ${list(del, 4)}` : "", ins.length ? `лишнее ${list(ins, 4)}` : ""].filter(Boolean).join("; ");
         fix(s.status === "close" ? "info" : s.level, "section", `${s.title}${src}: привести к тексту СГР${what ? ` (${what})` : ""}`, `${s.title}: ${s.sgr}`);
       }
     }
     for (const p of phrases.filter((x) => !x.found)) fix("warning", "phrase", `Добавить фразу, как в СГР: ${q(p.text)}`, p.text);
 
+    // есть обязательное исправление — не «полностью соответствует», даже если процент высокий
+    const lvl = lv && lv[1] === "full" && fixes.some((f) => f.level === "warning") ? LEVELS[1] : lv;
     return {
-      overall, level: lv && lv[1], levelText: lv && lv[2],
+      overall, level: lvl && lvl[1], levelText: lvl && lvl[2],
       composition: comp && { ...comp, rows: comp.rows.map(({ unit, ...r }) => r), sgrText: sgrComp, labelText: labComp },
       compositionMissing: !!sgrComp && !labComp, sgrCompositions: D.comps.length,
       // в реестре опубликована только часть утверждённой этикетки (состав и остальное — в приложении к свидетельству)

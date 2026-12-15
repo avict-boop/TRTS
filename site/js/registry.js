@@ -97,8 +97,10 @@
       const miss = rows.filter((r) => r.status === "missing" && !skip(r) && !(r.depth && rootMissing.has(r.top)));
       const extra = rows.filter((r) => r.status === "extra" && !skip(r));
       const spell = rows.filter((r) => r.status === "spelling" || (r.status === "partial" && r.longer === "sgr"));
-      const fn = rows.filter((r) => r.fn);
+      const fn = rows.filter((r) => r.fn), form = rows.filter((r) => r.status === "form"), amount = rows.filter((r) => r.amount);
       const parts = [
+        form.length ? `другая форма вещества — ${form.slice(0, 4).map((r) => `«${r.labelName}» вместо «${r.sgrName}»`).join(", ")}` : "",
+        amount.length ? `другое количество — ${amount.slice(0, 4).map((r) => `«${r.sgrName}»: ${r.amount.label} вместо ${r.amount.sgr}`).join(", ")}` : "",
         miss.length ? `нет на этикетке — ${listQ(miss.map((r) => r.sgr))}` : "",
         extra.length ? `нет в СГР — ${listQ(extra.map((r) => r.label))}` : "",
         spell.length ? `написано иначе — ${spell.slice(0, 4).map((r) => `«${r.labelMatch || r.labelName}» (в СГР «${r.sgrMatch || r.sgrName}»)`).join(", ")}${spell.length > 4 ? ` и ещё ${spell.length - 4}` : ""}` : "",
@@ -233,7 +235,8 @@
       if (out.some((f) => f.code === "sgr_registry_recipient")) already.add("recipient");
       out.push(...labelFindings(labelDiff, num, already));
       if (labelDiff.overall == null) labelDiff = null;
-    }
+    } else if (SL) out.push({ level: "info", code: "sgr_label_none", basis: LABEL_BASIS,
+      message: `В записи реестра нет текста утверждённой этикетки (СГР ${num}) — сверка этикетки с СГР не выполнялась: сверьте по приложению к свидетельству` });
     return { findings: out, labelDiff };
   }
 

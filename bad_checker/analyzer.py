@@ -569,6 +569,22 @@ def detect_audience(label: str) -> dict:
     return {"kind": "adult", **sex, **conflict}
 
 
+
+def _table_pct(text: str, name: str):
+    """Таблица «Вещество | Содержание | % от …»: есть ли у вещества число в колонке процентов
+    (True — есть, False — строка есть, колонка пустая, None — нет таблицы с процентами или строки), как tablePct в engine.js."""
+    lines = [l for l in text.split("\n") if "|" in l]
+    head = next((l for l in lines if "%" in l), None)
+    if head is None:
+        return None
+    cols = [k for k, c in enumerate(head.split("|")) if "%" in c]
+    nm = normalize(name).strip()
+    row = next((l for l in lines if l != head and normalize(l.split("|")[0]).strip() == nm), None) if nm else None
+    if not cols or row is None:
+        return None
+    cells = row.split("|")
+    return any(k < len(cells) and re.search(r"\d", cells[k]) for k in cols)
+
 class Analyzer:
     def analyze(self, product: Product) -> Report:
         report = Report(product=product)
@@ -1398,7 +1414,7 @@ class Analyzer:
                 log.debug("  носитель / наполнитель — не нормируется")
             elif ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
                 report.findings.append(Finding(
-                    Level.INFO, "unknown_ingredient",
+                    Level.WARNING, "unknown_ingredient",
                     f"«{ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе",
                     ingredient=ing.name))
             return
@@ -1710,13 +1726,16 @@ class Analyzer:
                 # % указан у одних веществ и не указан у других — нужен у каждого (ТР ТС 022, ст. 4.9, п. 10)
                 rows = [(i, find_nutrient(i.name)) for i in product.ingredients if i.amount is not None]
                 rows = [(i, n) for i, n in rows if n and n.get("min_15")]
-                has = {n["id"] for i, n in rows if i.label_pct is not None}
+                # в таблице «Вещество | Содержание | % от …» процент бывает без знака «%» («83») — он тоже указан
+                in_table = [_table_pct(label, i.name) for i, n in rows]
+                has = {n["id"] for (i, n), tp in zip(rows, in_table) if i.label_pct is not None or tp is True}
                 lack = list(dict.fromkeys(n["name"] for i, n in rows if n["id"] not in has))
-                if has and lack:
-                    report.findings.append(Finding(Level.WARNING, "label_pct",
-                                                   f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}",
-                                                   basis=pct_rule["basis"]))
-                    self._pct_not_done(items, f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}")
+                empty_col = any(tp is False for tp in in_table)      # колонка процентов есть, а у вещества пустая
+                if lack and (has or empty_col):
+                    msg = (f"% от суточной потребности указан не у всех веществ — нет у: {', '.join(lack)}" if has else
+                           f"% от суточной потребности: колонка в таблице есть, а значения не указаны — нет у: {', '.join(lack)}")
+                    report.findings.append(Finding(Level.WARNING, "label_pct", msg, basis=pct_rule["basis"]))
+                    self._pct_not_done(items, msg)
         if sport and not re.search(r"длительн\w* (применения|приема|курса)|продолжительн\w* (применения|приема|курса)|курс", text):
             report.findings.append(Finding(Level.WARNING, "label_sport_duration",
                                            "Не указаны условия и длительность применения", basis="ТР ТС 027/2012, ст. 7, п. 9"))

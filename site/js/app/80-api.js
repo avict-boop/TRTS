@@ -7,7 +7,8 @@
     if (prep.removed.length) dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`);
     const f = fieldsFromText(text, { layout });
     const product = productFromFields(f);
-    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note, removed: prep.removed };
+    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note,
+      doseFound: f.dose.found !== false, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
   const registryCheck = (product) => registryUrl()

@@ -88,7 +88,8 @@
     const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
     if (fence) t = fence[1];
     const cut = finishReason === "length";
-    try { return { data: JSON.parse(t), truncated: false }; } catch (e) {
+    // finish_reason = length: даже если JSON разобрался, модель остановилась по лимиту — ответ мог быть не полным
+    try { return { data: JSON.parse(t), truncated: cut }; } catch (e) {
       const a = t.indexOf("{"), b = t.lastIndexOf("}");
       if (!cut && a >= 0 && b > a) { try { return { data: JSON.parse(t.slice(a, b + 1)), truncated: false }; } catch { /* ниже — как обрезанный */ } }
       const fixed = repairTruncated(t);
@@ -98,15 +99,44 @@
   }
 
   // ---------- проверка ответа ----------
-  const words = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean);
-  /** Есть ли цитата в тексте: дословно (без учёта регистра и знаков) или почти — 80% её слов подряд не обязательно. */
-  function quoteFound(quote, text, set) {
+  // слова без знаков; минус перед числом сохраняется («от −5 °С» и «от +5 °С» — разные цитаты), «5–10» — не минус
+  // латинские буквы, одинаковые на вид с русскими («витамины C, E» и «С, Е»; «B6» и «В6»), — одна буква; только в отдельной
+  // букве, слове с цифрой или со смесью алфавитов (английское «he» не становится русским «не»)
+  const HOMO = { a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у", k: "к", m: "м", t: "т", b: "в", h: "н" };
+  const homo = (w) => (w.length === 1 || /[\dЀ-ӿ]/.test(w) ? w.replace(/[aceopxykmtbh]/g, (ch) => HOMO[ch]) : w);
+  const words = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/~/g, " ")
+    .replace(/(^|[^\p{L}\p{N}])[-−–](?=\d)/gu, "$1 ~").replace(/[^\p{L}\p{N}~]+/gu, " ").trim().split(" ").filter(Boolean).map(homo);
+  const KEY = /^(?:~?\d.*|не|нет|ни|без)$/u;          // числа и отрицания: без них цитата значит другое
+  /** Есть ли цитата в тексте: дословно (без учёта регистра и знаков) или почти — 85% её слов по порядку в одном месте
+      текста, причём все числа и отрицания цитаты на месте, а лишнего отрицания нет. */
+  function quoteFound(quote, text) {
     const q = words(quote);
     if (!q.length) return null;
-    const hay = ` ${words(text).join(" ")} `;
+    const hayW = words(text), hay = ` ${hayW.join(" ")} `;
     if (hay.includes(` ${q.join(" ")} `)) return true;
-    const have = set || new Set(hay.trim().split(" "));
-    return q.filter((w) => have.has(w)).length / q.length >= 0.8;
+    const n = q.length, W = Math.min(hayW.length, Math.ceil(n * 1.3) + 2), need = Math.ceil(n * 0.85);
+    const first = new Set(q);
+    for (let s = 0; s + Math.min(W, hayW.length) <= hayW.length; s++) {
+      if (!first.has(hayW[s])) continue;                // окно начинается со слова цитаты
+      const win = hayW.slice(s, s + W);
+      // LCS цитаты и окна; какие слова цитаты совпали
+      const dp = Array.from({ length: n + 1 }, () => new Uint16Array(win.length + 1));
+      for (let i = n - 1; i >= 0; i--) for (let j = win.length - 1; j >= 0; j--)
+        dp[i][j] = q[i] === win[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      if (dp[0][0] < need) continue;
+      let i = 0, j = 0, last = -1;
+      const hit = new Array(n).fill(false);
+      while (i < n && j < win.length) {
+        if (q[i] === win[j]) { hit[i] = true; last = j; i++; j++; }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+        else j++;
+      }
+      if (q.some((w, k) => !hit[k] && KEY.test(w))) continue;                       // пропущено число или «не»
+      const used = new Set(q);
+      if (win.slice(0, last + 1).some((w) => KEY.test(w) && !used.has(w))) continue;  // лишнее число или «не»
+      return true;
+    }
+    return false;
   }
   const str = (x) => (typeof x === "string" ? x.trim() : x == null ? "" : String(x).trim());
   const strs = (xs) => (Array.isArray(xs) ? xs.map(str).filter(Boolean) : []);
@@ -115,7 +145,7 @@
   /** Ответ модели → проверенный итог. Неизвестные значения отбрасываются, цитаты сверяются с текстами,
       вердикты привязываются к замечаниям программы по номеру. */
   function normalize(data, { record, labelText, diff, truncated = false }) {
-    const t = texts(record, labelText), sgrSet = new Set(words(t.sgr)), labSet = new Set(words(t.label));
+    const t = texts(record, labelText);
     const fixes = (diff && diff.fixes) || [];
     const n = Number(data && data.overall);
     const overall = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
@@ -123,7 +153,7 @@
     const sections = (Array.isArray(data && data.sections) ? data.sections : []).filter((s) => s && str(s.title)).map((s) => {
       const sgr = str(s.sgr), label = str(s.label);
       return { title: str(s.title), status: pick(s.status, SECTION_STATUS, "differs"), sgr, label, comment: str(s.comment),
-        sgrFound: quoteFound(sgr, t.sgr, sgrSet), labelFound: quoteFound(label, t.label, labSet) };
+        sgrFound: quoteFound(sgr, t.sgr), labelFound: quoteFound(label, t.label) };
     });
     const c = (data && data.composition) || {};
     const composition = {
@@ -141,15 +171,21 @@
     }
     const findings = [...verdicts.values()].sort((a, b) => a.id - b.id);
     const count = (k) => findings.filter((f) => f.verdict === k).length;
+    const unverified = sections.filter((s) => s.sgrFound === false || s.labelFound === false).length;
+    // «полностью соответствует» — только по полному ответу: не оборван, все цитаты найдены, все замечания программы
+    // оценены и ни одно обязательное не подтверждено
+    const blocked = truncated || unverified > 0 || findings.length < fixes.length
+      || findings.some((f) => f.verdict === "confirmed" && f.level === "warning");
+    const lvl = lv && lv[1] === "full" && blocked ? LEVELS[1] : lv;
     return {
       truncated: !!truncated,                // ответ оборвался по длине — показана часть
-      overall, level: lv && lv[1], levelText: lv && lv[2], summary: str(data && data.summary),
+      overall, level: lvl && lvl[1], levelText: lvl && lvl[2], summary: str(data && data.summary),
       sections, composition, findings,
       agreement: { total: fixes.length, confirmed: count("confirmed"), falseAlarm: count("false_alarm"), unsure: count("unsure"), unrated: fixes.length - findings.length },
       missed: strs(data && data.missed),
       fixes: (Array.isArray(data && data.fixes) ? data.fixes : []).filter((f) => f && str(f.text)).map((f) => ({ text: str(f.text), priority: pick(f.priority, PRIORITY, "must") })),
       // цитаты, которых нет в исходных текстах, — повод не доверять соответствующему выводу
-      unverifiedQuotes: sections.filter((s) => s.sgrFound === false || s.labelFound === false).length,
+      unverifiedQuotes: unverified,
     };
   }
 
