@@ -186,6 +186,8 @@ textarea:focus, input:focus, select:focus { outline: none; border-color: var(--a
 .actions.bar .btn.primary { flex: 1 1 0; min-width: 0; }
 .actions.bar .ocr-status, .actions.bar .progress { flex-basis: 100%; margin: 0; }
 .actions.bar .ocr-status:empty { display: none; }
+.ai-timer { font-variant-numeric: tabular-nums; }
+.ocr-status.ai-timer:empty, .ai-wait:empty { display: none; }
 @media (min-width: 900px) {
 .actions.bar { bottom: 0; }
 }

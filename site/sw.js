@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v63";
+const CACHE = "bad-checker-v64";
 const SHELL = ["./", "index.html", "css/palettes.css", "css/app.css", "js/theme.js", "js/engine.js", "js/sgrlabel.js", "js/registry.js", "js/sgrai.js", "js/sync.js", "js/textprep.js", "js/aiextract.js", "js/intake.js", "js/xlsx.js", "js/labelfix.js", "js/export.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/logo.svg", "icons/apple-touch-icon.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
@@ -38,8 +38,9 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return; // CDN распознавания кэширует сам себя
   // проверка обновлений (version.json, api/update…): только сеть — сохранённый ответ показал бы старую версию или ход
-  // обновления, пока сервер перезапускается. По адресу, а не по cache: "no-store" — его видят не все браузеры.
-  if (e.request.cache === "no-store" || /\/(version\.json|api\/update(\/.*)?)$/.test(url.pathname)) return;
+  // обновления, пока сервер перезапускается. Ответы ИИ (api/openrouter/…) — тоже только сеть: их не хранить в кэше.
+  // По адресу, а не по cache: "no-store" — его видят не все браузеры.
+  if (e.request.cache === "no-store" || /\/(version\.json|api\/update(\/.*)?|api\/openrouter\/.*)$/.test(url.pathname)) return;
   // Сначала сеть (свежие справочники и код), при отсутствии сети — кэш
   e.respondWith(fetch(e.request).then((res) => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }

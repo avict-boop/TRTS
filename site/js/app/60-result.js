@@ -168,6 +168,8 @@
   // ---------- сверка с СГР с помощью ИИ (rules.json → ai_sgrcheck): по смыслу, по нажатию кнопки ----------
   // ИИ видит утверждённую этикетку из реестра, текст этикетки и замечания программы: подтверждает или снимает каждое,
   // добавляет пропущенное. Цитаты ИИ сверяются с исходными текстами (BadSgrAI.normalize).
+  /** Счётчик секунд ожидания ответа ИИ в карточке (элемент перерисовывается — ищется каждый раз по id). */
+  const waitIn = (id) => (s) => { const e = document.getElementById(id); if (e) e.textContent = s == null ? "" : ` — ${fmtWait(s)}`; };
   let aiSgr = null;                          // { st, busy, data, error, cost, model } — к какой проверке реестра относится
   const aiSgrFor = (st) => (st && aiSgr && aiSgr.st === st ? aiSgr : null);
   const AI_VERDICT = { confirmed: "ИИ: отличие подтверждает", false_alarm: "ИИ: по смыслу не отличие", unsure: "ИИ: не уверен" };
@@ -187,10 +189,11 @@
     let next;
     try {
       // своего лимита длины ответа нет — только предел самой модели (postAINoLimit)
-      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model);
+      const onWait = waitIn("sgr-ai-wait");
+      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model, onWait);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model);
+        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model, onWait);
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -230,7 +233,8 @@
     const btn = (label) => el("button", { type: "button", class: "btn ghost small", onclick: runAISgrCheck,
       title: "ИИ сравнит этикетку с утверждённой по смыслу и проверит замечания программы (OpenRouter, около $0,05–0,15)" }, label);
     if (ai && ai.busy) return el("div", { class: "sgr-ai" }, head,
-      el("p", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ сравнивает этикетку с утверждённой… обычно 20–60 секунд"));
+      el("p", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ сравнивает этикетку с утверждённой… обычно 30–90 секунд",
+        el("span", { class: "ai-wait", id: "sgr-ai-wait", "aria-hidden": "true" })));
     if (!x) return el("div", { class: "sgr-ai" }, head,
       ai && ai.error ? el("p", { class: "error", role: "alert" }, "Сверка ИИ не выполнена: " + ai.error) : el("p", { class: "hint" },
         "Программа сравнивает тексты слово в слово. ИИ сравнит по смыслу: подтвердит или снимет каждое замечание программы и добавит пропущенное."),
@@ -444,10 +448,11 @@
       ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "label_text_check", strict: true, schema: cfg.schema } } } : {}) });
     dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
     try {
-      let r = await postAINoLimit(key, () => body(true), model);
+      const onWait = waitIn("ai-text-wait");
+      let r = await postAINoLimit(key, () => body(true), model, onWait);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => body(false), model);
+        r = await postAINoLimit(key, () => body(false), model, onWait);
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -474,7 +479,8 @@
     if (aiText && aiText.data) prefetchFiles();  // отчёт PDF/Word — с учётом найденных опечаток, заранее (iPhone)
   }
   function aiTextCheckButton() {
-    if (aiText && aiText.busy) return el("span", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ проверяет текст…");
+    if (aiText && aiText.busy) return el("span", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ проверяет текст…",
+      el("span", { class: "ai-wait", id: "ai-text-wait", "aria-hidden": "true" }));
     return el("button", { type: "button", class: "btn ghost small", onclick: runAITextCheck,
       title: "Опечатки, перевод с иностранного текста, неясные формулировки (OpenRouter, около $0,01–0,03)" },
     aiText && aiText.data ? "Проверить текст ИИ ещё раз" : "Проверить текст ИИ: опечатки, перевод");

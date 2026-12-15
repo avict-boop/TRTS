@@ -240,15 +240,15 @@
   /** Запрос к ИИ без своего лимита длины ответа: предел — только у самой модели (если известен; иначе max_tokens не передаётся).
       make() → тело запроса. OpenRouter заранее проверяет, хватит ли денег на ответ такой длины; если нет
       («…can only afford 15000») — повтор с доступным пределом. → { res, data, text, ms, maxTokens }. */
-  async function postAINoLimit(key, make, model) {
+  async function postAINoLimit(key, make, model, onWait) {
     let max = await modelMaxOut(model).catch(() => null);
     const body = () => { const b = make(); delete b.max_tokens; return max ? { ...b, max_tokens: max } : b; };
-    let r = await postAI(key, body());
+    let r = await postAI(key, body(), onWait);
     const afford = r.res.status === 402 && /afford\s+(\d+)/i.exec(r.text);
     if (afford && +afford[1] >= 1000 && +afford[1] < (max || Infinity)) {
       dbg(`На счёте OpenRouter хватает на ответ до ${afford[1]} токенов — повторяю с этим пределом`, "warn");
       max = +afford[1];
-      r = await postAI(key, body());
+      r = await postAI(key, body(), onWait);
     }
     return Object.assign(r, { maxTokens: max });
   }
@@ -324,10 +324,55 @@
   }
   /** Запрос к модели: через сервер (его ключ) или напрямую в OpenRouter (ключ из этого браузера). */
   function aiFetch(key, body) {
-    const viaServer = key === SERVER_KEY;
-    return fetch(viaServer ? "api/openrouter/chat/completions" : `${OPENROUTER}/chat/completions`, { method: "POST",
-      headers: { "Content-Type": "application/json", ...(viaServer ? {} : { Authorization: `Bearer ${key}` }),
-        "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body });
+    const headers = { "Content-Type": "application/json", "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" };
+    if (key === SERVER_KEY) return serverAI(body, headers);
+    return fetch(`${OPENROUTER}/chat/completions`, { method: "POST", headers: { ...headers, Authorization: `Bearer ${key}` }, body });
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Запрос к модели через сервер — задачей: сервер сразу отвечает номером задачи, браузер коротко опрашивает его,
+      пока модель отвечает (до нескольких минут). Долгий запрос телефон может оборвать (свернули приложение, сменилась
+      сеть) — а ответ уже оплачен; так он не теряется: опрос продолжается, ответ ждёт на сервере 15 минут, а такой же
+      запрос, пока ответ не получен, сервер не отправляет в OpenRouter второй раз. → Response с ответом OpenRouter. */
+  async function serverAI(body, headers) {
+    let res;
+    for (let i = 0; ; i++) {
+      try { res = await fetch("api/openrouter/jobs", { method: "POST", headers, body }); break; }
+      catch (e) {                            // повтор безопасен: дошедший запрос сервер не отправит в OpenRouter дважды
+        if (i >= 2) throw e;
+        dbg(`Запрос к ИИ не ушёл на сервер (${e.message}) — повторяю`, "warn");
+        await sleep(2000);
+      }
+    }
+    if (res.status === 404) {                // сервер старой версии — без задач
+      const d = await res.clone().json().catch(() => null);
+      if (!d || typeof d.error === "string") return fetch("api/openrouter/chat/completions", { method: "POST", headers, body });
+    }
+    if (res.status !== 202) return res;
+    const job = (await res.json()).job;
+    if (!/^[0-9a-f]{32}$/.test(job || "")) throw new Error("сервер не вернул номер запроса к ИИ");
+    dbg(`Запрос к ИИ на сервере: задача ${job.slice(0, 8)}`);
+    const t0 = Date.now();
+    for (let fails = 0; ;) {
+      await sleep(Math.min(3000, 1000 + (Date.now() - t0) / 20));
+      let r;
+      try { r = await fetch(`api/openrouter/jobs/${job}`, { cache: "no-store" }); }
+      catch (e) {                            // нет связи (телефон свернул приложение, сменилась сеть) — спросим ещё раз
+        if (++fails >= 30) throw Object.assign(e, { jobKept: true });
+        if (fails === 1) dbg(`Нет связи с сервером при ожидании ответа ИИ (${e.message}) — жду и спрашиваю снова`, "warn");
+        continue;
+      }
+      fails = 0;
+      if (r.status !== 202) return r;
+    }
+  }
+  /** «45 с», «2 мин 05 с» — сколько ждём ответа ИИ. */
+  const fmtWait = (s) => (s == null ? "" : s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${String(s % 60).padStart(2, "0")} с`);
+  /** Счётчик секунд ожидания для шага «Распознать»: отдельная строка вне живой области (диктор не зачитывает каждую секунду). */
+  function aiTimer(status) {
+    if (status && typeof status.onWait === "function") return status.onWait;
+    if (status !== $("ocr-status")) return null;
+    const t = $("ai-timer");
+    return (s) => { t.textContent = s == null ? "" : `Ждём ответ ИИ: ${fmtWait(s)}`; };
   }
 
   async function recognizeAI(file, status) {
@@ -350,11 +395,11 @@
   }
 
   async function callAI(key, model, image, status) {
-    status.textContent = "Распознаю с помощью ИИ… (обычно 5–20 секунд)";
+    status.textContent = "Распознаю с помощью ИИ… (обычно до минуты)";
     dbg(`=== Распознавание ИИ: модель ${model} ===`);
     const r = await postAINoLimit(key, () => ({ model, temperature: 0, messages: [{ role: "user", content: [
         { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
-        ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }), model);
+        ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }), model, aiTimer(status));
     const res = r.res, bodyText = r.text, data = r.data;
     dbg(`OpenRouter: HTTP ${res.status} за ${r.ms} мс, предел ответа ${r.maxTokens || "модели"}`);
     if (!res.ok || !data || data.error) {
@@ -371,19 +416,26 @@
   }
 
   // ---------- ИИ заполняет анкету (rules.json → ai_extract) — с подробным журналом для отладки ----------
-  /** POST к OpenRouter → { res, data, text, ms }. */
-  async function postAI(key, body) {
-    const t = performance.now();
-    let res;
+  /** POST к OpenRouter → { res, data, text, ms }. onWait(секунд) — раз в секунду, пока ждём; onWait(null) — дождались. */
+  async function postAI(key, body, onWait) {
+    const t = Date.now();
+    const tick = onWait ? setInterval(() => onWait(Math.round((Date.now() - t) / 1000)), 1000) : 0;
+    let res, text;
     try {
       res = await aiFetch(key, JSON.stringify(body));
+      text = await res.text();
     } catch (e) {
+      if (key === SERVER_KEY && !(e instanceof TypeError)) throw e;     // не сеть (например, сервер не дал номер задачи)
+      if (key === SERVER_KEY) throw new Error(`Нет связи с сервером программы: ${e.message}.` + (e.jobKept
+        ? " Ответ ИИ сохранится на сервере 15 минут — запустите ещё раз, когда связь появится: повторно он не оплачивается."
+        : " Проверьте интернет и повторите."));
       throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
+    } finally {
+      if (onWait) { clearInterval(tick); onWait(null); }
     }
-    const text = await res.text();
     let data = null;
     try { data = JSON.parse(text); } catch { /* не JSON */ }
-    return { res, data, text, ms: Math.round(performance.now() - t) };
+    return { res, data, text, ms: Date.now() - t };
   }
   const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
     `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;
@@ -409,18 +461,19 @@
       : images.length > 1 ? `Изображений: ${images.length} — части длинного скриншота (сверху вниз, с перекрытием) или разные стороны ОДНОГО товара. Заполни одну анкету.` : "";
     if (sides) log.request.package_sides = sideNotes;
     dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
-    status.textContent = sides ? `ИИ читает упаковку (${files.length} фото) и заполняет анкету… (обычно 30–90 секунд)`
-      : "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
+    status.textContent = sides ? `ИИ читает упаковку (${files.length} фото) и заполняет анкету… (обычно 1–2 минуты)`
+      : images.length ? "ИИ читает этикетку и заполняет анкету… (обычно 20–60 секунд)" : "ИИ разбирает текст и заполняет анкету… (обычно 10–30 секунд)";
+    const onWait = aiTimer(status);
     // своего лимита длины ответа нет — только предел самой модели
     let strict = true;
     const make = () => BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict);
     log.request.strict_schema = true;
-    let r = await postAINoLimit(key, make, model);
+    let r = await postAINoLimit(key, make, model, onWait);
     if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
       dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
       strict = false;
       log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
-      r = await postAINoLimit(key, make, model);
+      r = await postAINoLimit(key, make, model, onWait);
     }
     log.request.max_tokens = r.maxTokens || "предел модели";
     const u = (r.data && r.data.usage) || {};

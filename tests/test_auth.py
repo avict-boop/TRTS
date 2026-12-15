@@ -87,10 +87,13 @@ def test_throttle_window_and_global():
 # ---------- сервер: вход, страница, API ----------
 class FakeOpenRouter(BaseHTTPRequestHandler):
     seen = []
+    gate = None                                      # threading.Event: «модель» отвечает, только когда он установлен
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers["Content-Length"]))
         FakeOpenRouter.seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": json.loads(body)})
+        if FakeOpenRouter.gate is not None:
+            FakeOpenRouter.gate.wait(20)
         out = json.dumps({"model": "test/model", "choices": [{"message": {"content": "Состав: витамин C"}}], "usage": {"cost": 0.001}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -112,6 +115,8 @@ def site(monkeypatch, tmp_path):
     fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenRouter)
     monkeypatch.setenv("OPENROUTER_BASE_URL", f"http://127.0.0.1:{fake.server_address[1]}/api/v1")
     FakeOpenRouter.seen = []
+    FakeOpenRouter.gate = None
+    monkeypatch.setattr(aiproxy, "_jobs", {})
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     for s in (srv, fake):
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -256,6 +261,99 @@ def test_openrouter_proxy_unreachable(site, monkeypatch):
     status, _, body = call(site, "/api/openrouter/chat/completions", "POST",
                            json.dumps({"model": "m", "messages": []}).encode(), {"Cookie": cookie})
     assert status == 502 and "OpenRouter недоступен" in json.loads(body)["error"]["message"]
+
+
+def _ai_req(tag):
+    return json.dumps({"model": "test/model", "messages": [{"role": "user", "content": f"Этикетка {tag}"}]}).encode()
+
+
+def _poll(site, cookie, job, until=20):
+    import time
+    end = time.time() + until
+    while True:
+        status, h, body = call(site, f"/api/openrouter/jobs/{job}", headers={"Cookie": cookie})
+        if status != 202 or time.time() > end:
+            return status, h, body
+        assert json.loads(body)["pending"] is True
+        time.sleep(0.05)
+
+
+def test_openrouter_jobs(site):
+    """Запрос к модели — задачей: ответ сразу, затем опрос. Такой же запрос, пока ответ не получен, второй раз не оплачивается."""
+    import time
+    cookie = cookie_of(login(site, PASSWORD)[1])
+    hdr = {"Cookie": cookie, "Content-Type": "application/json"}
+    FakeOpenRouter.gate = threading.Event()
+    assert call(site, "/api/openrouter/jobs", "POST", _ai_req("A"))[0] == 401                    # без входа — нельзя
+    status, h, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)
+    first = json.loads(body)
+    assert status == 202 and first["reused"] is False and len(first["job"]) == 32 and h["cache-control"] == "no-store"
+    status, _, body = call(site, f"/api/openrouter/jobs/{first['job']}", headers={"Cookie": cookie})
+    assert status == 202 and json.loads(body)["pending"] is True                             # модель ещё отвечает
+    assert call(site, f"/api/openrouter/jobs/{first['job']}")[0] == 401                       # ответ — тоже только после входа
+    # повтор того же запроса (телефон оборвал связь и отправил снова) — та же задача, в OpenRouter не уходит
+    status, _, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)
+    assert status == 202 and json.loads(body) == {"job": first["job"], "reused": True}
+    time.sleep(0.2)
+    assert len(FakeOpenRouter.seen) == 1
+    FakeOpenRouter.gate.set()
+    status, h, body = _poll(site, cookie, first["job"])
+    assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "Состав: витамин C"
+    assert h["cache-control"] == "no-store" and b"sk-or-v1-test-key" not in body
+    # ответ можно забрать ещё раз (пропал ответ на опрос), а новый такой же запрос после получения — уже новый
+    assert _poll(site, cookie, first["job"])[0] == 200
+    status, _, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)
+    second = json.loads(body)
+    assert status == 202 and second["job"] != first["job"] and second["reused"] is False
+    assert _poll(site, cookie, second["job"])[0] == 200 and len(FakeOpenRouter.seen) == 2
+    # неизвестная или испорченная задача — 410 с понятной причиной
+    for job in ("0" * 32, "../../etc/passwd", "x"):
+        status, _, body = call(site, f"/api/openrouter/jobs/{job}", headers={"Cookie": cookie})
+        assert status in (404, 410), job
+    status, _, body = call(site, "/api/openrouter/jobs/" + "f" * 32, headers={"Cookie": cookie})
+    assert status == 410 and "запустите ещё раз" in json.loads(body)["error"]["message"]
+    # неверный запрос — ошибка сразу, без задачи
+    assert call(site, "/api/openrouter/jobs", "POST", b"not json", hdr)[0] == 400
+    assert call(site, "/api/openrouter/jobs", "POST", json.dumps({"model": "m", "messages": [], "stream": True}).encode(), hdr)[0] == 400
+
+
+def test_undelivered_answer_not_paid_twice(site, monkeypatch):
+    # прежний адрес (ждёт ответа сам): посетитель отключился — ответ остаётся у задачи, повтор получает его бесплатно
+    s1, out1, j1 = aiproxy.chat_job(_ai_req("B"))
+    s2, out2, j2 = aiproxy.chat_job(_ai_req("B"))
+    assert s1 == s2 == 200 and out1 == out2 and j1 == j2 and len(FakeOpenRouter.seen) == 1
+    aiproxy.delivered(j2)
+    assert aiproxy.chat_job(_ai_req("B"))[2] != j1 and len(FakeOpenRouter.seen) == 2
+    # ошибку не повторяем из памяти: повтор — новая попытка
+    monkeypatch.setenv("OPENROUTER_BASE_URL", "http://127.0.0.1:9/api/v1")
+    e1, e2 = aiproxy.chat_job(_ai_req("C")), aiproxy.chat_job(_ai_req("C"))
+    assert e1[0] == e2[0] == 502 and e1[2] != e2[2]
+    # готовый ответ хранится JOB_TTL, потом — 410
+    monkeypatch.setattr(aiproxy, "JOB_TTL", -1)
+    assert aiproxy.result(j1)[0] == 410
+
+
+def test_openrouter_jobs_limit(site, monkeypatch):
+    monkeypatch.setattr(aiproxy, "MAX_RUNNING", 1)
+    FakeOpenRouter.gate = threading.Event()
+    try:
+        assert aiproxy.submit(_ai_req("D"))[0] == 202
+        status, out, job = aiproxy.submit(_ai_req("E"))
+        assert status == 429 and job is None and "одновременных" in json.loads(out)["error"]["message"]
+        assert aiproxy.submit(_ai_req("D"))[0] == 202                                        # тот же — присоединяется
+    finally:
+        FakeOpenRouter.gate.set()
+
+
+def test_send_to_gone_client():
+    # посетитель закрыл страницу, не дождавшись ответа: не ошибка сервера и не трассировка в журнале
+    class Gone:
+        def write(self, _):
+            raise BrokenPipeError(32, "Broken pipe")
+    h = Handler.__new__(Handler)
+    h.wfile, h.request_version, h.requestline, h.command = Gone(), "HTTP/1.1", "POST /api/openrouter/jobs HTTP/1.1", "POST"
+    h.path, h.client_address, h._extra, h._head = "/api/openrouter/chat/completions", ("127.0.0.1", 1), [], False
+    assert h._send(200, b"{}", "application/json") is False and h.close_connection is True
 
 
 def test_proxy_needs_login_enabled(monkeypatch):

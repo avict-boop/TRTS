@@ -216,7 +216,8 @@
     const btn = $("reparse-ai"), text = $("raw-text").value.replace(/\r\n?/g, "\n").trim();
     if (!text) { showError("Нет исходного текста для разбора."); return; }
     btn.disabled = true; btn.textContent = "ИИ разбирает…"; showError("");
-    const status = { set textContent(t) { btn.textContent = t ? "ИИ разбирает…" : "Разобрать через ИИ"; } };
+    const status = { set textContent(t) { btn.textContent = t ? "ИИ разбирает…" : "Разобрать через ИИ"; },
+      onWait(s) { if (s != null) btn.textContent = `ИИ разбирает… ${fmtWait(s)}`; } };
     try {
       await toReviewAI(await extractWithAI({ texts: [text] }, status));
     } catch (e) {

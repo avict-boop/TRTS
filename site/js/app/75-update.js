@@ -3,7 +3,6 @@
   // Программа на своём сервере: установленный коммит git против GitHub (api/update). «Обновить» ставит новую версию
   // на сервер (если она есть и сервер это умеет), затем заново скачивает все файлы в браузер и перезагружает страницу.
   const upd = { site: null, server: null, caps: null, busy: false, lastCheck: 0, checking: null, noticeUntil: 0 };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const updWhen = (iso) => {
     const d = new Date(iso);
     return isNaN(d) ? "" : d.toLocaleString("ru-RU", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });

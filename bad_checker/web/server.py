@@ -152,16 +152,23 @@ class Handler(BaseHTTPRequestHandler):
     _extra: list | tuple = ()                        # дополнительные заголовки ответа (вход: Set-Cookie, Location)
     _logged_in = False
 
-    def _send(self, status: int, body: bytes, ctype: str) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        for k, v in self._extra:
-            self.send_header(k, v)
-        self.end_headers()
-        if not self._head:
-            self.wfile.write(body)
+    def _send(self, status: int, body: bytes, ctype: str) -> bool:
+        """Отправить ответ. False — посетитель уже отключился (закрыл страницу, пропала связь): это не ошибка сервера."""
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in self._extra:
+                self.send_header(k, v)
+            self.end_headers()
+            if not self._head:
+                self.wfile.write(body)
+            return True
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+            log.info("Посетитель отключился, не дождавшись ответа на %s %s", self.command, self.path.split("?", 1)[0])
+            return False
 
     def _json(self, status: int, data: dict) -> None:
         self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -273,7 +280,14 @@ class Handler(BaseHTTPRequestHandler):
                                      "sync": {"available": sync_ok, "error": sync_err},
                                      "update": updater.health(),
                                      "auth": {"enabled": auth.enabled(), "logged_in": self._logged_in},
-                                     "openrouter": {"available": aiproxy.available()}})
+                                     "openrouter": {"available": aiproxy.available(), "jobs": True}})
+        if path.startswith("/api/openrouter/jobs/"):     # ответ модели на запрос-задачу (202 — ещё отвечает)
+            job = path[len("/api/openrouter/jobs/"):]
+            status, out = aiproxy.result(job)
+            self._extra.append(("Cache-Control", "no-store"))
+            if self._send(status, out, "application/json; charset=utf-8") and status != 202 and not self._head:
+                aiproxy.delivered(job)
+            return None
         if path == "/api/update":                    # есть ли новая версия программы в GitHub (?force=1 — без кэша)
             return self._json(200, updater.check(force="force=1" in self.path.partition("?")[2].split("&")))
         if path == "/api/update/status":             # ход установки обновления (опрашивается во время обновления)
@@ -367,13 +381,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             self._extra.append(("Set-Cookie", auth.clear_cookie_header(self._https())))
             return self._json(200, {"ok": True})
-        if self.path == "/api/openrouter/chat/completions":
+        if self.path in ("/api/openrouter/jobs", "/api/openrouter/chat/completions"):
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > aiproxy.MAX_BODY:
                 return self._json(413 if length else 400, {"error": {"message": "пустой запрос или больше 40 МБ"}})
-            status, out = aiproxy.chat(self.rfile.read(length), self.headers.get("HTTP-Referer") or self.headers.get("Referer") or "")
+            body, referer = self.rfile.read(length), self.headers.get("HTTP-Referer") or self.headers.get("Referer") or ""
             self._extra.append(("Cache-Control", "no-store"))
-            return self._send(status, out, "application/json; charset=utf-8")
+            if self.path == "/api/openrouter/jobs":   # задача: ответ сразу, модель отвечает в фоне
+                status, out, _ = aiproxy.submit(body, referer)
+                return self._send(status, out, "application/json; charset=utf-8")
+            status, out, job = aiproxy.chat_job(body, referer)
+            if self._send(status, out, "application/json; charset=utf-8") and job:
+                aiproxy.delivered(job)
+            return None
         if self.path == "/api/update":
             try:
                 # пароль в заголовке — в кодировке URL (в заголовках HTTP допустима только латиница)
