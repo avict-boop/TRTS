@@ -27,7 +27,7 @@
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
-    aiKey: () => $("ai-key").value.trim(),
+    aiKey, ownKey,
     setAiKey: (k) => { $("ai-key").value = k; store.set("aiKey", k); },
   };
 

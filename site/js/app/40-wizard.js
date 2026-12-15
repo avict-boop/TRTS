@@ -192,7 +192,7 @@
     focusStep(2);
     // способ уже выбран раньше — распознаём сразу (сменить способ можно здесь же и распознать заново)
     const mode = recogMode();
-    if (store.get("autoRec", true) && (mode !== "ai" || $("ai-key").value.trim())) {
+    if (store.get("autoRec", true) && (mode !== "ai" || aiKey())) {
       dbg(`Распознаю сразу после выбора фото: ${mode === "server" ? "ИИ на сервере" : "ИИ"} (настройка «Распознавать сразу после фото»)`);
       $("ocr-status").textContent = "Распознаю с помощью ИИ…";
       recognize(file);

@@ -9,6 +9,7 @@ import base64
 import json
 import math
 import logging
+import posixpath
 import re
 import time
 import urllib.parse
@@ -20,6 +21,7 @@ from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
 from .. import registry, sync_store, updater, vision
+from . import aiproxy, auth
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
@@ -133,16 +135,30 @@ def _sync_file(path: str) -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
+# без входа (когда он включён) доступны только страница входа и то, что ей нужно: оформление, значки, манифест
+# (по манифесту и значкам сайт ставится на экран «Домой» и со страницы входа)
+# sw.js — тоже: браузер проверяет новую версию обработчика офлайн-режима не всегда с кукой (файл тот же, что на GitHub)
+PUBLIC = {"/login", "/api/health", "/api/logout", "/manifest.webmanifest", "/sw.js",
+          "/css/palettes.css", "/css/login.css", "/js/theme.js"}
+PUBLIC_PREFIXES = ("/icons/",)
+LOCAL = ("127.0.0.1", "::1")
+SAFE_NEXT = re.compile(r"/[A-Za-z0-9._~/?#=&%+-]{0,500}")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "BADChecker/0.2"
 
     _head = False                                    # запрос HEAD: заголовки как у GET, без тела
+    _extra: list | tuple = ()                        # дополнительные заголовки ответа (вход: Set-Cookie, Location)
+    _logged_in = False
 
     def _send(self, status: int, body: bytes, ctype: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in self._extra:
+            self.send_header(k, v)
         self.end_headers()
         if not self._head:
             self.wfile.write(body)
@@ -150,8 +166,103 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, data: dict) -> None:
         self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
-    def do_GET(self) -> None:  # noqa: N802
+    # ---------- вход по паролю ----------
+    def _client_ip(self) -> str:
+        """Адрес посетителя; за обратным прокси на этом же сервере (Caddy) — последний в X-Forwarded-For."""
+        ip = self.client_address[0]
+        fwd = self.headers.get("X-Forwarded-For")
+        if fwd and ip in LOCAL:
+            ip = fwd.split(",")[-1].strip() or ip
+        return ip
+
+    def _https(self) -> bool:
+        return self.client_address[0] in LOCAL and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+    def _same_origin(self) -> bool:
+        """Изменяющий запрос пришёл со страницы этого же сайта (заголовок Origin) — защита от подделки запросов."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True                              # не браузер (curl, скрипт) — кука сама по себе не уйдёт
+        return urllib.parse.urlsplit(origin).netloc.lower() == (self.headers.get("Host") or "").lower()
+
+    def _allowed(self, method: str) -> bool:
+        """Можно ли выполнять запрос. Если нет — ответ (страница входа или 401/403) уже отправлен."""
+        self._extra = []
+        self._logged_in = False
+        if not auth.enabled():
+            return True
         path = self.path.split("?", 1)[0]
+        if method in ("POST", "PUT", "DELETE") and not self._same_origin():
+            self._json(403, {"error": "запрос с чужого сайта"})
+            return False
+        issued = auth.check_token(auth.token_from_cookies(self.headers.get("Cookie")))
+        if issued is not None:
+            self._logged_in = True
+            if time.time() - issued > auth.RENEW_AFTER:      # вход продлевается при каждом заходе — пароль не спросят снова
+                self._extra.append(("Set-Cookie", auth.cookie_header(auth.make_token(), self._https())))
+            return True
+        # открытые пути — только в каноническом виде: /icons/../index.html не должен открыть программу без пароля
+        if (path in PUBLIC or path.startswith(PUBLIC_PREFIXES)) and posixpath.normpath(path) == path and "\\" not in path:
+            return True
+        if method in ("GET", "HEAD") and path in ("/", "/index.html"):
+            self._login_page("", path)
+            return False
+        self._json(401, {"error": "нужен вход по паролю — откройте сайт заново", "login": True})
+        return False
+
+    def _login_page(self, message: str, next_path: str = "/", status: int = 401) -> None:
+        # чужой сайт не может показать страницу входа у себя во фрейме (frame-ancestors работает только в заголовке)
+        self._extra += [("Cache-Control", "no-store"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "same-origin"),
+                        ("Content-Security-Policy", "frame-ancestors 'none'")]
+        self._send(status, auth.login_page(message, next_path), "text/html; charset=utf-8")
+
+    def _login(self) -> None:
+        """POST /login (форма): верный пароль — кука входа и переход в программу; неверный — задержка и счётчик попыток."""
+        ip = self._client_ip()
+        if not auth.enabled():
+            self._extra.append(("Location", "/"))
+            return self._send(303, b"", "text/plain")
+        wait = auth.throttle.wait(ip)
+        if wait:
+            self._extra.append(("Retry-After", str(int(wait) + 1)))
+            return self._login_page(f"Слишком много неверных попыток. Попробуйте через {auth.minutes(wait)}.", "/", 429)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= 4096:
+            return self._login_page("Неверный запрос.", "/", 400)
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace") if length > 0 else "")
+        password = form.get("password", [""])[0]
+        nxt = form.get("next", ["/"])[0]
+        # только свой сайт (без перехода на чужой) и только безопасные символы: адрес попадает в заголовок Location
+        if not SAFE_NEXT.fullmatch(nxt) or nxt.startswith("//"):
+            nxt = "/"
+        if password and auth.verify_password(password, auth.password_hash()):
+            auth.throttle.success(ip)
+            log.info("Вход: верный пароль с %s", ip)
+            self._extra += [("Set-Cookie", auth.cookie_header(auth.make_token(), self._https())), ("Location", nxt),
+                            ("Cache-Control", "no-store")]
+            return self._send(303, b"", "text/plain")
+        time.sleep(auth.FAIL_DELAY)
+        locked = auth.throttle.failure(ip)
+        log.warning("Вход: неверный пароль с %s%s", ip, f" — адрес заблокирован на {auth.minutes(locked)}" if locked else "")
+        if locked:
+            self._extra.append(("Retry-After", str(int(locked) + 1)))
+            return self._login_page(f"Неверный пароль. Слишком много попыток — вход закрыт на {auth.minutes(locked)}.", nxt, 429)
+        self._login_page("Неверный пароль.", nxt)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self._allowed("GET"):
+            self._get()
+
+    def _get(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/login":
+            if self._logged_in or not auth.enabled():
+                self._extra.append(("Location", "/"))
+                return self._send(303, b"", "text/plain")
+            return self._login_page("", "/", 200)
         if path == "/api/health":
             # каждая возможность — отдельно и по факту: OCR (Tesseract), модель ИИ (ключ), реестр (последнее обращение
             # к порталу ЕАЭС; reachable=None — ещё не обращались), синхронизация (каталог доступен для записи)
@@ -160,7 +271,9 @@ class Handler(BaseHTTPRequestHandler):
                                      "vision": {"available": vision.is_configured(), "model": vision.default_model()},
                                      "registry": {"available": True, **registry.status},
                                      "sync": {"available": sync_ok, "error": sync_err},
-                                     "update": updater.health()})
+                                     "update": updater.health(),
+                                     "auth": {"enabled": auth.enabled(), "logged_in": self._logged_in},
+                                     "openrouter": {"available": aiproxy.available()}})
         if path == "/api/update":                    # есть ли новая версия программы в GitHub (?force=1 — без кэша)
             return self._json(200, updater.check(force="force=1" in self.path.partition("?")[2].split("&")))
         if path == "/api/update/status":             # ход установки обновления (опрашивается во время обновления)
@@ -201,11 +314,16 @@ class Handler(BaseHTTPRequestHandler):
         """Как GET, но без тела (проверки доступности сайта, curl -I); раньше сервер отвечал 501."""
         self._head = True
         try:
-            self.do_GET()
+            if self._allowed("HEAD"):
+                self._get()
         finally:
             self._head = False
 
     def do_PUT(self) -> None:  # noqa: N802
+        if self._allowed("PUT"):
+            self._put()
+
+    def _put(self) -> None:
         if not self.path.startswith("/api/sync/"):
             return self._json(404, {"error": "Не найдено"})
         length = int(self.headers.get("Content-Length") or 0)
@@ -226,6 +344,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(e)})
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if self._allowed("DELETE"):
+            self._delete()
+
+    def _delete(self) -> None:
         f = _sync_file(self.path)
         if not f:
             return self._json(404, {"error": "Не найдено"})
@@ -236,6 +358,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(e)})
 
     def do_POST(self) -> None:  # noqa: N802
+        if self._allowed("POST"):
+            self._post()
+
+    def _post(self) -> None:
+        if self.path == "/login":
+            return self._login()
+        if self.path == "/api/logout":
+            self._extra.append(("Set-Cookie", auth.clear_cookie_header(self._https())))
+            return self._json(200, {"ok": True})
+        if self.path == "/api/openrouter/chat/completions":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > aiproxy.MAX_BODY:
+                return self._json(413 if length else 400, {"error": {"message": "пустой запрос или больше 40 МБ"}})
+            status, out = aiproxy.chat(self.rfile.read(length), self.headers.get("HTTP-Referer") or self.headers.get("Referer") or "")
+            self._extra.append(("Cache-Control", "no-store"))
+            return self._send(status, out, "application/json; charset=utf-8")
         if self.path == "/api/update":
             try:
                 # пароль в заголовке — в кодировке URL (в заголовках HTTP допустима только латиница)

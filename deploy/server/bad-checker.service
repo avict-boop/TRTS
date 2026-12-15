@@ -14,6 +14,10 @@ Environment=BAD_SYNC_DIR=/var/lib/bad-checker/sync
 # запросы и ход обновлений (кнопка «Обновить» в настройках); установку выполняет bad-checker-update.service
 Environment=BAD_UPDATE_DIR=/var/lib/bad-checker
 Environment=PYTHONDONTWRITEBYTECODE=1
+# вход по паролю (BAD_PASSWORD_HASH) и ключ OpenRouter на сервере (OPENROUTER_API_KEY) — в файлах только для root (0600),
+# не в этом файле: его может прочитать любой пользователь сервера. Нет файлов — сайт открыт без пароля, ключ вводят в браузере.
+EnvironmentFile=-/etc/bad-checker/auth.env
+EnvironmentFile=-/etc/bad-checker/secrets.env
 ExecStart=/opt/bad-checker/venv/bin/python -m bad_checker.web --host 127.0.0.1 --port 8000
 Restart=on-failure
 RestartSec=3

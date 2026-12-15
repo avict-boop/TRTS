@@ -449,7 +449,7 @@
         try { saved = localStorage.getItem("batchMode"); } catch { /* приватный режим */ }
         $("batch-mode").value = saved === "ai_all" || saved === "ai" ? saved : a.recogMode() === "server" && a.hasServerVision() ? "server" : "ai";
       }
-      if (!$("batch-key").value) $("batch-key").value = a.aiKey();
+      if (!$("batch-key").value) $("batch-key").value = a.ownKey();
       syncKeyField(); renderAll();
     },
     _items: () => items,

@@ -120,11 +120,14 @@
             <span><b>ИИ на сервере</b><small>Ключ хранится на сервере.</small></span></label>
         </div>
         <div id="ai-settings" class="ai-settings" hidden>
-          <label for="ai-key">Ключ OpenRouter <span class="hint">— хранится только в этом браузере</span></label>
-          <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
+          <div id="ai-key-wrap">
+            <label for="ai-key">Ключ OpenRouter <span class="hint">— хранится только в этом браузере</span></label>
+            <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
+          </div>
+          <p class="hint ai-key-server" id="ai-key-server" hidden>Ключ OpenRouter настроен на сервере — вводить его не нужно.</p>
           <label for="ai-model">Модель</label>
           <select id="ai-model"><option>Загружаю список моделей…</option></select>
-          <p class="hint">Создайте для этого сайта отдельный ключ с лимитом расходов: openrouter.ai → Settings → Keys.</p>
+          <p class="hint" id="ai-key-hint">Создайте для этого сайта отдельный ключ с лимитом расходов: openrouter.ai → Settings → Keys.</p>
         </div>
       </fieldset>
       <div class="actions bar">
@@ -333,6 +336,14 @@
     <div class="actions upd-actions">
       <button class="btn ghost" type="button" id="upd-check">Проверить обновления</button>
       <button class="btn primary" type="button" id="upd-apply">Обновить</button>
+    </div>
+    <div id="auth-box" hidden>
+      <h2 class="step-title set-h2" id="auth-h">Вход на сайт</h2>
+      <p class="hint" id="auth-note">Сайт открывается по паролю. На этом устройстве его больше не спросят: вход хранится
+        год и продлевается при каждом открытии. Приложение на экране «Домой» спросит пароль один раз отдельно.</p>
+      <div class="actions upd-actions">
+        <button class="btn ghost" type="button" id="auth-logout">Выйти на этом устройстве</button>
+      </div>
     </div>
   </section>
 </div>

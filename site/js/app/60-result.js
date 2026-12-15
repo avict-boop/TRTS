@@ -207,7 +207,7 @@
   let aiText = null;                         // { busy, data, error, cost, model }
   async function runAITextCheck() {
     const text = lastProduct ? lastProduct.label_text : "";
-    const key = $("ai-key").value.trim();
+    const key = aiKey();
     if (!key) { showError("Для проверки текста нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;

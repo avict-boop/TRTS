@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-15.1";
-  const APP_BUILD = "c02337b0b53f";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-15.2";
+  const APP_BUILD = "7f53a9a09720";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -220,6 +220,12 @@
   // проверку делает engine.js по справочникам. Ключ хранится только в localStorage этого браузера.
   const OPENROUTER = "https://openrouter.ai/api/v1";
   let RULES = null, serverVision = null;
+  // Свой сервер со входом по паролю и ключом OpenRouter (OPENROUTER_API_KEY): запросы к ИИ идут через сервер, он
+  // добавляет ключ — в браузере ключ не нужен и не появляется. SERVER_KEY — метка «ключ на сервере» вместо ключа.
+  const SERVER_KEY = "server";
+  let serverKey = false;
+  const ownKey = () => $("ai-key").value.trim();
+  const aiKey = () => (serverKey ? SERVER_KEY : ownKey());
   // правила уже загружены вместе со справочниками (dataReady) — второй запрос не нужен
   dataReady.then(() => { RULES = window.BAD.data.rules; initModels(); }).catch(() => {});
 
@@ -230,8 +236,9 @@
     store.set("recog", mode);
     $("ai-settings").hidden = mode !== "ai";
     $("privacy").textContent = mode === "server" ? "Фото отправляются для распознавания на сервер приложения (и провайдеру модели ИИ)."
+      : serverKey ? "Фото отправляются для распознавания через сервер приложения в OpenRouter (провайдеру выбранной модели ИИ)."
       : "Фото отправляются для распознавания в OpenRouter (провайдеру выбранной модели ИИ).";
-    dbg(`Способ распознавания: ${mode === "server" ? "ИИ на сервере" : "ИИ через OpenRouter"}`);
+    dbg(`Способ распознавания: ${mode === "server" ? "ИИ на сервере" : serverKey ? "ИИ через OpenRouter (ключ на сервере)" : "ИИ через OpenRouter"}`);
   }
   for (const r of document.querySelectorAll('input[name="recog"]')) r.addEventListener("change", () => { store.set("recogChosen", true); applyRecogMode(); });
   $("ai-key").value = store.get("aiKey", "");
@@ -260,7 +267,17 @@
       if (h.sync && h.sync.available) syncSoon();
       if (APP.view === "history") renderHistory();
     }
-    if (h && h.vision && h.vision.available) {
+    if (h && h.openrouter && h.openrouter.available) {
+      // ключ на сервере: поле ключа не нужно, распознавание и анкета — «ИИ через OpenRouter» (все модели на выбор)
+      serverKey = true;
+      $("ai-key-wrap").hidden = true;
+      $("ai-key-hint").hidden = true;
+      $("ai-key-server").hidden = false;
+      dbg("Ключ OpenRouter настроен на сервере: запросы к ИИ идут через сервер, вводить ключ не нужно");
+      if (recogMode() !== "ai") $("recog-ai").checked = true;
+      applyRecogMode();
+      loadModels();
+    } else if (h && h.vision && h.vision.available) {
       serverVision = h.vision;
       $("recog-server-wrap").hidden = false;
       dbg(`Сервер умеет распознавать через ИИ (модель ${h.vision.model})`);
@@ -275,7 +292,7 @@
   const modelsStale = () => { const c = modelsCache(); return !c || !c.list.length || Date.now() - c.t > 864e5; };
   function initModels() {
     fillModels(modelsCache()?.list || []);
-    if (modelsStale()) { if (store.get("aiKey", "") && recogMode() === "ai") loadModels(); }
+    if (modelsStale()) { if (aiKey() && recogMode() === "ai") loadModels(); }
     else dbg(`OpenRouter: список моделей из памяти браузера (${modelsCache().list.length}, обновится через сутки)`);
   }
   function loadModels() {
@@ -357,11 +374,26 @@
     408: "OpenRouter: превышено время ожидания.",
     429: "Слишком много запросов к OpenRouter — повторите через минуту.",
   };
+  /** Понятная причина ошибки ответа модели (напрямую из OpenRouter или через сервер). */
+  function aiErrorText(res, data, key) {
+    if (data && data.login) return "Вход на сайт истёк — обновите страницу и введите пароль.";
+    if (key === SERVER_KEY && (res.status === 401 || res.status === 403))
+      return `OpenRouter не принял ключ, настроенный на сервере (${data?.error?.message || `ошибка ${res.status}`}). Ключ меняет администратор сервера.`;
+    if (key === SERVER_KEY && res.status === 402) return "На счёте OpenRouter (ключ на сервере) недостаточно средств.";
+    return AI_ERRORS[res.status] || `OpenRouter: ${data?.error?.message || `ошибка ${res.status}`}`;
+  }
+  /** Запрос к модели: через сервер (его ключ) или напрямую в OpenRouter (ключ из этого браузера). */
+  function aiFetch(key, body) {
+    const viaServer = key === SERVER_KEY;
+    return fetch(viaServer ? "api/openrouter/chat/completions" : `${OPENROUTER}/chat/completions`, { method: "POST",
+      headers: { "Content-Type": "application/json", ...(viaServer ? {} : { Authorization: `Bearer ${key}` }),
+        "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body });
+  }
 
   async function recognizeAI(file, status) {
     await dataReady;
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
-    const key = $("ai-key").value.trim();
+    const key = aiKey();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше."), { needKey: true });
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
     let img = await prepareImageForAI(file);
@@ -383,14 +415,9 @@
     const t = performance.now();
     let res;
     try {
-      res = await fetch(`${OPENROUTER}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
-          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" },
-        body: JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
+      res = await aiFetch(key, JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
           { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
-          ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }),
-      });
+          ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }));
     } catch (e) {
       throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
     }
@@ -400,7 +427,7 @@
     try { data = JSON.parse(bodyText); } catch { /* не JSON */ }
     if (!res.ok || !data || data.error) {
       dbg(`Ответ OpenRouter с ошибкой: ${bodyText.slice(0, 600)}`, "error");
-      throw new Error(AI_ERRORS[res.status] || `OpenRouter: ${data?.error?.message || `ошибка ${res.status}`}`);
+      throw new Error(aiErrorText(res, data, key));
     }
     const u = data.usage || {};
     dbg(`Модель ${data.model || model}: токены ${u.prompt_tokens} → ${u.completion_tokens}, стоимость $${u.cost ?? "?"}`);
@@ -417,9 +444,7 @@
     const t = performance.now();
     let res;
     try {
-      res = await fetch(`${OPENROUTER}/chat/completions`, { method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
-          "HTTP-Referer": location.origin + location.pathname, "X-Title": "BAD Checker (TRTS)" }, body: JSON.stringify(body) });
+      res = await aiFetch(key, JSON.stringify(body));
     } catch (e) {
       throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
     }
@@ -434,7 +459,7 @@
   async function extractWithAI({ files = [], texts = [], sides = null }, status) {
     await dataReady;
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
-    const key = $("ai-key").value.trim();
+    const key = aiKey();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter»."), { needKey: true });
     const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
@@ -485,7 +510,7 @@
       `стоимость $${u.cost ?? "?"}; завершение: ${log.response.finish_reason || "?"}`);
     if (!r.res.ok || !r.data || r.data.error) {
       dbg(`Ответ OpenRouter с ошибкой: ${r.text.slice(0, 800)}`, "error");
-      throw Object.assign(new Error(AI_ERRORS[r.res.status] || `OpenRouter: ${r.data?.error?.message || `ошибка ${r.res.status}`}`), { aiLog: log });
+      throw Object.assign(new Error(aiErrorText(r.res, r.data, key)), { aiLog: log });
     }
     const content = r.data.choices?.[0]?.message?.content || "";
     log.response.raw = content;
@@ -565,7 +590,7 @@
       if (texts.length && images.length) {
         // смешанный PDF: текстовые страницы — из файла, страницы-картинки — распознать вместе с ними (одна анкета ИИ)
         const textPages = texts.flatMap((x) => x.pages || []);
-        if (recogMode() === "ai" && $("ai-key").value.trim()) {
+        if (recogMode() === "ai" && aiKey()) {
           try {
             const status = $("ocr-status");
             showStep(2);
@@ -1252,7 +1277,7 @@
     focusStep(2);
     // способ уже выбран раньше — распознаём сразу (сменить способ можно здесь же и распознать заново)
     const mode = recogMode();
-    if (store.get("autoRec", true) && (mode !== "ai" || $("ai-key").value.trim())) {
+    if (store.get("autoRec", true) && (mode !== "ai" || aiKey())) {
       dbg(`Распознаю сразу после выбора фото: ${mode === "server" ? "ИИ на сервере" : "ИИ"} (настройка «Распознавать сразу после фото»)`);
       $("ocr-status").textContent = "Распознаю с помощью ИИ…";
       recognize(file);
@@ -1825,7 +1850,7 @@
   let aiText = null;                         // { busy, data, error, cost, model }
   async function runAITextCheck() {
     const text = lastProduct ? lastProduct.label_text : "";
-    const key = $("ai-key").value.trim();
+    const key = aiKey();
     if (!key) { showError("Для проверки текста нужен ключ OpenRouter: выберите «ИИ через OpenRouter» на шаге «Распознать» и вставьте ключ."); return; }
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
@@ -2414,6 +2439,28 @@
     if (document.visibilityState === "visible" && upd.lastCheck && Date.now() - upd.lastCheck > 3600e3) checkUpdates();
   });
   renderUpd();
+// ===== 76-auth.js =====
+  // ---------- вход по паролю (только на своём сервере с BAD_PASSWORD_HASH) ----------
+  // Пароль спрашивает сервер (страница входа) — сюда страница попадает уже после входа. Здесь только «Выйти».
+  serverHealth.then((h) => {
+    if (!h || !h.auth || !h.auth.enabled) return;
+    $("auth-box").hidden = false;
+    dbg(`Вход по паролю включён на сервере${h.auth.logged_in ? "; это устройство вошло" : ""}`);
+  });
+  $("auth-logout").addEventListener("click", async () => {
+    if (!confirm("Выйти на этом устройстве? Чтобы открыть сайт снова, понадобится пароль.")) return;
+    const btn = $("auth-logout");
+    btn.disabled = true;
+    try {
+      const res = await fetch("api/logout", { method: "POST", cache: "no-store" });
+      if (!res.ok) throw new Error(`ошибка ${res.status}`);
+      dbg("Выход: вход на этом устройстве завершён");
+      location.replace("./");
+    } catch (e) {
+      btn.disabled = false;
+      showError(`Не удалось выйти: ${e.message}. Проверьте связь с сервером.`);
+    }
+  });
 // ===== 80-api.js =====
   // ---------- для пакетной проверки (js/batch.js) -----------------------------------------
   /** Текст этикетки → продукт и результат проверки — тем же путём, что «Ввести текст → Проверить состав» по одному. */
@@ -2444,7 +2491,7 @@
     ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
-    aiKey: () => $("ai-key").value.trim(),
+    aiKey, ownKey,
     setAiKey: (k) => { $("ai-key").value = k; store.set("aiKey", k); },
   };
 
