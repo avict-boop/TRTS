@@ -1,6 +1,7 @@
 /* Проверка СГР по Единому реестру свидетельств о государственной регистрации ЕАЭС (nsi.eaeunion.org, справочник 1995).
    Запрос идёт через сервер (/api/registry) или прокси — из браузера реестр недоступен (CORS).
-   Здесь — поиск записи и сверка её с этикеткой: статус, название, изготовитель, получатель, состав и дозы. */
+   Здесь — поиск записи и сверка её с этикеткой: статус, название, изготовитель, получатель, состав и дозы;
+   полная сверка с утверждённой при регистрации этикеткой (состав по компонентам, порядок, разделы) — sgrlabel.js. */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -45,8 +46,55 @@
     return { record: match || null, similar: (res.elements || []).filter((e) => e !== match) };
   }
 
+  const SgrLabel = () => (typeof BadSgrLabel !== "undefined" ? BadSgrLabel : typeof require === "function" ? require("./sgrlabel.js") : null);
+  const LABEL_BASIS = "ТР ТС 021/2011, ст. 24 (этикетка — как при государственной регистрации); ТР ТС 022/2011, ст. 4.4 " +
+    "(состав — в порядке убывания массовой доли); ТР ТС 029/2012, ст. 9 (функциональный класс и название добавки)";
+  const pct = (x) => `${Math.floor(x * 100 + 0.5)}%`;
+  const listQ = (xs, n = 5) => xs.slice(0, n).map((x) => `«${x}»`).join(", ") + (xs.length > n ? ` и ещё ${xs.length - n}` : "");
+
+  /** Сверка с утверждённой при регистрации этикеткой (DOC_LABEL) → итог в процентах и замечания в отчёт. */
+  function labelFindings(diff, num, already) {
+    const out = [];
+    const add = (level, code, message) => out.push({ level, code, message, basis: LABEL_BASIS });
+    if (!diff || diff.overall == null) return out;
+    const c = diff.composition;
+    if (c) {
+      const rows = c.rows, skip = (r) => r.nid && already.has(r.nid);    // вещество уже названо в замечании о составе выше
+      // недостающий сложный компонент называется один раз, без каждой составляющей
+      const rootMissing = new Set(rows.filter((r) => r.depth === 0 && r.status === "missing").map((r) => r.top));
+      const miss = rows.filter((r) => r.status === "missing" && !skip(r) && !(r.depth && rootMissing.has(r.top)));
+      const extra = rows.filter((r) => r.status === "extra" && !skip(r));
+      const spell = rows.filter((r) => r.status === "spelling" || (r.status === "partial" && r.longer === "sgr"));
+      const fn = rows.filter((r) => r.fn);
+      const parts = [
+        miss.length ? `нет на этикетке — ${listQ(miss.map((r) => r.sgr))}` : "",
+        extra.length ? `нет в СГР — ${listQ(extra.map((r) => r.label))}` : "",
+        spell.length ? `написано иначе — ${spell.slice(0, 4).map((r) => `«${r.labelMatch || r.labelName}» (в СГР «${r.sgrMatch || r.sgrName}»)`).join(", ")}${spell.length > 4 ? ` и ещё ${spell.length - 4}` : ""}` : "",
+        fn.length ? `функциональный класс — ${fn.slice(0, 3).map((r) => `«${r.sgrName}»: ${r.fn.label ? `«${r.fn.label}» вместо «${r.fn.sgr}»` : `не указан «${r.fn.sgr}»`}`).join(", ")}` : "",
+      ].filter(Boolean);
+      if (parts.length) add("warning", "sgr_label_composition", `Состав на этикетке совпадает с составом по СГР ${num} на ${pct(c.score)}: ${parts.join("; ")}`);
+      if (c.moved.length) add("warning", "sgr_label_order", `Порядок компонентов отличается от СГР ${num} (указываются по убыванию массовой доли): ` +
+        c.moved.slice(0, 5).map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ") + (c.moved.length > 5 ? ` и ещё ${c.moved.length - 5}` : ""));
+    } else if (diff.compositionMissing) add("warning", "sgr_label_composition", `На этикетке не найден перечень «Состав:», а в СГР ${num} он есть — сверить состав не удалось`);
+    const secs = diff.sections.filter((s) => s.level === "warning" && s.status !== "same" && s.status !== "manual" && !(s.key === "maker" && s.note && /та же/.test(s.note)));
+    const phrases = diff.phrases.filter((p) => !p.found);
+    const sp = [
+      ...secs.map((s) => s.status === "missing" ? `нет раздела «${s.title}»` : s.key === "shelf" ? `срок годности (по СГР «${s.sgr}», на этикетке ${s.label})`
+        : `${s.title.toLowerCase()}${s.note ? ` (${s.note})` : s.diff && s.diff.some((o) => o.t === "del") ? ` (нет «${s.diff.filter((o) => o.t === "del").map((o) => o.text).join(" … ").slice(0, 120)}»)` : ""}`),
+      ...phrases.map((p) => `нет фразы «${p.text.replace(/\.$/, "")}»`),
+    ];
+    if (sp.length) add("warning", "sgr_label_sections", `Отличия от утверждённой при регистрации этикетки (СГР ${num}): ${sp.join("; ")}`);
+    const info = diff.sections.filter((s) => s.level === "info" && s.status !== "same" && s.status !== "close" && s.note);
+    // организация для претензий из СГР не упомянута — об этом уже есть замечание о получателе СГР
+    for (const s of info) if (!(s.key === "claims" && already.has("recipient")))
+      add("info", `sgr_label_${s.key}`, `${s.title}: ${s.note}. Если организация сменилась — это допустимо при достоверных сведениях`);
+    if (!out.some((f) => f.level === "warning")) add("ok", "sgr_label_match", `Этикетка соответствует утверждённой при регистрации (СГР ${num}) на ${pct(diff.overall)}: состав, порядок компонентов и разделы`);
+    return out;
+  }
+
   /** Сверка записи реестра с этикеткой. */
-  function compare(record, ctx) {
+  function compare(record, ctx) { return compareAll(record, ctx).findings; }
+  function compareAll(record, ctx) {
     const d = record.data, out = [], text = norm(ctx.text);
     const add = (level, code, message, basis = BASIS) => out.push({ level, code, message, basis });
     const num = d.NUMB_DOC, status = (d.STATUS && d.STATUS.name) || "";
@@ -120,7 +168,17 @@
         }
       }
     }
-    return out;
+    // полная сверка с утверждённой этикеткой: все компоненты, порядок, разделы, что поправить
+    let labelDiff = null;
+    const SL = d.DOC_LABEL && SgrLabel();
+    if (SL) {
+      labelDiff = SL.compare(d.DOC_LABEL, ctx.text, { engine: ctx.engine, additiveName: ctx.engine && ctx.engine.additiveName });
+      const already = new Set(out.map((f) => /^sgr_registry_(?:missing|extra):(.+)$/.exec(f.code)).filter(Boolean).map((m) => m[1]));
+      if (out.some((f) => f.code === "sgr_registry_recipient")) already.add("recipient");
+      out.push(...labelFindings(labelDiff, num, already));
+      if (labelDiff.overall == null) labelDiff = null;
+    }
+    return { findings: out, labelDiff };
   }
 
   /** Полная проверка: номер с этикетки → реестр → сверка; без номера — поиск по названию. */
@@ -142,7 +200,8 @@
       if (!record) return { status: "not_found", number, similar, findings: [{ level: "warning", code: "sgr_registry_not_found", basis: BASIS,
         message: `СГР ${number} не найдено в Едином реестре ЕАЭС. Сверьте номер с фото — ошибка распознавания одной цифры даёт ` +
           "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
-      return { status: "found", number, record, findings: compare(record, { engine, text, product }) };
+      const c = compareAll(record, { engine, text, product });
+      return { status: "found", number, record, findings: c.findings, labelDiff: c.labelDiff };
     };
     const all = [], LIMIT = 4;
     for (const n of nums.slice(0, LIMIT)) all.push(await one(n));
@@ -163,5 +222,5 @@
     return stamp({ ...main, findings: [...findings, ...skipNote], others: all.filter((r) => r !== main), skipped });
   }
 
-  return { check, compare, lookup, orgKey, norm, compositionSegments, REGISTRY_URL, BASIS };
+  return { check, compare, compareAll, lookup, orgKey, norm, compositionSegments, REGISTRY_URL, BASIS };
 });

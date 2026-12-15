@@ -81,6 +81,17 @@
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
     const out = [BadEngine.toMarkdown(report)];
+    const sl = sgrLabelFact();
+    if (sl) {
+      out.push("", "## Сверка с этикеткой из СГР", "", `**${sl.overall}** — ${sl.levelText} утверждённой при регистрации этикетке (СГР ${sl.number})`, "",
+        ...sl.parts.map(([t, v, n]) => `- ${t}: **${v}** — ${n}`));
+      const items = (xs) => xs.map((f, i) => `${i + 1}. ${f.text}${f.insert && f.area === "section" ? `  \n   _Текст СГР: ${f.insert}_` : ""}`);
+      if (sl.fixes.length) out.push("", "### Что поправить, чтобы этикетка совпадала с СГР", "", ...items(sl.fixes));
+      if (sl.minor.length) out.push("", "### Другие отличия — по желанию, для полного совпадения", "", ...items(sl.minor));
+      if (sl.rows.length) out.push("", "### Отличия в составе", "", "| По СГР | На этикетке | Итог |", "|---|---|---|",
+        ...sl.rows.map((r) => `| ${r.sgr.replace(/\|/g, "/")} | ${r.label.replace(/\|/g, "/")} | ${r.status} |`));
+      if (sl.sgrComposition) out.push("", "### Состав, как в СГР", "", `Состав: ${sl.sgrComposition}.`);
+    }
     const fx = fixedFor(report, lastProduct, labelTypos);
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));

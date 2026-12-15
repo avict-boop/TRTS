@@ -1973,7 +1973,9 @@
       };
     }
 
-    return { analyze, productFromText, findNutrient, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
+    /** Название пищевой добавки по индексу E (ТР ТС 029/2012, прил. 2): «E330» → «Лимонная кислота». */
+    const additiveName = (code) => (additives.permitted[code] || "").replace(/\s*\(.*$/s, "").trim() || null;
+    return { analyze, productFromText, findNutrient, additiveName, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
   }
 
   // ---------- доза в отчёте: диапазон [daily_min, daily_amount] и превышение ВДУ — несомненное или возможное ----------

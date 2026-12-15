@@ -24,7 +24,7 @@
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
-    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
+    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey, ownKey,

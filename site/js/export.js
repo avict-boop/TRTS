@@ -64,7 +64,7 @@
       doses, groups, info, label,
       // как в приложении: исправленный текст (вставки и удаления), «исправить вручную», проверка текста ИИ, сомнения ИИ
       fixed: meta.fixed && meta.fixed.edits ? meta.fixed : null, fixManual: (meta.fixed && meta.fixed.manual) || [],
-      textCheck: meta.textCheck || null, doubts: meta.doubts || [],
+      textCheck: meta.textCheck || null, doubts: meta.doubts || [], sgrLabel: meta.sgrLabel || null,
       comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
       compsNoAmount: r.ingredients.filter((i) => i.amount == null).map((i) => i.name),
       disclaimer: r.disclaimer, version: meta.version || "",
@@ -149,6 +149,24 @@
         { ul: man.map((x) => ({ text: [{ text: x.title + ". ", bold: true }, x.note], margin: [0, 0, 0, 3] })), margin: [0, 0, 0, 6] });
       const ok = rows(["ok"]);
       if (ok.length) content.push({ text: [{ text: `Проверено без замечаний (${ok.length}): `, bold: true }, ok.map((x) => x.title).join("; ") + "."], fontSize: 9, color: hex("muted"), margin: [0, 2, 0, 8] });
+    }
+    if (m.sgrLabel) {
+      const g = m.sgrLabel, tone = hex(g.tone === "info" ? "accent" : g.tone);
+      content.push(h2("Сверка с этикеткой из СГР"),
+        { text: [{ text: g.overall + "  ", bold: true, fontSize: 15, color: tone }, { text: g.levelText, bold: true },
+          ` утверждённой при регистрации этикетке (СГР ${g.number})`], margin: [0, 0, 0, 6] },
+        { table: { headerRows: 1, widths: [130, 62, "*"], body: [head(["Что сравнивалось", "Совпадение", "Подробно"], (i) => i === 1),
+          ...g.parts.map(([t, v, n]) => [cell(t), cell(v, { alignment: "right", bold: true }), cell(n, { fontSize: 8.5, color: hex("muted") })])] },
+          layout, margin: [0, 0, 0, 6] });
+      const fixOl = (xs) => ({ ol: xs.map((f) => ({ text: [f.text, f.insert && f.area === "section" ? { text: `\nТекст СГР: ${f.insert}`, fontSize: 8.5, color: hex("muted") } : ""],
+        margin: [0, 0, 0, 3] })), fontSize: 9.5, margin: [0, 0, 0, 6] });
+      if (g.fixes.length) content.push({ text: `Что поправить, чтобы этикетка совпадала с СГР (${g.fixes.length})`, style: "h3", headlineLevel: 1 }, fixOl(g.fixes));
+      if (g.minor.length) content.push({ text: `Другие отличия — по желанию, для полного совпадения (${g.minor.length})`, style: "h3", headlineLevel: 1 },
+        { ...fixOl(g.minor), color: hex("muted") });
+      if (g.rows.length) content.push({ text: `Отличия в составе (${g.rows.length})`, style: "h3", headlineLevel: 1 },
+        { table: { headerRows: 1, widths: ["*", "*", 100], body: [head(["По СГР", "На этикетке", "Итог"], () => false),
+          ...g.rows.map((r) => [cell(r.sgr, { fontSize: 8.5 }), cell(r.label, { fontSize: 8.5 }), cell(r.status, { fontSize: 8.5 })])] }, layout, margin: [0, 0, 0, 6] });
+      if (g.sgrComposition) content.push({ text: "Состав, как в СГР", style: "h3" }, { text: `Состав: ${g.sgrComposition}.`, fontSize: 9, margin: [0, 0, 0, 6] });
     }
     if (m.fixed) {
       content.push(h2("Черновик исправлений этикетки"), { text: [
@@ -296,6 +314,24 @@
       if (man.length) children.push(h3(`Нужно уточнить (${man.length})`), ...man.map((x) => bullet([run(x.title + ". ", { bold: true }), x.note])));
       const ok = rows(["ok"]);
       if (ok.length) children.push(p([run(`Проверено без замечаний (${ok.length}): `, { bold: true, color: COLORS.muted }), run(ok.map((x) => x.title).join("; ") + ".", { color: COLORS.muted, size: 18 })], { spacing: { before: 120 } }));
+    }
+    if (m.sgrLabel) {
+      const g = m.sgrLabel, tone = COLORS[g.tone === "info" ? "accent" : g.tone];
+      children.push(h2("Сверка с этикеткой из СГР"),
+        p([run(g.overall + "  ", { bold: true, size: 30, color: tone }), run(g.levelText, { bold: true }), run(` утверждённой при регистрации этикетке (СГР ${g.number})`)], { spacing: { after: 120 } }));
+      const W = [34, 16, 50];
+      children.push(table([[th("Что сравнивалось", W[0]), th("Совпадение", W[1], true), th("Подробно", W[2])],
+        ...g.parts.map(([t, v, n]) => [tc(t, { w: W[0] }), tc(run(v, { bold: true }), { w: W[1], align: AlignmentType.RIGHT }), tc(run(n, { size: 18, color: COLORS.muted }), { w: W[2] })])], W, true));
+      const fixPs = (xs, muted) => xs.map((f, i) => p([run(`${i + 1}. `, { color: COLORS.muted }), run(f.text, { color: muted ? COLORS.muted : undefined }),
+        ...(f.insert && f.area === "section" ? [run(` Текст СГР: ${f.insert}`, { size: 17, color: COLORS.muted })] : [])], { indent: { left: 300, hanging: 300 }, spacing: { after: 60 } }));
+      if (g.fixes.length) children.push(h3(`Что поправить, чтобы этикетка совпадала с СГР (${g.fixes.length})`), ...fixPs(g.fixes));
+      if (g.minor.length) children.push(h3(`Другие отличия — по желанию, для полного совпадения (${g.minor.length})`), ...fixPs(g.minor, true));
+      if (g.rows.length) {
+        const V = [38, 38, 24];
+        children.push(h3(`Отличия в составе (${g.rows.length})`), table([[th("По СГР", V[0]), th("На этикетке", V[1]), th("Итог", V[2])],
+          ...g.rows.map((r) => [tc(run(r.sgr, { size: 18 }), { w: V[0] }), tc(run(r.label, { size: 18 }), { w: V[1] }), tc(run(r.status, { size: 18 }), { w: V[2] })])], V, true));
+      }
+      if (g.sgrComposition) children.push(h3("Состав, как в СГР"), p(run(`Состав: ${g.sgrComposition}.`, { size: 19 })));
     }
     if (m.fixed) {
       children.push(h2("Черновик исправлений этикетки"),

@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-15.3";
-  const APP_BUILD = "21035cfd2bb2";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-15.4";
+  const APP_BUILD = "b48fdc21fe8d";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1755,12 +1755,99 @@
         row("Продукция", (d.NAME_PROD || "").trim()), row("Изготовитель", d.FIRMMADE_NAME), row("Получатель", d.FIRMGET_NAME)),
       el("div", { class: "reg-actions" }, el("a", { class: "btn ghost small", href: st.record.card_url, target: "_blank", rel: "noopener" }, "Запись в реестре ↗")),
       ...(() => {
-        const diffs = st.findings.filter((f) => f.level !== "ok" && f.code !== "sgr_registry_status");
+        // сверка этикетки по составу и разделам — в своей карточке ниже (sgrLabelCard)
+        const diffs = st.findings.filter((f) => f.level !== "ok" && f.code !== "sgr_registry_status" && !f.code.startsWith("sgr_label_"));
         return diffs.length
-          ? [el("p", { class: "reg-sub" }, "Сверка с утверждённой при регистрации этикеткой:"), el("ul", { class: "label-list" }, ...diffs.map((f) =>
+          ? [el("p", { class: "reg-sub" }, "Сверка с записью реестра:"), el("ul", { class: "label-list" }, ...diffs.map((f) =>
               el("li", { class: "lv-" + f.level }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message))))]
-          : [el("p", { class: "hint" }, "Название, изготовитель, получатель и состав совпадают с утверждённой при регистрации этикеткой.")];
+          : [el("p", { class: "hint" }, "Название, изготовитель, получатель и действующие вещества совпадают с записью реестра.")];
       })())];
+  }
+
+  // ---------- этикетка ↔ утверждённая при регистрации (DOC_LABEL): проценты, расхождения, что поправить ----------
+  const SGR_TONE = { full: "ok", mostly: "info", partial: "warning", low: "critical" };
+  const SGR_ROW = { same: ["совпадает", "ok"], wording: ["другая запись", "info"], covered: ["по составляющим", "info"],
+    spelling: ["опечатка", "warning"], partial: ["неполное название", "warning"], partialLabel: ["уточнено", "info"],
+    missing: ["нет на этикетке", "critical"], extra: ["нет в СГР", "warning"] };
+  const SGR_SEC = { same: ["совпадает", "ok"], close: ["почти совпадает", "info"], differs: ["отличается", "warning"],
+    missing: ["нет на этикетке", "critical"], manual: ["проверьте", "info"] };
+  const sgrPct = (x) => `${Math.floor(x * 100 + 0.5)}%`;
+  const rowKind = (r) => (r.status === "partial" && r.longer === "label" ? "partialLabel" : r.status);
+  /** Сводка сверки с СГР: проценты и подписи (для карточки и отчёта). */
+  function sgrSummary(d) {
+    const c = d.composition, phr = d.phrases || [], secs = d.sections || [];
+    const okSec = secs.filter((x) => x.status === "same" || x.status === "close").length + phr.filter((x) => x.found).length;
+    return [
+      c ? ["Состав", c.score, `${c.sgrCount - c.counts.missing} из ${c.sgrCount} компонентов СГР есть на этикетке` +
+        (c.counts.extra ? `; лишних — ${c.counts.extra}` : "") + (c.counts.spelling + c.counts.partial ? `; написано иначе — ${c.counts.spelling + c.counts.partial}` : "")]
+        : ["Состав", null, d.compositionMissing ? "на этикетке не найден перечень «Состав:»" : "в СГР нет перечня состава"],
+      c ? ["Порядок компонентов", c.order, c.moved.length ? `не на своём месте — ${c.moved.length}` : "как в СГР"] : null,
+      secs.length + phr.length ? ["Разделы и фразы этикетки", d.sectionScore, `совпадают ${okSec} из ${secs.length + phr.length}`] : null,
+    ].filter(Boolean);
+  }
+  /** Для отчёта (PDF, Word, текст): итог, что поправить, отличия по составу, состав по СГР. */
+  function sgrLabelFact(st = regState && regState.report === report ? regState : null) {
+    if (!st || st.status !== "found" || !st.labelDiff) return null;
+    const d = st.labelDiff, c = d.composition;
+    return { number: st.record.data.NUMB_DOC, overall: sgrPct(d.overall), levelText: d.levelText, tone: SGR_TONE[d.level],
+      parts: sgrSummary(d).map(([t, v, note]) => [t, v == null ? "—" : sgrPct(v), note]),
+      fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
+      rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
+        status: SGR_ROW[rowKind(r)][0] + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
+      sgrComposition: c ? c.sgrText : "" };
+  }
+  /** Карточка «Этикетка и СГР»: насколько этикетка совпадает с утверждённой, где расхождения и что поправить. */
+  function sgrLabelCard() {
+    const st = regState;
+    if (!st || st.report !== report || st.status !== "found" || !st.labelDiff) return null;
+    const d = st.labelDiff, c = d.composition, tone = SGR_TONE[d.level];
+    const chip = ([t, k]) => el("span", { class: "sgr-chip sgr-" + k }, t);
+    const bar = ([title, v, note]) => el("div", { class: "sgr-bar sgr-" + (v == null ? "info" : v >= 0.97 ? "ok" : v >= 0.85 ? "info" : v >= 0.6 ? "warning" : "critical") },
+      el("span", {}, title), el("b", {}, v == null ? "—" : sgrPct(v)),
+      el("span", { class: "sgr-meter", "aria-hidden": "true" }, el("i", { style: `width:${v == null ? 0 : Math.round(v * 100)}%` })),
+      el("small", {}, note));
+    const fixes = d.fixes, must = fixes.filter((f) => f.level === "warning"), minor = fixes.filter((f) => f.level !== "warning");
+    const fixList = (xs) => el("ol", { class: "label-list sgr-fixes" }, ...xs.map((f) => el("li", { class: "lv-" + f.level },
+      el("span", { class: "dot", "aria-hidden": "true" }),
+      el("span", {}, f.text, f.insert && f.area === "section" ? el("small", {}, "Текст СГР: ", f.insert) : null))));
+    const copyBtn = (text, label) => el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+      try { await navigator.clipboard.writeText(text); e.target.textContent = "Скопировано"; } catch { e.target.textContent = "Не удалось скопировать"; } } }, label);
+    const marked = (ops, keep) => ops.filter((o) => o.t === "same" || o.t === keep).flatMap((o, i) => [i ? " " : "",
+      o.t === "same" ? o.text : el("mark", { class: keep === "del" ? "sgr-del" : "sgr-ins" }, o.text)]);
+    const nodes = [el("h3", { class: "grp-title", id: "sec-sgrlabel", tabindex: "-1" }, "Этикетка и СГР: сверка")];
+    nodes.push(el("div", { class: "sgr-cmp" },
+      el("div", { class: "sgr-head sgr-" + tone },
+        el("div", { class: "sgr-pct" }, sgrPct(d.overall)),
+        el("div", {}, el("b", {}, d.levelText.charAt(0).toUpperCase() + d.levelText.slice(1)),
+          el("p", { class: "hint" }, `утверждённой при регистрации этикетке (СГР ${st.record.data.NUMB_DOC}): состав, порядок компонентов, разделы`))),
+      el("div", { class: "sgr-bars" }, ...sgrSummary(d).map(bar)),
+      fixes.length ? el("div", {},
+        ...(must.length ? [el("p", { class: "reg-sub" }, `Что поправить, чтобы этикетка совпадала с СГР (${must.length})`), fixList(must)]
+          : [el("p", { class: "hint" }, "Обязательных исправлений нет.")]),
+        minor.length ? el("details", { class: "sgr-minor" }, el("summary", {}, `Другие отличия — по желанию, для полного совпадения (${minor.length})`), fixList(minor)) : null)
+        : el("p", { class: "hint" }, "Отличий от утверждённой этикетки не найдено."),
+      c ? el("details", { class: "sgr-det" }, el("summary", {}, `Состав по компонентам (${c.rows.length})`),
+        el("ul", { class: "sgr-rows" }, ...c.rows.map((r) => el("li", { class: "d" + r.depth },
+          el("div", {}, el("span", { class: "sgr-nm" }, r.sgr || r.label),
+            r.status === "extra" ? el("small", {}, "есть только на этикетке")
+              : r.label && r.label !== r.sgr ? el("small", {}, "на этикетке: ", r.label) : null,
+            r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null),
+          chip(SGR_ROW[rowKind(r)])))),
+        c.moved.length ? el("p", { class: "hint" }, "Не на своём месте: " + c.moved.map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ")) : null) : null,
+      d.sections.length || d.phrases.length ? el("details", { class: "sgr-det" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
+        el("ul", { class: "sgr-rows" },
+          ...d.sections.map((x) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, x.title),
+            ...(x.status === "same" ? []
+              : x.diff ? [el("small", {}, "СГР: ", ...marked(x.diff, "del")), el("small", {}, "Этикетка: ", ...marked(x.diff, "ins"))]
+              : [el("small", {}, "СГР: ", x.sgr), el("small", {}, "Этикетка: ", x.label || "—")]),
+            x.note ? el("small", {}, x.note) : null), chip(SGR_SEC[x.status]))),
+          ...d.phrases.map((x) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, `«${x.text}»`), el("small", {}, "фраза из СГР")),
+            chip(x.found ? SGR_SEC.same : SGR_SEC.missing)))),
+        el("p", { class: "hint" }, el("mark", { class: "sgr-del" }, "Выделено"), " в тексте СГР — нет на этикетке; ", el("mark", { class: "sgr-ins" }, "выделено"), " на этикетке — нет в СГР.")) : null,
+      c ? el("details", { class: "sgr-det" }, el("summary", {}, "Состав, как в СГР"),
+        el("p", { class: "sgr-quote" }, c.sgrText), el("div", { class: "reg-actions" }, copyBtn(`Состав: ${c.sgrText}.`, "Скопировать состав"))) : null,
+      el("p", { class: "hint" }, "Сравнение по тексту: «другая запись» — то же вещество, записанное иначе (допустимо). Решение о расхождениях принимает специалист.")));
+    return nodes;
   }
 
   const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
@@ -2055,6 +2142,8 @@
     nodes.push(...labelSection(r, by.label.filter((f) => !lcIds.has(f.code))));
     const reg = registryCard();
     if (reg) nodes.push(...reg);
+    const sgrL = sgrLabelCard();
+    if (sgrL) nodes.push(...sgrL);
     if (currentAI) nodes.push(aiCard(currentAI));
     if (restDoses.length) {
       const maybe = restDoses.filter((n) => BadEngine.overState(n) === "maybe").length;
@@ -2104,7 +2193,7 @@
     if (st.status === "manual" || st.status === "error") return `${st.number || "—"} — сверка с реестром не выполнялась`;
     return null;
   };
-  const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(),
+  const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
     perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, labelTypos),
     textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts() });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
@@ -2207,6 +2296,17 @@
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
     const out = [BadEngine.toMarkdown(report)];
+    const sl = sgrLabelFact();
+    if (sl) {
+      out.push("", "## Сверка с этикеткой из СГР", "", `**${sl.overall}** — ${sl.levelText} утверждённой при регистрации этикетке (СГР ${sl.number})`, "",
+        ...sl.parts.map(([t, v, n]) => `- ${t}: **${v}** — ${n}`));
+      const items = (xs) => xs.map((f, i) => `${i + 1}. ${f.text}${f.insert && f.area === "section" ? `  \n   _Текст СГР: ${f.insert}_` : ""}`);
+      if (sl.fixes.length) out.push("", "### Что поправить, чтобы этикетка совпадала с СГР", "", ...items(sl.fixes));
+      if (sl.minor.length) out.push("", "### Другие отличия — по желанию, для полного совпадения", "", ...items(sl.minor));
+      if (sl.rows.length) out.push("", "### Отличия в составе", "", "| По СГР | На этикетке | Итог |", "|---|---|---|",
+        ...sl.rows.map((r) => `| ${r.sgr.replace(/\|/g, "/")} | ${r.label.replace(/\|/g, "/")} | ${r.status} |`));
+      if (sl.sgrComposition) out.push("", "### Состав, как в СГР", "", `Состав: ${sl.sgrComposition}.`);
+    }
     const fx = fixedFor(report, lastProduct, labelTypos);
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
@@ -2488,7 +2588,7 @@
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
-    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, deliver,
+    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey, ownKey,
