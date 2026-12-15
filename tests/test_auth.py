@@ -143,6 +143,8 @@ def test_site_closed_without_login(site):
     assert status == 401 and b'action="login"' in body and h["cache-control"] == "no-store"
     assert h["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in h["content-security-policy"]
     assert "text/html" in h["content-type"] and b"<script>" not in body                        # без встроенных скриптов (CSP)
+    # с этой страницы сайт добавляют на экран «Домой»: имя под значком — как в манифесте, не «Вход — …»
+    assert 'name="apple-mobile-web-app-title" content="Анализ БАД"'.encode() in body and b'rel="apple-touch-icon"' in body
     assert call(site, "/index.html")[0] == 401
     status, _, body = call(site, "/api/registry?q=1")
     assert status == 401 and json.loads(body)["login"] is True

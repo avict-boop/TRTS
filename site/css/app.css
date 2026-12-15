@@ -191,6 +191,12 @@ textarea:focus, input:focus, select:focus { outline: none; border-color: var(--a
 }
 @media (max-width: 520px) {
 .actions.bar { margin: 18px -16px -16px; padding: 10px 16px; border-radius: 0 0 16px 16px; }
+/* телефон: главная кнопка не сжимается в две строки — не помещается рядом с другими, занимает свою строку */
+.actions.bar .btn.primary { min-width: fit-content; }
+}
+/* самые узкие телефоны (320 px, первый iPhone SE): кнопки компактнее, чтобы вторые кнопки шага помещались в один ряд */
+@media (max-width: 359px) {
+.actions.bar .btn { font-size: 15px; padding-left: 12px; padding-right: 12px; }
 }
 .restart-row { margin: 22px 0 0; text-align: center; }
 

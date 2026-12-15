@@ -197,6 +197,7 @@ def login_page(message: str = "", next_path: str = "/") -> bytes:
 <meta name="theme-color" content="#0c1119" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Анализ БАД">
 <link rel="icon" href="icons/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="css/palettes.css">
@@ -211,7 +212,7 @@ def login_page(message: str = "", next_path: str = "/") -> bytes:
     <p class="login-sub">Введите пароль. На этом устройстве его спросят только один раз.</p>
     {msg}
     <label for="password">Пароль</label>
-    <input type="password" id="password" name="password" autocomplete="current-password" required autofocus maxlength="{MAX_PASSWORD}">
+    <input type="password" id="password" name="password" autocomplete="current-password" enterkeyhint="go" required autofocus maxlength="{MAX_PASSWORD}">
     <input type="hidden" name="next" value="{html.escape(next_path)}">
     <button type="submit">Войти</button>
   </form>
