@@ -23,7 +23,7 @@ from pathlib import Path
 
 log = logging.getLogger("bad_checker.vision")
 _RULES = json.loads((Path(__file__).parent / "data" / "rules.json").read_text(encoding="utf-8"))["ai_ocr"]
-TIMEOUT = 180
+TIMEOUT = 900       # без лимита длины ответ модели может быть долгим
 
 
 class VisionError(RuntimeError):
@@ -70,7 +70,7 @@ def image_to_text_ai(source: str | Path | bytes, model: str | None = None, api_k
     model = model or default_model()
     base = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
     body = {
-        "model": model, "temperature": 0, "max_tokens": _RULES["max_tokens"],
+        "model": model, "temperature": 0,          # max_tokens не задан: своего лимита длины ответа нет
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": _RULES["prompt"]},
             {"type": "image_url", "image_url": {"url": _image_data_url(source)}},

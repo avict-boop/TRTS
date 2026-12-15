@@ -18,7 +18,7 @@ from . import auth
 log = logging.getLogger("bad_checker.aiproxy")
 UPSTREAM = "https://openrouter.ai/api/v1"
 MAX_BODY = 40 * 1024 * 1024       # несколько фото сторон упаковки в одном запросе
-TIMEOUT = 300
+TIMEOUT = 900                     # длинный ответ модели без лимита длины
 
 
 def _key() -> str:
@@ -59,11 +59,16 @@ def chat(body: bytes, referer: str = "") -> tuple[int, bytes]:
     except (urllib.error.URLError, OSError) as e:
         log.warning("OpenRouter недоступен: %s", e)
         return _error(502, f"OpenRouter недоступен с сервера: {getattr(e, 'reason', e)}")
-    cost = None
+    cost = tokens = finish = None
     try:
-        cost = (json.loads(out).get("usage") or {}).get("cost")
-    except (ValueError, AttributeError):
+        data = json.loads(out)
+        usage = data.get("usage") or {}
+        cost, tokens = usage.get("cost"), usage.get("completion_tokens")
+        finish = ((data.get("choices") or [{}])[0] or {}).get("finish_reason")
+    except (ValueError, AttributeError, TypeError, IndexError):
         pass
-    log.info("ИИ через сервер: модель %s, запрос %d КБ, HTTP %d за %.1f с, стоимость $%s",
-             req.get("model"), len(body) // 1024, status, time.time() - t0, cost if cost is not None else "?")
+    # ответ, обрезанный по max_tokens (finish_reason «length»), — частая причина «ответ не в формате JSON»
+    log.info("ИИ через сервер: модель %s, запрос %d КБ, HTTP %d за %.1f с, стоимость $%s, ответ %s ток. из %s, завершение: %s",
+             req.get("model"), len(body) // 1024, status, time.time() - t0, cost if cost is not None else "?",
+             tokens if tokens is not None else "?", req.get("max_tokens") or "предела модели", finish or "?")
     return status, out

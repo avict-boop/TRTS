@@ -13,7 +13,7 @@
     const content = [{ type: "text", text: cfg.prompt + (tilesNote ? "\n\n" + tilesNote : "") }];
     for (const t of texts) content.push({ type: "text", text: "Текст этикетки (из файла или вставлен пользователем):\n" + t });
     for (const url of images) content.push({ type: "image_url", image_url: { url } });
-    const body = { model, temperature: 0, max_tokens: cfg.max_tokens, messages: [{ role: "user", content }] };
+    const body = { model, temperature: 0, ...(cfg.max_tokens ? { max_tokens: cfg.max_tokens } : {}), messages: [{ role: "user", content }] };
     if (strict) body.response_format = { type: "json_schema", json_schema: { name: "bad_label", strict: true, schema: cfg.schema } };
     else body.messages[0].content[0].text += "\n\nОтветь ТОЛЬКО JSON-объектом по этой схеме, без пояснений:\n" + JSON.stringify(cfg.schema);
     return body;

@@ -175,6 +175,7 @@
           ...(a.summary ? [{ text: a.summary, fontSize: 9.5, margin: [0, 0, 0, 4] }] : []),
           ...(a.agreement.total ? [{ text: `Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
             (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", ...muted, margin: [0, 0, 0, 4] }] : []),
+          ...(a.truncated ? [{ text: "Ответ ИИ оборвался — показана только полученная часть.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.unverified ? [{ text: `В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []));
         if (a.falseAlarms.length) content.push({ text: `Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] },
           ol(a.falseAlarms.map((f) => ({ text: [`${f.text}`, f.comment ? { text: `\nИИ: ${f.comment}`, ...muted } : ""], margin: [0, 0, 0, 3] }))));
@@ -362,6 +363,7 @@
         if (a.summary) children.push(p(run(a.summary, { size: 19 }), { spacing: { after: 80 } }));
         if (a.agreement.total) children.push(p(run(`Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
           (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", { size: 18, color: COLORS.muted }), { spacing: { after: 80 } }));
+        if (a.truncated) children.push(p(run("Ответ ИИ оборвался — показана только полученная часть.", { size: 18, color: COLORS.warning })));
         if (a.unverified) children.push(p(run(`В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, { size: 18, color: COLORS.warning })));
         if (a.falseAlarms.length) children.push(sub(`Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`),
           ...num(a.falseAlarms.map((f) => [run(f.text), ...(f.comment ? [run(` ИИ: ${f.comment}`, { size: 17, color: COLORS.muted })] : [])])));

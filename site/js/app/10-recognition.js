@@ -205,7 +205,8 @@
   // Полный список OpenRouter — около 800 КБ. Загружаем его, только когда ИИ через OpenRouter действительно нужен:
   // ключ уже введён, или пользователь открыл выбор модели. Храним только модели с изображениями (несколько КБ) сутки.
   let modelsLoad = null;
-  const modelsCache = () => { const c = store.get("aiModels", null); return c && Array.isArray(c.list) ? c : null; };
+  // v2 — с пределом длины ответа модели (maxOut); старый список без него обновляется
+  const modelsCache = () => { const c = store.get("aiModels", null); return c && c.v === 2 && Array.isArray(c.list) ? c : null; };
   const modelsStale = () => { const c = modelsCache(); return !c || !c.list.length || Date.now() - c.t > 864e5; };
   function initModels() {
     fillModels(modelsCache()?.list || []);
@@ -220,14 +221,36 @@
         const res = await fetch(`${OPENROUTER}/models`);
         const all = (await res.json()).data || [];
         const models = all.filter((m) => (m.architecture?.input_modalities || []).includes("image") && !m.id.endsWith(":batch"))
-          .map((m) => ({ id: m.id, name: m.name, created: m.created, pricing: m.pricing ? { prompt: +m.pricing.prompt, completion: +m.pricing.completion } : null }));
-        store.set("aiModels", { t: Date.now(), list: models });
+          .map((m) => ({ id: m.id, name: m.name, created: m.created, pricing: m.pricing ? { prompt: +m.pricing.prompt, completion: +m.pricing.completion } : null,
+            maxOut: (m.top_provider && m.top_provider.max_completion_tokens) || null }));
+        store.set("aiModels", { v: 2, t: Date.now(), list: models });
         dbg(`OpenRouter: ${all.length} моделей, с поддержкой изображений ${models.length} (${Math.round(performance.now() - t)} мс), сохранено на сутки`);
         fillModels(models);
       } catch (e) {
         dbg(`Список моделей OpenRouter не загрузился: ${e.message}`, "warn");
       } finally { modelsLoad = null; }
     })());
+  }
+  /** Предел длины ответа модели (токенов) из списка OpenRouter; null — неизвестен (тогда max_tokens не передаётся). */
+  async function modelMaxOut(model) {
+    if (modelsStale()) await Promise.race([loadModels(), new Promise((r) => setTimeout(r, 5000))]);
+    const m = (modelsCache()?.list || []).find((x) => x.id === model);
+    return (m && m.maxOut) || null;
+  }
+  /** Запрос к ИИ без своего лимита длины ответа: предел — только у самой модели (если известен; иначе max_tokens не передаётся).
+      make() → тело запроса. OpenRouter заранее проверяет, хватит ли денег на ответ такой длины; если нет
+      («…can only afford 15000») — повтор с доступным пределом. → { res, data, text, ms, maxTokens }. */
+  async function postAINoLimit(key, make, model) {
+    let max = await modelMaxOut(model).catch(() => null);
+    const body = () => { const b = make(); delete b.max_tokens; return max ? { ...b, max_tokens: max } : b; };
+    let r = await postAI(key, body());
+    const afford = r.res.status === 402 && /afford\s+(\d+)/i.exec(r.text);
+    if (afford && +afford[1] >= 1000 && +afford[1] < (max || Infinity)) {
+      dbg(`На счёте OpenRouter хватает на ответ до ${afford[1]} токенов — повторяю с этим пределом`, "warn");
+      max = +afford[1];
+      r = await postAI(key, body());
+    }
+    return Object.assign(r, { maxTokens: max });
   }
   function fillModels(list) {
     const cfg = RULES.ai_ocr, sel = $("ai-model");
@@ -329,19 +352,11 @@
   async function callAI(key, model, image, status) {
     status.textContent = "Распознаю с помощью ИИ… (обычно 5–20 секунд)";
     dbg(`=== Распознавание ИИ: модель ${model} ===`);
-    const t = performance.now();
-    let res;
-    try {
-      res = await aiFetch(key, JSON.stringify({ model, temperature: 0, max_tokens: RULES.ai_ocr.max_tokens, messages: [{ role: "user", content: [
-          { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
-          ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }));
-    } catch (e) {
-      throw new Error(`OpenRouter недоступен: ${e.message}. Проверьте интернет и повторите.`);
-    }
-    const bodyText = await res.text();
-    dbg(`OpenRouter: HTTP ${res.status} за ${Math.round(performance.now() - t)} мс`);
-    let data = null;
-    try { data = JSON.parse(bodyText); } catch { /* не JSON */ }
+    const r = await postAINoLimit(key, () => ({ model, temperature: 0, messages: [{ role: "user", content: [
+        { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
+        ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }), model);
+    const res = r.res, bodyText = r.text, data = r.data;
+    dbg(`OpenRouter: HTTP ${res.status} за ${r.ms} мс, предел ответа ${r.maxTokens || "модели"}`);
     if (!res.ok || !data || data.error) {
       dbg(`Ответ OpenRouter с ошибкой: ${bodyText.slice(0, 600)}`, "error");
       throw new Error(aiErrorText(res, data, key));
@@ -396,29 +411,18 @@
     dbg(`=== ИИ: анкета v${cfg.version}, модель ${model}; изображений ${images.length} (${log.request.images.map((i) => `${i.file}: ${i.size_kb}→${i.sent_kb} КБ${i.parts > 1 ? `, ${i.parts} частей` : ""}${i.cropped ? ", обрезка" : ""}`).join("; ") || "—"}), текстов ${texts.length} ===`);
     status.textContent = sides ? `ИИ читает упаковку (${files.length} фото) и заполняет анкету… (обычно 30–90 секунд)`
       : "ИИ читает этикетку и заполняет анкету… (обычно 10–30 секунд)";
-    // упаковка — текст всех сторон: ответ длиннее, лимит выше
-    let maxTokens = sides ? cfg.max_tokens_package || 20000 : cfg.max_tokens;
+    // своего лимита длины ответа нет — только предел самой модели
     let strict = true;
-    const make = () => Object.assign(BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict), { max_tokens: maxTokens });
-    let body = make();
-    log.request.strict_schema = true; log.request.max_tokens = maxTokens;
-    let r = await postAI(key, body);
+    const make = () => BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict);
+    log.request.strict_schema = true;
+    let r = await postAINoLimit(key, make, model);
     if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
       dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
-      strict = false; body = make();
+      strict = false;
       log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
-      r = await postAI(key, body);
+      r = await postAINoLimit(key, make, model);
     }
-    // ответ обрезан по лимиту — один повтор с большим лимитом (иначе JSON анкеты не закончен)
-    const fin = (x) => x.data && x.data.choices && x.data.choices[0] && x.data.choices[0].finish_reason;
-    if (r.res.ok && fin(r) === "length" && maxTokens < (cfg.max_tokens_retry || 32000)) {
-      const was = maxTokens;
-      maxTokens = Math.min(cfg.max_tokens_retry || 32000, maxTokens * 2);
-      dbg(`ИИ: ответ обрезан по лимиту ${was} токенов — повторяю с лимитом ${maxTokens}`, "warn");
-      status.textContent = "Ответ ИИ оказался длинным — повторяю запрос с большим лимитом…";
-      log.request.retry_max_tokens = maxTokens;
-      r = await postAI(key, make());
-    }
+    log.request.max_tokens = r.maxTokens || "предел модели";
     const u = (r.data && r.data.usage) || {};
     log.response = { http: r.res.status, ms: r.ms, model: r.data && r.data.model, provider: r.data && r.data.provider,
       finish_reason: r.data && r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason,
@@ -432,7 +436,7 @@
     const content = r.data.choices?.[0]?.message?.content || "";
     log.response.raw = content;
     dbg(`ИИ: сырой ответ (${content.length} символов):\n${content}`);
-    if (log.response.finish_reason === "length") dbg("ИИ: ответ обрезан по лимиту токенов (max_tokens) — анкета может быть неполной", "warn");
+    if (log.response.finish_reason === "length") dbg("ИИ: ответ оборвался по пределу длины модели — анкета может быть неполной", "warn");
     const parsed = BadAIExtract.parseReply(content);
     if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
     if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");

@@ -34,7 +34,8 @@ def walk(node, path="schema"):
 
 
 def test_config_and_strict_schema():
-    assert CFG["version"] and CFG["max_tokens"] >= 4000 and len(CFG["prompt"]) > 1000
+    # своего лимита длины ответа нет: длинный ответ на русском обрывался на 6000 токенах — «ответ не в формате JSON»
+    assert CFG["version"] and "max_tokens" not in CFG and len(CFG["prompt"]) > 1000
     objs = list(walk(CFG["schema"]))
     assert len(objs) == 6
     for path, o in objs:
@@ -58,7 +59,7 @@ def test_request():
     assert props["composition"]["properties"]["status"]["enum"] == consts["SECTION_STATUS"]
     assert props["program_findings"]["items"]["properties"]["verdict"]["enum"] == consts["VERDICT"]
     r = strict["request"]
-    assert r["model"] == "test/model" and r["temperature"] == 0 and r["max_tokens"] == CFG["max_tokens"]
+    assert r["model"] == "test/model" and r["temperature"] == 0 and "max_tokens" not in r
     assert r["response_format"]["json_schema"]["name"] == "sgr_label_compare" and r["response_format"]["json_schema"]["strict"] is True
     text = r["messages"][0]["content"]
     assert text.startswith(CFG["prompt"])
@@ -137,3 +138,33 @@ def test_normalize_untrusted_reply():
     m = e["normalized"]
     assert m["overall"] is None and m["level"] is None and m["sections"] == [] and m["findings"] == [] and m["agreement"]["unrated"] == 18
     assert s["normalized"]["overall"] == 74 and s["normalized"]["level"] == "partial"
+
+
+def test_parse_truncated_reply():
+    """Ответ, оборванный по длине: показывается полученная часть — только целые значения; ответ целиком — как есть."""
+    full = json.dumps({k: v for k, v in REPLY.items() if k != "_comment"}, ensure_ascii=False, indent=1)
+    cuts = list(range(20, len(full), 37))
+    cases = [{"parse": full}, {"parse": "```json\n" + full + "\n```"}, {"parse": "Вот ответ: " + full + " Готово."},
+             {"parse": "не JSON вовсе"}, {"parse": '{"overall": 7'}]
+    cases += [{"parse": full[:n], "finish": "length"} for n in cuts]
+    (whole, fenced, wrapped, junk, tiny, *parts), _ = run(cases)
+    assert whole["truncated"] is False and whole["data"]["overall"] == 82
+    assert fenced["data"]["overall"] == 82 and wrapped["data"]["overall"] == 82 and not wrapped["truncated"]
+    assert "error" in junk and "error" in tiny
+    ok = [p for p in parts if "data" in p]
+    assert len(ok) >= len(parts) - 3                                   # почти любой обрыв даёт часть ответа
+    for p in ok:
+        d = p["data"]
+        assert p["truncated"] is True and d["overall"] == 82
+        for s in d.get("sections", []):                              # элементы — только целые
+            assert set(s) == {"title", "status", "sgr", "label", "comment"}
+        for f in d.get("program_findings", []):
+            assert set(f) == {"id", "verdict", "comment"}
+        if "composition" in d:                                        # «состав» — только целиком
+            assert set(d["composition"]) == {"status", "missing", "extra", "different", "order", "comment"}
+    # обрыв в конце: всё, кроме последних исправлений
+    last = parts[-1]["data"]
+    assert len(last["program_findings"]) == 18 and 0 < len(last["fixes"]) <= 7
+    # после разбора — пометка «оборвался» в итоге
+    (c,), _ = run([{"reply": last}])
+    assert c["normalized"]["truncated"] is False                       # normalize помечает, только если передано truncated

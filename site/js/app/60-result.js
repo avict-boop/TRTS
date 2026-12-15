@@ -186,19 +186,21 @@
     dbg(`=== ИИ: сверка с СГР ${st.record.data.NUMB_DOC} v${cfg.version}, модель ${model}, замечаний программы ${st.labelDiff.fixes.length} ===`);
     let next;
     try {
-      let r = await postAI(key, BadSgrAI.buildRequest(cfg, { ...args, strict: true }));
+      // своего лимита длины ответа нет — только предел самой модели (postAINoLimit)
+      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAI(key, BadSgrAI.buildRequest(cfg, { ...args, strict: false }));
+        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model);
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
-      const content = (r.data.choices && r.data.choices[0] && r.data.choices[0].message && r.data.choices[0].message.content) || "";
-      const cost = r.data.usage ? r.data.usage.cost : null;
-      dbg(`Сверка с СГР (ИИ): HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 3000)}`);
-      const parsed = BadAIExtract.parseReply(content);
-      if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
-      const data = BadSgrAI.normalize(parsed.data, args);
+      const ch = (r.data.choices && r.data.choices[0]) || {}, content = (ch.message && ch.message.content) || "";
+      const cost = r.data.usage ? r.data.usage.cost : null, out = r.data.usage ? r.data.usage.completion_tokens : null;
+      dbg(`Сверка с СГР (ИИ): HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}, ответ ${out ?? "?"} ток., завершение: ${ch.finish_reason || "?"}; ответ: ${content.slice(0, 3000)}`);
+      const parsed = BadSgrAI.parseReply(content, ch.finish_reason);
+      if (!parsed.data) throw new Error(parsed.error);
+      if (parsed.truncated) dbg("Ответ ИИ оборвался — показана полученная часть", "warn");
+      const data = BadSgrAI.normalize(parsed.data, { ...args, truncated: parsed.truncated });
       if (data.overall == null && !data.sections.length && !data.findings.length) throw new Error("ИИ не дал оценки — повторите");
       next = { st, data, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
@@ -226,7 +228,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     const head = el("p", { class: "reg-sub", id: "sgr-ai-h", tabindex: "-1" }, "Сверка ИИ — по смыслу");
     const btn = (label) => el("button", { type: "button", class: "btn ghost small", onclick: runAISgrCheck,
-      title: "ИИ сравнит этикетку с утверждённой по смыслу и проверит замечания программы (OpenRouter, около $0,05–0,10)" }, label);
+      title: "ИИ сравнит этикетку с утверждённой по смыслу и проверит замечания программы (OpenRouter, около $0,05–0,15)" }, label);
     if (ai && ai.busy) return el("div", { class: "sgr-ai" }, head,
       el("p", { class: "hint", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), " ИИ сравнивает этикетку с утверждённой… обычно 20–60 секунд"));
     if (!x) return el("div", { class: "sgr-ai" }, head,
@@ -253,6 +255,7 @@
       x.summary ? el("p", { class: "sgr-quote" }, x.summary) : null,
       ag.total ? el("p", { class: "hint" }, `Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
+      x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -276,7 +279,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
     return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
-      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes,
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated,
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
       sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
@@ -436,15 +439,15 @@
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const cfg = RULES.ai_textcheck, model = $("ai-model").value || RULES.ai_ocr.default_model;
     aiText = { busy: true }; refreshFixedBox();
-    const body = (strict) => ({ model, temperature: 0, max_tokens: cfg.max_tokens,
+    const body = (strict) => ({ model, temperature: 0,
       messages: [{ role: "user", content: cfg.prompt + (strict ? "" : "\n\nОтветь ТОЛЬКО JSON-объектом по схеме:\n" + JSON.stringify(cfg.schema)) + "\n\nТекст этикетки:\n" + text }],
       ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "label_text_check", strict: true, schema: cfg.schema } } } : {}) });
     dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
     try {
-      let r = await postAI(key, body(true));
+      let r = await postAINoLimit(key, () => body(true), model);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAI(key, body(false));
+        r = await postAINoLimit(key, () => body(false), model);
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);

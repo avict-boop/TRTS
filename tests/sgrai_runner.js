@@ -1,5 +1,5 @@
 // Сверка с СГР с помощью ИИ (site/js/sgrai.js) без сети: запрос к модели и проверка ответа.
-// stdin — кейсы { num?, label?, reply?, strict?, model? }, stdout — { request, normalized } по каждому.
+// stdin — кейсы { num?, label?, reply?, strict?, model? } → { request, normalized }; { parse, finish } → разбор ответа.
 const fs = require("fs"), path = require("path");
 const SL = require("../site/js/sgrlabel.js"), A = require("../site/js/sgrai.js");
 const fix = (n) => path.join(__dirname, "fixtures", n);
@@ -10,6 +10,8 @@ const LABEL = fs.readFileSync(fix("proceive_ai.txt"), "utf8");
 const REPLY = JSON.parse(fs.readFileSync(fix("ai_sgr_compare_proceive.json"), "utf8"));
 const out = [];
 for (const c of JSON.parse(fs.readFileSync(0, "utf8"))) {
+  // разбор ответа: { parse: текст, finish } → { data, truncated } | { error }
+  if (c.parse !== undefined) { out.push(A.parseReply(c.parse, c.finish)); continue; }
   const record = c.num ? real.find((e) => e.data.NUMB_DOC === c.num) : proceive;
   const labelText = c.label != null ? c.label : LABEL, d = record.data;
   const diff = SL.compare(d.DOC_LABEL, labelText, { useArea: d.DOC_USEAREA });

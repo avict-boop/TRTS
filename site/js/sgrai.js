@@ -14,12 +14,10 @@
   const VERDICT = ["confirmed", "false_alarm", "unsure"];
   const PRIORITY = ["must", "optional"];
   const LEVELS = [[97, "full", "полностью соответствует"], [85, "mostly", "в основном соответствует"], [60, "partial", "частично соответствует"], [0, "low", "существенно отличается"]];
-  const MAX_TEXT = 12000, MAX_FINDINGS = 60;
 
   const SgrLabel = () => (typeof BadSgrLabel !== "undefined" ? BadSgrLabel : typeof require === "function" ? require("./sgrlabel.js") : null);
   // служебная разметка реестра в полях организаций: «[_НАЧАЛО_][_ОГРН_:_…_]», «(далее согласно приложению)»
   const org = (v) => String(v || "").replace(/\[_[^\]]*_\]/g, " ").replace(/\(\s*далее\s+согласно\s+приложению\s*\)/giu, " ").replace(/\s+/g, " ").trim();
-  const cut = (s, n) => (s.length > n ? `${s.slice(0, n)}\n[… текст обрезан: ещё ${s.length - n} символов]` : s);
 
   /** Тексты для сравнения: утверждённая этикетка — после той же очистки, что у программы («Донскои?» → «Донской»). */
   function texts(record, labelText) {
@@ -29,10 +27,11 @@
   }
 
   /** Тело запроса к модели (OpenRouter, формат chat/completions).
-      cfg — rules.json → ai_sgrcheck; diff — итог сверки программы (sgrlabel.compare); strict — строгая JSON-схема. */
+      cfg — rules.json → ai_sgrcheck; diff — итог сверки программы (sgrlabel.compare); strict — строгая JSON-схема;
+      Тексты и замечания передаются целиком. Своего лимита длины ответа нет: предел самой модели подставляет приложение. */
   function buildRequest(cfg, { record, labelText, diff, model, strict = true }) {
     const d = record.data || record, t = texts(record, labelText);
-    const fixes = ((diff && diff.fixes) || []).slice(0, MAX_FINDINGS);
+    const fixes = (diff && diff.fixes) || [];
     const area = org(d.DOC_USEAREA);
     const parts = [
       cfg.prompt,
@@ -44,17 +43,58 @@
       d.FIRMGET_NAME ? `Получатель СГР (поле записи): ${org(d.FIRMGET_NAME)}` : "",
       diff && diff.partial ? "ВНИМАНИЕ: в реестре опубликована только часть утверждённой этикетки — состав, форма выпуска и остальное " +
         "в приложении к свидетельству, его текста нет. Разделы, которых нет в записи, помечай not_in_registry и не снижай за них оценку." : "",
-      "Текст утверждённой этикетки (из записи реестра):", "<<<", cut(t.sgr, MAX_TEXT), ">>>",
-      "\n=== ЭТИКЕТКА ПРОДУКТА (распознана с фото или взята из макета) ===", "<<<", cut(t.label, MAX_TEXT), ">>>",
+      "Текст утверждённой этикетки (из записи реестра):", "<<<", t.sgr, ">>>",
+      "\n=== ЭТИКЕТКА ПРОДУКТА (распознана с фото или взята из макета) ===", "<<<", t.label, ">>>",
       "\n=== ЗАМЕЧАНИЯ ПРОГРАММЫ (сравнение по тексту) ===",
       fixes.length ? fixes.map((f, i) => `${i + 1}. [${f.level === "warning" ? "обязательно" : "по желанию"}] ${f.text}`).join("\n") : "нет замечаний",
     ];
     const content = parts.filter((x) => x !== "").join("\n");
     return {
-      model, temperature: 0, max_tokens: cfg.max_tokens,
+      model, temperature: 0,
       messages: [{ role: "user", content }],
       ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "sgr_label_compare", strict: true, schema: cfg.schema } } } : {}),
     };
+  }
+
+  // ---------- разбор ответа ----------
+  /** Обрезанный ответ (лимит длины): отрезать до последнего целого значения и закрыть скобки.
+      → текст JSON или null. Резать можно только между полями ответа или между элементами списков —
+      недописанный раздел, замечание или «состав» отбрасываются целиком (без статуса они бы читались как «отличается»). */
+  function repairTruncated(text) {
+    const t = String(text || ""), start = t.indexOf("{");
+    if (start < 0) return null;
+    const stack = [];
+    // внутри объекта, кроме самого ответа, резать нельзя: элемент был бы неполным
+    const cuttable = () => stack.length && stack.slice(1).every((c) => c === "]");
+    let inStr = false, esc = false, safe = null;
+    for (let i = start; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === "{" || ch === "[") stack.push(ch === "{" ? "}" : "]");
+      else if (ch === "}" || ch === "]") {
+        if (stack.pop() !== ch) return null;
+        if (!stack.length) return t.slice(start, i + 1);       // ответ целый
+        if (cuttable()) safe = { pos: i + 1, stack: stack.slice() };
+      } else if (ch === "," && cuttable()) safe = { pos: i, stack: stack.slice() };
+    }
+    if (!safe) return null;
+    const out = t.slice(start, safe.pos).replace(/[\s,]+$/, "");
+    return out + safe.stack.reverse().join("");
+  }
+  /** Ответ модели → { data, truncated } или { error }. Обёртка ```json, лишний текст вокруг, обрезанный конец. */
+  function parseReply(content, finishReason) {
+    let t = String(content || "").trim();
+    const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if (fence) t = fence[1];
+    const cut = finishReason === "length";
+    try { return { data: JSON.parse(t), truncated: false }; } catch (e) {
+      const a = t.indexOf("{"), b = t.lastIndexOf("}");
+      if (!cut && a >= 0 && b > a) { try { return { data: JSON.parse(t.slice(a, b + 1)), truncated: false }; } catch { /* ниже — как обрезанный */ } }
+      const fixed = repairTruncated(t);
+      if (fixed) { try { const data = JSON.parse(fixed); if (data && typeof data === "object") return { data, truncated: true }; } catch { /* не удалось */ } }
+      return { error: cut ? "ответ ИИ оборвался по лимиту длины — повторите сверку" : `ответ ИИ не в формате JSON (${e.message})` };
+    }
   }
 
   // ---------- проверка ответа ----------
@@ -74,9 +114,9 @@
 
   /** Ответ модели → проверенный итог. Неизвестные значения отбрасываются, цитаты сверяются с текстами,
       вердикты привязываются к замечаниям программы по номеру. */
-  function normalize(data, { record, labelText, diff }) {
+  function normalize(data, { record, labelText, diff, truncated = false }) {
     const t = texts(record, labelText), sgrSet = new Set(words(t.sgr)), labSet = new Set(words(t.label));
-    const fixes = ((diff && diff.fixes) || []).slice(0, MAX_FINDINGS);
+    const fixes = (diff && diff.fixes) || [];
     const n = Number(data && data.overall);
     const overall = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
     const lv = overall == null ? null : LEVELS.find(([min]) => overall >= min);
@@ -102,6 +142,7 @@
     const findings = [...verdicts.values()].sort((a, b) => a.id - b.id);
     const count = (k) => findings.filter((f) => f.verdict === k).length;
     return {
+      truncated: !!truncated,                // ответ оборвался по длине — показана часть
       overall, level: lv && lv[1], levelText: lv && lv[2], summary: str(data && data.summary),
       sections, composition, findings,
       agreement: { total: fixes.length, confirmed: count("confirmed"), falseAlarm: count("false_alarm"), unsure: count("unsure"), unrated: fixes.length - findings.length },
@@ -112,5 +153,5 @@
     };
   }
 
-  return { buildRequest, normalize, quoteFound, texts, SECTION_STATUS, VERDICT, LEVELS };
+  return { buildRequest, parseReply, repairTruncated, normalize, quoteFound, texts, SECTION_STATUS, VERDICT, LEVELS };
 });
