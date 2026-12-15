@@ -109,7 +109,7 @@
       el("dl", { class: "reg-dl" },
         row("Номер", d.NUMB_DOC), row("Выдано", [d.DATE_DOC && d.DATE_DOC.split("-").reverse().join("."),
           d.N_ALFA_NAME && d.N_ALFA_NAME.name && d.N_ALFA_NAME.name.charAt(0) + d.N_ALFA_NAME.name.slice(1).toLowerCase()].filter(Boolean).join(", ")),
-        row("Продукция", (d.NAME_PROD || "").trim()), row("Изготовитель", d.FIRMMADE_NAME), row("Получатель", d.FIRMGET_NAME)),
+        row("Продукция", (d.NAME_PROD || "").trim()), row("Изготовитель", BadRegistry.orgField(d.FIRMMADE_NAME)), row("Получатель", BadRegistry.orgField(d.FIRMGET_NAME))),
       el("div", { class: "reg-actions" }, el("a", { class: "btn ghost small", href: st.record.card_url, target: "_blank", rel: "noopener" }, "Запись в реестре ↗")),
       ...(() => {
         // сверка этикетки по составу и разделам — в своей карточке ниже (sgrLabelCard)
@@ -117,7 +117,9 @@
         return diffs.length
           ? [el("p", { class: "reg-sub" }, "Сверка с записью реестра:"), el("ul", { class: "label-list" }, ...diffs.map((f) =>
               el("li", { class: "lv-" + f.level }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, f.message))))]
-          : [el("p", { class: "hint" }, "Название, изготовитель, получатель и действующие вещества совпадают с записью реестра.")];
+          : [el("p", { class: "hint" }, st.labelDiff && st.labelDiff.sgrCompositions
+            ? "Название, изготовитель, получатель и действующие вещества совпадают с записью реестра."
+            : "Название, изготовитель и получатель совпадают с записью реестра. Состава в записи нет — он в приложении к свидетельству.")];
       })())];
   }
 
@@ -137,16 +139,26 @@
     return [
       c ? ["Состав", c.score, `${c.sgrCount - c.counts.missing} из ${c.sgrCount} компонентов СГР есть на этикетке` +
         (c.counts.extra ? `; лишних — ${c.counts.extra}` : "") + (c.counts.spelling + c.counts.partial ? `; написано иначе — ${c.counts.spelling + c.counts.partial}` : "")]
-        : ["Состав", null, d.compositionMissing ? "на этикетке не найден перечень «Состав:»" : "в СГР нет перечня состава"],
+        : ["Состав", null, d.compositionMissing ? "на этикетке не найден перечень «Состав:»"
+          : d.partial ? "в реестре не опубликован — он в приложении к свидетельству: сверьте по нему" : "в записи реестра нет перечня состава"],
       c ? ["Порядок компонентов", c.order, c.moved.length ? `не на своём месте — ${c.moved.length}` : "как в СГР"] : null,
       secs.length + phr.length ? ["Разделы и фразы этикетки", d.sectionScore, `совпадают ${okSec} из ${secs.length + phr.length}`] : null,
     ].filter(Boolean);
+  }
+  /** Что сверялось: в российских СГР в реестре — только часть этикетки (состав и форма — в приложении к свидетельству). */
+  function sgrScope(d) {
+    const what = d.composition ? "состав, порядок компонентов, разделы" : "разделы этикетки";
+    const notes = [];
+    if (d.partial) notes.push(`В реестре опубликована только часть утверждённой этикетки${d.sections.length ? ` (${d.sections.map((x) => x.title.toLowerCase()).join(", ")})` : ""}: ` +
+      "состав, форма выпуска и остальное — в приложении к свидетельству, его текста в реестре нет. Сверено только опубликованное; остальное сверьте по приложению к СГР.");
+    if (d.sections.some((x) => x.source === "record")) notes.push("Область применения взята из поля записи реестра — в тексте этикетки СГР этого раздела нет.");
+    return { what, note: notes.join(" ") };
   }
   /** Для отчёта (PDF, Word, текст): итог, что поправить, отличия по составу, состав по СГР. */
   function sgrLabelFact(st = regState && regState.report === report ? regState : null) {
     if (!st || st.status !== "found" || !st.labelDiff) return null;
     const d = st.labelDiff, c = d.composition;
-    return { number: st.record.data.NUMB_DOC, overall: sgrPct(d.overall), levelText: d.levelText, tone: SGR_TONE[d.level],
+    return { number: st.record.data.NUMB_DOC, overall: sgrPct(d.overall), levelText: d.levelText, tone: SGR_TONE[d.level], note: sgrScope(d).note,
       parts: sgrSummary(d).map(([t, v, note]) => [t, v == null ? "—" : sgrPct(v), note]),
       fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
       rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
@@ -176,7 +188,8 @@
       el("div", { class: "sgr-head sgr-" + tone },
         el("div", { class: "sgr-pct" }, sgrPct(d.overall)),
         el("div", {}, el("b", {}, d.levelText.charAt(0).toUpperCase() + d.levelText.slice(1)),
-          el("p", { class: "hint" }, `утверждённой при регистрации этикетке (СГР ${st.record.data.NUMB_DOC}): состав, порядок компонентов, разделы`))),
+          el("p", { class: "hint" }, `утверждённой при регистрации этикетке (СГР ${st.record.data.NUMB_DOC}): ${sgrScope(d).what}`))),
+      sgrScope(d).note ? el("p", { class: "hint sgr-note" }, sgrScope(d).note) : null,
       el("div", { class: "sgr-bars" }, ...sgrSummary(d).map(bar)),
       fixes.length ? el("div", {},
         ...(must.length ? [el("p", { class: "reg-sub" }, `Что поправить, чтобы этикетка совпадала с СГР (${must.length})`), fixList(must)]
@@ -197,7 +210,8 @@
             ...(x.status === "same" ? []
               : x.diff ? [el("small", {}, "СГР: ", ...marked(x.diff, "del")), el("small", {}, "Этикетка: ", ...marked(x.diff, "ins"))]
               : [el("small", {}, "СГР: ", x.sgr), el("small", {}, "Этикетка: ", x.label || "—")]),
-            x.note ? el("small", {}, x.note) : null), chip(SGR_SEC[x.status]))),
+            x.note ? el("small", {}, x.note) : null,
+            x.source === "record" ? el("small", {}, "из поля «Область применения» записи реестра — в тексте этикетки СГР раздела нет") : null), chip(SGR_SEC[x.status]))),
           ...d.phrases.map((x) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, `«${x.text}»`), el("small", {}, "фраза из СГР")),
             chip(x.found ? SGR_SEC.same : SGR_SEC.missing)))),
         el("p", { class: "hint" }, el("mark", { class: "sgr-del" }, "Выделено"), " в тексте СГР — нет на этикетке; ", el("mark", { class: "sgr-ins" }, "выделено"), " на этикетке — нет в СГР.")) : null,

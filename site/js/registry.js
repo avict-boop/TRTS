@@ -11,7 +11,9 @@
 
   const BASIS = "ТР ТС 021/2011, ст. 24; Решение Коллегии ЕЭК от 30.06.2017 № 80 (реестр СГР)";
   const REGISTRY_URL = "https://nsi.eaeunion.org/portal/1995";
-  const BAD_STATUS = /не\s*действ|прекращ|аннулир|отозван|приостанов|недействит|ист[её]к|утратил/i;
+  const BAD_STATUS = /не\s*действ|прекращ|аннулир|отозван|приостанов|недействит|ист[её]к|утратил|удал[её]н/i;
+  // «удален в связи с переоформлением» — выдано новое свидетельство с другим номером; «…из-за технической ошибки» — запись недействительна
+  const REISSUED = /переоформ/i, DELETED = /удал[её]н/i;
   // действующим считается только однозначный статус («подписан и действует»); «статус действия уточняется» — нет
   const OK_STATUS = /(^|[\s,;])действует([\s,.;]|$)/i, DOUBT_STATUS = /уточня|провер|рассматрива|ожида|приостан|до\s+\d/i;
   const TECH = /(агент|регулятор|носител|эмульгатор|подсластител|антиокислител|стабилизатор|загустител|краситель|консервант|наполнител|глазировател|разрыхлител|влагоудерж|пеногасител|уплотнител)/i;
@@ -20,7 +22,26 @@
 
   const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[«»"“”„'`’]/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const fmtDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ""); return m ? `${m[3]}.${m[2]}.${m[1]}` : ""; };
-  const quoted = (s) => [...String(s || "").matchAll(/«([^»]{2,80})»/g)].map((m) => m[1].trim());
+  const quoted = (s) => [...String(s || "").matchAll(/«([^»]{2,80})»|"([^"]{2,80})"|“([^”]{2,80})”/g)].map((m) => (m[1] || m[2] || m[3]).trim());
+  const compact = (s) => norm(s).replace(/\s+/g, "");
+  /** Название продукта из записи: в кавычках или после «Биологически активная добавка к пище» (до скобки, запятой, «/»). */
+  function prodNames(nameProd) {
+    const q = quoted(nameProd).filter((n) => !/^(?:бад|биологически)/i.test(n) && compact(n).length >= 3);
+    if (q.length) return q;
+    const rest = String(nameProd || "").replace(/^\s*(?:биологически\s+активн\S*\s+добавк\S*(?:\s+к\s+пище)?|бад(?:\s+к\s+пище)?)\s*[:.\-–—]?\s*/iu, "");
+    const head = rest.split(/[(,.]|\s[-–—]\s|\bформа\s+выпуска/iu)[0];
+    return head.split("/").map((x) => x.trim()).filter((x) => compact(x).length >= 4);
+  }
+
+  /** Организация из записи: в поле бывает служебная разметка реестра — «[_НАЧАЛО_][_ТИП_:_ЮЛ_][_ОГРН_:_1215800005552_][_КОНЕЦ_]»,
+      и «(далее согласно приложению)». → «Название, адрес (ОГРН 1215800005552)» */
+  function orgField(v) {
+    const s = String(v || ""), ids = [];
+    for (const m of s.matchAll(/\[_(ОГРН|ИНН)_:_(\d+)_\]/g)) ids.push(`${m[1]} ${m[2]}`);
+    const name = s.replace(/\[_[^\]]*_\]/g, " ").replace(/\(\s*далее\s+согласно\s+приложению\s*\)/giu, " ")
+      .replace(/\s+/g, " ").replace(/[\s,;]+$/, "").trim();
+    return name + (ids.length ? ` (${[...new Set(ids)].join(", ")})` : "");
+  }
 
   /** Ключевое слово организации: название в кавычках или первое слово, не являющееся формой собственности. */
   function orgKey(name) {
@@ -30,11 +51,15 @@
     return words[0] || "";
   }
 
-  /** Состав из утверждённой этикетки (DOC_LABEL): в реестре это один абзац «Состав: А, Б (В, Г), регулятор – Д…».
-      Режем по запятым, «;» и скобкам; фрагменты с технологической функцией отбрасываются при сверке. */
-  function compositionSegments(docLabel) {
-    const m = /(?:^|\n)\s*Состав[^:\n]{0,40}:\s*([\s\S]*?)(?=\n\s*[А-ЯЁA-Z][^:\n]{2,60}:|$)/.exec(String(docLabel || ""));
-    return m ? m[1].split(/[,;()]/).map((x) => x.trim()).filter((x) => x.length >= 3) : [];
+  /** Компоненты состава из утверждённой этикетки (DOC_LABEL) — по тому же разбору, что и сверка этикетки (sgrlabel.js):
+      «Состав:» бывает в середине абзаца, после него — другие разделы. → [{ name, fn }] (включая составляющие в скобках) */
+  function compositionItems(docLabel) {
+    const SL = SgrLabel();
+    if (!SL) return [];
+    const out = [];
+    const walk = (items) => { for (const it of items) { for (const name of it.names) out.push({ name, fn: it.fn }); walk(it.children); } };
+    for (const c of SL.analyze(docLabel).comps) walk(SL.parseList(c));
+    return out;
   }
 
   /** Номер СГР с этикетки → запись реестра. Поиск по «хвосту» номера: буквы в реестре бывают и латиницей, и кириллицей. */
@@ -42,7 +67,8 @@
     const want = latinize(number).replace(/\s+/g, "").toUpperCase();
     const tail = want.split(".").slice(-3).join(".");
     const res = await fetchJson("NUMB_DOC", tail, 50);
-    const match = (res.elements || []).find((e) => latinize(e.data.NUMB_DOC || "").replace(/\s+/g, "").toUpperCase() === want);
+    const same = (res.elements || []).filter((e) => latinize(e.data.NUMB_DOC || "").replace(/\s+/g, "").toUpperCase() === want);
+    const match = same.find((e) => OK_STATUS.test((e.data.STATUS && e.data.STATUS.name) || "") && !BAD_STATUS.test(e.data.STATUS.name)) || same[0];
     return { record: match || null, similar: (res.elements || []).filter((e) => e !== match) };
   }
 
@@ -58,6 +84,12 @@
     const add = (level, code, message) => out.push({ level, code, message, basis: LABEL_BASIS });
     if (!diff || diff.overall == null) return out;
     const c = diff.composition;
+    if (diff.partial) {
+      const got = diff.sections.map((s) => s.title.toLowerCase());
+      add("info", "sgr_label_partial", `В реестре опубликована только часть утверждённой этикетки (СГР ${num})` +
+        `${got.length ? `: ${got.join(", ")}` : ""}. Состав${diff.sections.some((s) => s.key === "form") ? "" : ", форма выпуска"} и остальное — ` +
+        "в приложении к свидетельству, его текста в реестре нет: сверьте их по приложению к СГР");
+    }
     if (c) {
       const rows = c.rows, skip = (r) => r.nid && already.has(r.nid);    // вещество уже названо в замечании о составе выше
       // недостающий сложный компонент называется один раз, без каждой составляющей
@@ -80,7 +112,7 @@
     const phrases = diff.phrases.filter((p) => !p.found);
     const sp = [
       ...secs.map((s) => s.status === "missing" ? `нет раздела «${s.title}»` : s.key === "shelf" ? `срок годности (по СГР «${s.sgr}», на этикетке ${s.label})`
-        : `${s.title.toLowerCase()}${s.note ? ` (${s.note})` : s.diff && s.diff.some((o) => o.t === "del") ? ` (нет «${s.diff.filter((o) => o.t === "del").map((o) => o.text).join(" … ").slice(0, 120)}»)` : ""}`),
+        : `${s.title.toLowerCase()}${s.note ? ` (${s.note})` : s.diff && s.diff.some((o) => o.t === "del") ? ` (нет «${s.diff.filter((o) => o.t === "del").map((o) => o.text.replace(/^[\s.,;:]+|[\s.,;:]+$/g, "")).filter(Boolean).join(" … ").slice(0, 120)}»)` : ""}`),
       ...phrases.map((p) => `нет фразы «${p.text.replace(/\.$/, "")}»`),
     ];
     if (sp.length) add("warning", "sgr_label_sections", `Отличия от утверждённой при регистрации этикетки (СГР ${num}): ${sp.join("; ")}`);
@@ -88,21 +120,33 @@
     // организация для претензий из СГР не упомянута — об этом уже есть замечание о получателе СГР
     for (const s of info) if (!(s.key === "claims" && already.has("recipient")))
       add("info", `sgr_label_${s.key}`, `${s.title}: ${s.note}. Если организация сменилась — это допустимо при достоверных сведениях`);
-    if (!out.some((f) => f.level === "warning")) add("ok", "sgr_label_match", `Этикетка соответствует утверждённой при регистрации (СГР ${num}) на ${pct(diff.overall)}: состав, порядок компонентов и разделы`);
+    if (!out.some((f) => f.level === "warning")) add("ok", "sgr_label_match", `Этикетка соответствует утверждённой при регистрации (СГР ${num}) на ${pct(diff.overall)}: ` +
+      (c ? "состав, порядок компонентов и разделы" : "разделы, опубликованные в реестре"));
     return out;
   }
 
   /** Сверка записи реестра с этикеткой. */
   function compare(record, ctx) { return compareAll(record, ctx).findings; }
+  // латиница и кириллица одинакового начертания («B6» и «В6», «Omega» и «Оmega») — для поиска названия
+  const LOOK = { a: "а", b: "в", c: "с", e: "е", h: "н", k: "к", m: "м", o: "о", p: "р", t: "т", x: "х", y: "у" };
+  const fold = (s) => norm(s).replace(/[abcehkmoptxy]/g, (ch) => LOOK[ch]);
+  const isBad = (s) => /(?<![а-яё])бад(?![а-яё])|биологически\s+активн/i.test(String(s || ""));
+  // рекомендация детям: «детям с 3 лет», «для детей от 7 лет», «детям старше 14 лет»; не «не рекомендуется детям до 14 лет»
+  const KIDS = /(?<![а-я])(?<!не рекомендуется )(?<!не рекомендовано )(?<!противопоказано )(детям|для детей|дети|подросткам|для подростков)( в возрасте)? (?:(?:с|от|старше)(?![а-я])|\d)/u;
+
   function compareAll(record, ctx) {
     const d = record.data, out = [], text = norm(ctx.text);
     const add = (level, code, message, basis = BASIS) => out.push({ level, code, message, basis });
     const num = d.NUMB_DOC, status = (d.STATUS && d.STATUS.name) || "";
     const country = d.N_ALFA_NAME && d.N_ALFA_NAME.name ? d.N_ALFA_NAME.name.charAt(0) + d.N_ALFA_NAME.name.slice(1).toLowerCase() : "";
+    const SL = SgrLabel();
+    const D = SL && d.DOC_LABEL ? SL.analyze(d.DOC_LABEL) : null;
 
     if (BAD_STATUS.test(status))
       add("critical", "sgr_registry_status", `По Единому реестру ЕАЭС свидетельство ${num} — «${status}». ` +
-        "Продукция без действующего СГР не может находиться в обращении");
+        (REISSUED.test(status) ? "Свидетельство переоформлено: выдано новое, с другим номером — на этикетке должен быть номер действующего СГР"
+          : DELETED.test(status) ? "Запись удалена из реестра и недействительна — на этикетке должен быть номер действующего СГР"
+          : "Продукция без действующего СГР не может находиться в обращении"));
     // статус не указан или незнаком: сам по себе он не доказывает, что свидетельство недействительно
     else if (!OK_STATUS.test(status) || DOUBT_STATUS.test(status))
       add("warning", "sgr_registry_status_unknown", `Запись ${num} в реестре ЕАЭС есть, но статус ${status ? `«${status}» не распознан` : "не указан"}. ` +
@@ -110,36 +154,46 @@
     else add("ok", "sgr_registry_ok", `СГР ${num} есть в Едином реестре ЕАЭС: ${status}` +
       `${d.DATE_DOC ? `, выдано ${fmtDate(d.DATE_DOC)}` : ""}${country ? ` (${country})` : ""}`);
 
-    if (d.OKP_PROD && !/бад|биологически\s+активн/i.test(d.OKP_PROD))
+    // вид продукции: в поле OKP_PROD бывает общий код («Пищевые продукты, в другом месте не поименованные»),
+    // а что это БАД — сказано в названии или области применения
+    if (d.OKP_PROD && !isBad(d.OKP_PROD) && !isBad(d.NAME_PROD) && !isBad(d.DOC_USEAREA))
       add("warning", "sgr_registry_type", `По реестру СГР ${num} выдано на продукцию вида «${d.OKP_PROD}», а не на БАД`);
 
-    const names = quoted(d.NAME_PROD);
-    if (names.length && !names.some((n) => norm(n) && text.includes(norm(n))))
-      add("warning", "sgr_registry_name", `Название в СГР: ${names.map((n) => `«${n}»`).join(" / ")} — на этикетке не найдено. ` +
-        "Проверьте, что свидетельство выдано именно на этот продукт");
-
-    const maker = orgKey(d.FIRMMADE_NAME);
-    if (maker && !text.includes(maker))
-      add("warning", "sgr_registry_maker", `Изготовитель по СГР — ${d.FIRMMADE_NAME}` +
-        `${d.FIRMMADE_COUNTRY_NAME && d.FIRMMADE_COUNTRY_NAME.name ? ` (${d.FIRMMADE_COUNTRY_NAME.name.toLowerCase()})` : ""}; на этикетке он не найден`);
-
-    const getter = orgKey(d.FIRMGET_NAME);
-    if (getter && !text.includes(getter))
-      add("info", "sgr_registry_recipient", `Получатель СГР — ${d.FIRMGET_NAME}; на этикетке не упомянут. ` +
-        "Если импортёр (организация для претензий) другой — уточните у поставщика, кто отвечает за продукцию");
-
-    // область применения: детская продукция по СГР ↔ на этикетке (рекомендации детям)
-    if (d.DOC_USEAREA) {
-      const kids = (t) => /(?<![а-я])(дет(ям|ей|ск)|ребен|подростк)/u.test(t);
-      // на этикетке «детям с 3 лет…», «для детей от 7 лет» — но не «в недоступном для детей месте»
-      const regKids = kids(norm(d.DOC_USEAREA));
-      // рекомендация детям — «детям с 3 лет», «для детей от 7 лет», «детям старше 3 лет»; не «не рекомендуется детям до 14 лет»
-      const labKids = /(?<![а-я])(?<!не рекомендуется )(?<!противопоказано )(детям|для детей) (с|от|старше) \d/u.test(text);
-      if (regKids && !labKids) add("warning", "sgr_registry_scope", `По СГР ${num} область применения — для детей («${d.DOC_USEAREA.trim().slice(0, 140)}»), а на этикетке рекомендации для детей не найдены`);
-      else if (!regKids && labKids) add("warning", "sgr_registry_scope", `На этикетке есть рекомендации детям, а по СГР ${num} область применения детей не упоминает («${d.DOC_USEAREA.trim().slice(0, 140)}»)`);
+    // название: в кавычках («…», "…") или после «Биологически активная добавка к пище»; варианты через «/»
+    const names = prodNames(d.NAME_PROD);
+    if (names.length) {
+      const flat = fold(ctx.text).replace(/\s+/g, ""), words = new Set(fold(ctx.text).split(" "));
+      const has = (n) => { const w = fold(n).split(" ").filter(Boolean); return flat.includes(w.join("")) || (w.length > 1 && w.every((x) => words.has(x))); };
+      if (!names.some(has))
+        add("warning", "sgr_registry_name", `Название в СГР: ${names.map((n) => `«${n}»`).join(" / ")} — на этикетке не найдено. ` +
+          "Проверьте, что свидетельство выдано именно на этот продукт");
     }
 
-    // состав и дозы: этикетка ↔ утверждённая при регистрации этикетка (DOC_LABEL)
+    const makerName = orgField(d.FIRMMADE_NAME), getterName = orgField(d.FIRMGET_NAME);
+    const maker = orgKey(makerName);
+    if (maker && !text.includes(maker) && !fold(ctx.text).includes(fold(maker)))
+      add("warning", "sgr_registry_maker", `Изготовитель по СГР — ${makerName}` +
+        `${d.FIRMMADE_COUNTRY_NAME && d.FIRMMADE_COUNTRY_NAME.name ? ` (${d.FIRMMADE_COUNTRY_NAME.name.toLowerCase()})` : ""}; на этикетке он не найден`);
+
+    const getter = orgKey(getterName);
+    if (getter && !text.includes(getter) && !fold(ctx.text).includes(fold(getter)))
+      add("info", "sgr_registry_recipient", `Получатель СГР — ${getterName}; на этикетке не упомянут. ` +
+        "Если импортёр (организация для претензий) другой — уточните у поставщика, кто отвечает за продукцию");
+
+    // дети: по СГР — область применения (раздел этикетки или поле записи) и рекомендации по применению из утверждённой этикетки
+    {
+      const area = [D && D.byKey.area && D.byKey.area.value, SL && d.DOC_USEAREA && SL.cleanUseArea(d.DOC_USEAREA)].filter(Boolean).join(" ");
+      const recs = D && D.byKey.recs ? D.byKey.recs.value : "";
+      const regKids = KIDS.test(norm(`${area} ${recs}`)), labKids = KIDS.test(text);
+      const what = area ? `область применения — «${area.slice(0, 140)}»` : `рекомендации — «${recs.slice(0, 140)}»`;
+      if (regKids && !labKids) add("warning", "sgr_registry_scope", `По СГР ${num} продукт рекомендован и детям (${what}), а на этикетке рекомендаций для детей нет`);
+      else if (!regKids && labKids && (area || recs))
+        add("warning", "sgr_registry_scope", `На этикетке есть рекомендации детям, а по СГР ${num} детям продукт не рекомендован (${what})`);
+    }
+
+    // активные вещества и дозы: этикетка ↔ утверждённая при регистрации этикетка (DOC_LABEL).
+    // Наличие — по перечню «Состав:» (компоненты с функциональным классом — антиокислитель, носитель — не активные вещества);
+    // дозы — по таблице содержания. Если состава в записи нет (опубликована часть этикетки) — наличие не сверяется.
     if (d.DOC_LABEL && ctx.engine) {
       const actives = (ings) => {
         const m = new Map();
@@ -151,34 +205,56 @@
         }
         return m;
       };
-      const reg = actives([...compositionSegments(d.DOC_LABEL).map((name) => ({ name, amount: null, unit: null })),
-        ...ctx.engine.productFromText(d.DOC_LABEL).ingredients.filter((i) => i.amount != null)]);
-      const lab = actives(ctx.product.ingredients);
-      if (reg.size) {
+      const named = (t) => compositionItems(t).filter((i) => !i.fn).map((i) => ({ name: i.name, amount: null, unit: null }));
+      const regNamed = named(d.DOC_LABEL);
+      const reg = actives([...regNamed, ...ctx.engine.productFromText(d.DOC_LABEL).ingredients.filter((i) => i.amount != null)]);
+      // этикетка — так же: перечень «Состав:» + вещества с количеством; без перечня — всё, что нашёл разбор
+      const labNamed = named(ctx.text);
+      const lab = actives(labNamed.length ? [...labNamed, ...ctx.product.ingredients.filter((i) => i.amount != null)] : ctx.product.ingredients);
+      if (regNamed.length && actives(regNamed).size) {
         for (const [id, { n }] of lab) if (!reg.has(id))
           add("warning", `sgr_registry_extra:${id}`, `«${n.name}» есть на этикетке, но не указан в составе по СГР ${num}`);
         for (const [id, { n }] of reg) if (!lab.has(id))
           add("warning", `sgr_registry_missing:${id}`, `В составе по СГР ${num} указан «${n.name}», на этикетке он не найден`);
-        for (const [id, r] of reg) {
-          const l = lab.get(id);
-          if (!l || r.ing.amount == null || l.ing.amount == null || r.ing.unit !== l.ing.unit) continue;
-          if (Math.abs(l.ing.amount - r.ing.amount) / r.ing.amount > 0.1)
-            add("warning", `sgr_registry_dose:${id}`, `${r.n.name}: на этикетке ${l.ing.amount} ${l.ing.unit}, ` +
-              `а при регистрации заявлено ${r.ing.amount} ${r.ing.unit}`);
-        }
+      }
+      for (const [id, r] of reg) {
+        const l = lab.get(id);
+        if (!l || r.ing.amount == null || l.ing.amount == null || r.ing.unit !== l.ing.unit) continue;
+        if (Math.abs(l.ing.amount - r.ing.amount) / r.ing.amount > 0.1)
+          add("warning", `sgr_registry_dose:${id}`, `${r.n.name}: на этикетке ${l.ing.amount} ${l.ing.unit}, ` +
+            `а при регистрации заявлено ${r.ing.amount} ${r.ing.unit}`);
       }
     }
     // полная сверка с утверждённой этикеткой: все компоненты, порядок, разделы, что поправить
     let labelDiff = null;
-    const SL = d.DOC_LABEL && SgrLabel();
-    if (SL) {
-      labelDiff = SL.compare(d.DOC_LABEL, ctx.text, { engine: ctx.engine, additiveName: ctx.engine && ctx.engine.additiveName });
+    if (SL && d.DOC_LABEL) {
+      labelDiff = SL.compare(d.DOC_LABEL, ctx.text, { engine: ctx.engine, additiveName: ctx.engine && ctx.engine.additiveName, useArea: d.DOC_USEAREA });
       const already = new Set(out.map((f) => /^sgr_registry_(?:missing|extra):(.+)$/.exec(f.code)).filter(Boolean).map((m) => m[1]));
       if (out.some((f) => f.code === "sgr_registry_recipient")) already.add("recipient");
       out.push(...labelFindings(labelDiff, num, already));
       if (labelDiff.overall == null) labelDiff = null;
     }
     return { findings: out, labelDiff };
+  }
+
+  const statusOf = (e) => (e.data.STATUS && e.data.STATUS.name) || "";
+  /** Свидетельство недействительно (переоформлено, удалено, аннулировано) — есть ли действующее на продукт с тем же названием. */
+  async function replacement(record, fetchJson) {
+    const d = record.data;
+    if (!BAD_STATUS.test(statusOf(record))) return [];
+    const name = prodNames(d.NAME_PROD).find((n) => n.length >= 3 && n.length <= 120);
+    if (!name) return [];
+    let res;
+    try { res = await fetchJson("NAME_PROD", name, 20); } catch (e) { return []; }
+    const want = compact(name);
+    const alt = (res.elements || []).filter((e) => e.data.NUMB_DOC !== d.NUMB_DOC && OK_STATUS.test(statusOf(e)) && !BAD_STATUS.test(statusOf(e)) &&
+      prodNames(e.data.NAME_PROD).some((n) => compact(n) === want)).slice(0, 3);
+    if (!alt.length) return [];
+    return [{ level: "info", code: "sgr_registry_replacement", basis: BASIS,
+      message: `В реестре есть действующее свидетельство на продукт с тем же названием «${name}»: ` +
+        alt.map((e) => `${e.data.NUMB_DOC}${e.data.DATE_DOC ? ` от ${fmtDate(e.data.DATE_DOC)}` : ""}` +
+          `${e.data.FIRMMADE_NAME ? ` (изготовитель — ${orgField(e.data.FIRMMADE_NAME).slice(0, 80)})` : ""}`).join("; ") +
+        ". Если это тот же продукт — на этикетке должен быть номер действующего свидетельства" }];
   }
 
   /** Полная проверка: номер с этикетки → реестр → сверка; без номера — поиск по названию. */
@@ -201,7 +277,8 @@
         message: `СГР ${number} не найдено в Едином реестре ЕАЭС. Сверьте номер с фото — ошибка распознавания одной цифры даёт ` +
           "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
       const c = compareAll(record, { engine, text, product });
-      return { status: "found", number, record, findings: c.findings, labelDiff: c.labelDiff };
+      const findings = [...c.findings, ...await replacement(record, fetchJson)];
+      return { status: "found", number, record, findings, labelDiff: c.labelDiff };
     };
     const all = [], LIMIT = 4;
     for (const n of nums.slice(0, LIMIT)) all.push(await one(n));
@@ -222,5 +299,5 @@
     return stamp({ ...main, findings: [...findings, ...skipNote], others: all.filter((r) => r !== main), skipped });
   }
 
-  return { check, compare, compareAll, lookup, orgKey, norm, compositionSegments, REGISTRY_URL, BASIS };
+  return { check, compare, compareAll, lookup, orgKey, orgField, norm, prodNames, compositionItems, REGISTRY_URL, BASIS };
 });

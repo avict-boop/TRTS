@@ -210,3 +210,119 @@ process.stdout.write(JSON.stringify({
     assert out["b"] == [[["инозит"], None, []], [["крахмал кукурузный"], "носители", []], [["вода"], "носители", []],
                         [["лецитин"], "эмульгатор", []], [["цинк"], None, []]]
     assert out["c"] == "А, Б,\nВ (носитель)"
+
+
+# ---------- реальные записи реестра (tests/fixtures/registry_real.json — публичные данные nsi.eaeunion.org) ----------
+REAL = {e["data"]["NUMB_DOC"]: e["data"] for e in
+        json.loads((FIX / "registry_real.json").read_text(encoding="utf-8"))["elements"]}
+
+
+def run_real(cases):
+    if not shutil.which("node"):
+        pytest.skip("нет Node.js")
+    res = subprocess.run(["node", str(ROOT / "tests" / "registry_real_runner.js")], input=json.dumps(cases),
+                         capture_output=True, text=True, timeout=60, check=True)
+    return json.loads(res.stdout)
+
+
+def self_text(num):
+    """Этикетка, напечатанная в точности по записи реестра: название, область применения, утверждённый текст, изготовитель."""
+    d = REAL[num]
+    area = (d["DOC_USEAREA"] or "").replace("(далее согласно приложению)", "")
+    return (f"{d['NAME_PROD']}\nОбласть применения: {area}\n{d['DOC_LABEL']}\n"
+            f"Изготовитель: {d['FIRMMADE_NAME']}, {d['FIRMMADE_ADDR']}\nСГР {num}")
+
+
+def test_real_records_parsing():
+    """Разделы утверждённой этикетки определяются по реальным записям: заголовки через тире и без двоеточия,
+    один абзац, «Срок годности и условия хранения:», подзаголовки рекомендаций, «ОСОБЫЕ УКАЗАНИЯ», два перечня состава."""
+    nums = ["AM.01.07.01.003.R.000407.12.26", "RU.77.99.88.003.R.004887.12.26", "RU.77.99.88.003.R.004864.12.26",
+            "RU.77.99.22.003.R.004873.12.26", "AM.01.06.01.003.R.000423.12.26", "AM.01.01.01.003.R.001539.12.26",
+            "KG.11.01.09.003.R.006255.12.26", "AM.01.06.01.003.R.000425.12.26", "AM.01.06.01.003.R.000085.03.26"]
+    p = dict(zip(nums, run_real([{"parse": n} for n in nums])))
+    # «Продолжительность приема - 1 месяц.» — тире вместо двоеточия, всё в одном абзаце
+    a = p["AM.01.07.01.003.R.000407.12.26"]
+    assert a["byKey"]["duration"] == "1 месяц." and a["byKey"]["shelf"] == "3 года." and not a["partial"]
+    assert a["byKey"]["contra"].endswith("проконсультироваться с врачом.")
+    # российская запись: «в соответствии с ТР ТС 022/2011.» и заголовки без двоеточия («Противопоказания индивидуальная…»)
+    b = p["RU.77.99.88.003.R.004887.12.26"]
+    assert b["partial"] and not b["comps"]
+    assert b["byKey"]["contra"].startswith("индивидуальная непереносимость компонентов, беременность")
+    assert b["byKey"]["shelf"] == "2 года." and b["byKey"]["storage"].startswith("хранить в сухом")
+    assert b["byKey"]["duration"] == "1 месяц. При необходимости прием можно повторить."
+    # «Принимать: детям от 3 до 14 лет…» — подзаголовок внутри рекомендаций, а не новый раздел
+    c = p["RU.77.99.88.003.R.004864.12.26"]
+    assert "Принимать: детям от 3 до 14 лет" in c["byKey"]["recs"]
+    assert any("in bulk" in x for x in c["phrases"])
+    # «Срок годности и условия хранения: 2 года… Хранить…» — два раздела под одним заголовком
+    d = p["RU.77.99.22.003.R.004873.12.26"]
+    assert d["byKey"]["shelf"].startswith("2 года") and "Хранить в оригинальной упаковке" in d["byKey"]["storage"]
+    # «Условия хранения. Хранить…», «Область применения. Повышает…» — заголовок с точкой
+    e = p["AM.01.06.01.003.R.000423.12.26"]
+    assert e["byKey"]["storage"].startswith("Хранить упаковку плотно закрытой") and e["byKey"]["area"].startswith("Повышает")
+    assert len(p["AM.01.01.01.003.R.001539.12.26"]["comps"]) == 2             # «Состав таблетки:» и «Состав капсулы:»
+    assert p["KG.11.01.09.003.R.006255.12.26"]["byKey"]["caution"].startswith("индивидуальная повышенная чувствительность")
+    f = p["AM.01.06.01.003.R.000425.12.26"]
+    assert f["byKey"]["caution"] == "• Не следует превышать рекомендуемую суточную дозу."
+    assert any(x.startswith("• Биологически активная добавка к пище не является лекарственным средством") for x in f["phrases"])
+    g = p["AM.01.06.01.003.R.000085.03.26"]
+    assert "Разведение раствора:" in g["byKey"]["recs"] and "ТУ" not in g["byKey"]["storage"]
+    assert any(x.startswith("Согласно ТУ") for x in g["phrases"])
+
+
+def test_real_records_self_check():
+    """Этикетка точно по записи реестра — никаких отличий; только сведения (получатель, часть этикетки в приложении)."""
+    nums = list(REAL)
+    res = dict(zip(nums, run_real([{"text": self_text(n)} for n in nums])))
+    for num, r in res.items():
+        assert r["status"] == "found", num
+        assert r["diff"]["overall"] > 0.995, (num, r["diff"])
+        bad = [c for c in r["codes"] if c.split(":")[0] in ("warning", "critical")]
+        expect = {"AM.01.48.01.003.R.000351.12.22": ["critical:sgr_registry_status"],       # удалена в связи с переоформлением
+                  "RU.78.01.06.008.Е.005271.08.11": ["warning:sgr_registry_type"]}           # не БАД
+        assert bad == expect.get(num, []), (num, r["codes"])
+    # российские записи: в реестре только часть этикетки — об этом сказано; область применения — из поля записи
+    ru = res["RU.77.99.88.003.R.004887.12.26"]
+    assert "info:sgr_label_partial" in ru["codes"] and ru["diff"]["partial"] and ru["diff"]["sources"] == {"area": "record"}
+    assert "info:sgr_label_partial" not in res["AM.01.07.01.003.R.000407.12.26"]["codes"]
+    # «Пищевые продукты, в другом месте не поименованные» в поле вида продукции, но по названию — БАД
+    assert "warning:sgr_registry_type" not in res["KG.11.01.09.003.R.006255.12.26"]["codes"]
+    # переоформленное свидетельство: что случилось и какой номер действует
+    old = res["AM.01.48.01.003.R.000351.12.22"]
+    assert any("переоформлено" in m for m in old["messages"])
+    assert "info:sgr_registry_replacement" in old["codes"] and any("AM.01.48.01.003.R.000419.12.26" in m for m in old["messages"])
+
+
+def test_real_records_differences():
+    """Отличия от реальной записи находятся: дети, название, срок приёма, противопоказания, состав, меры предосторожности."""
+    t = self_text
+    cases = [
+        t("RU.77.99.88.003.R.004864.12.26").replace("Принимать: детям от 3 до 14 лет по 1 порции в день непосредственно после еды; "
+                                                    "подросткам от 15 до 17 лет и взрослым", "Принимать: взрослым"),
+        t("AM.01.07.01.003.R.000407.12.26") + "\nДетям с 3 лет по 1 таблетке в день.",
+        t("RU.77.99.88.003.R.004887.12.26").replace('"АНГИОПРО® (ANGIOPRO)"', '"КАРДИОПЛЮС"'),
+        t("AM.01.07.01.003.R.000407.12.26").replace("Продолжительность приема - 1 месяц", "Продолжительность приема - 2 месяца"),
+        t("RU.77.99.88.003.R.004887.12.26").replace("Противопоказания индивидуальная непереносимость компонентов, беременность, "
+                                                    "кормление грудью, состояния, при которых противопоказаны препараты йода.", ""),
+        t("AM.01.01.01.003.R.001539.12.26").replace("цинка цитрат, ", ""),
+        t("AM.01.06.01.003.R.000425.12.26").replace("Не следует превышать рекомендуемую суточную дозу.", ""),
+        t("RU.77.99.88.003.R.004887.12.26").split("\nИзготовитель:")[0] + "\nСГР RU.77.99.88.003.R.004887.12.26",
+    ]
+    r = run_real([{"text": x} for x in cases])
+    # 0: по СГР — и детям (в рекомендациях), на этикетке — только взрослым
+    assert "warning:sgr_registry_scope" in r[0]["codes"] and r[0]["diff"]["sections"]["recs"] == "differs"
+    # 1: на этикетке — детям, по СГР — нет
+    assert "warning:sgr_registry_scope" in r[1]["codes"] and any("детям продукт не рекомендован" in m for m in r[1]["messages"])
+    # 2: название в прямых кавычках
+    assert "warning:sgr_registry_name" in r[2]["codes"] and any("«АНГИОПРО® (ANGIOPRO)»" in m for m in r[2]["messages"])
+    # 3: «Продолжительность приема - 2 месяца» вместо «- 1 месяц»
+    assert r[3]["diff"]["sections"]["duration"] == "differs" and any("продолжительность приёма (нет «1 месяц»)" in m for m in r[3]["messages"])
+    assert r[4]["diff"]["sections"]["contra"] in ("differs", "missing") and "warning:sgr_label_sections" in r[4]["codes"]
+    assert "warning:sgr_registry_missing:zinc" in r[5]["codes"]
+    assert r[6]["diff"]["sections"]["caution"] == "differs"
+    # 7: изготовителя и получателя нет на этикетке; служебная разметка реестра «[_НАЧАЛО_][_ОГРН_:_…_]» в текст не попадает
+    assert {"warning:sgr_registry_maker", "info:sgr_registry_recipient"} <= set(r[7]["codes"])
+    assert any("ГРИТТ ФАРМ" in m and "(ОГРН 1215800005552)" in m for m in r[7]["messages"])
+    assert not [m for x in r for m in x["messages"] if "[_" in m or "далее согласно приложению" in m]
+    for x in r:
+        assert "critical:sgr_registry_status" not in x["codes"] and "warning:sgr_registry_type" not in x["codes"]

@@ -84,6 +84,7 @@
     const sl = sgrLabelFact();
     if (sl) {
       out.push("", "## Сверка с этикеткой из СГР", "", `**${sl.overall}** — ${sl.levelText} утверждённой при регистрации этикетке (СГР ${sl.number})`, "",
+        ...(sl.note ? [`_${sl.note}_`, ""] : []),
         ...sl.parts.map(([t, v, n]) => `- ${t}: **${v}** — ${n}`));
       const items = (xs) => xs.map((f, i) => `${i + 1}. ${f.text}${f.insert && f.area === "section" ? `  \n   _Текст СГР: ${f.insert}_` : ""}`);
       if (sl.fixes.length) out.push("", "### Что поправить, чтобы этикетка совпадала с СГР", "", ...items(sl.fixes));

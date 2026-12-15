@@ -155,6 +155,7 @@
       content.push(h2("Сверка с этикеткой из СГР"),
         { text: [{ text: g.overall + "  ", bold: true, fontSize: 15, color: tone }, { text: g.levelText, bold: true },
           ` утверждённой при регистрации этикетке (СГР ${g.number})`], margin: [0, 0, 0, 6] },
+        ...(g.note ? [{ text: g.note, fontSize: 9, color: hex("muted"), margin: [0, 0, 0, 6] }] : []),
         { table: { headerRows: 1, widths: [130, 62, "*"], body: [head(["Что сравнивалось", "Совпадение", "Подробно"], (i) => i === 1),
           ...g.parts.map(([t, v, n]) => [cell(t), cell(v, { alignment: "right", bold: true }), cell(n, { fontSize: 8.5, color: hex("muted") })])] },
           layout, margin: [0, 0, 0, 6] });
@@ -319,6 +320,7 @@
       const g = m.sgrLabel, tone = COLORS[g.tone === "info" ? "accent" : g.tone];
       children.push(h2("Сверка с этикеткой из СГР"),
         p([run(g.overall + "  ", { bold: true, size: 30, color: tone }), run(g.levelText, { bold: true }), run(` утверждённой при регистрации этикетке (СГР ${g.number})`)], { spacing: { after: 120 } }));
+      if (g.note) children.push(p(run(g.note, { size: 18, color: COLORS.muted }), { spacing: { after: 120 } }));
       const W = [34, 16, 50];
       children.push(table([[th("Что сравнивалось", W[0]), th("Совпадение", W[1], true), th("Подробно", W[2])],
         ...g.parts.map(([t, v, n]) => [tc(t, { w: W[0] }), tc(run(v, { bold: true }), { w: W[1], align: AlignmentType.RIGHT }), tc(run(n, { size: 18, color: COLORS.muted }), { w: W[2] })])], W, true));
