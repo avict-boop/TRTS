@@ -18,6 +18,7 @@
     const p = store.get("uiPalette", "navy"), t = store.get("uiTheme", "auto");
     for (const r of document.querySelectorAll('input[name="ui-palette"]')) r.checked = r.value === (PALETTES.includes(p) ? p : "navy");
     for (const r of document.querySelectorAll('input[name="ui-theme"]')) r.checked = r.value === t;
+    updOnSettings();
   }
   /** Журнал отладки — по переключателю в настройках (или по ссылке с #debug). */
   function applyDebug() { $("debug-wrap").hidden = !(store.get("showDebug", false) || /debug/.test(location.hash)); }

@@ -12,7 +12,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-14.2";
+  const APP_VERSION = "2026-12-15.1";
+  const APP_BUILD = "dev";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -36,7 +37,7 @@
   }
   window.addEventListener("error", (e) => dbg(`Ошибка JS: ${e.message} (${e.filename}:${e.lineno})`, "error"));
   window.addEventListener("unhandledrejection", (e) => dbg(`Необработанная ошибка: ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`, "error"));
-  dbg(`Анализатор БАД ${APP_VERSION}; ${navigator.userAgent}`);
+  dbg(`Анализатор БАД ${APP_VERSION} (сборка ${APP_BUILD}); ${navigator.userAgent}`);
   dbg(`Экран ${screen.width}×${screen.height} @${devicePixelRatio}x, окно ${innerWidth}×${innerHeight}, язык ${navigator.language}, ` +
     `${navigator.onLine ? "онлайн" : "ОФЛАЙН"}, адрес ${location.href}`);
 

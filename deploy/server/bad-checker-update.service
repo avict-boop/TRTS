@@ -1,0 +1,14 @@
+# Установка обновления анализатора БАД из GitHub (запускается bad-checker-update.path по кнопке «Обновить»).
+[Unit]
+Description=Обновление анализатора БАД из GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bad-checker-update
+Environment=BAD_APP_DIR=/opt/bad-checker/app
+Environment=BAD_VENV=/opt/bad-checker/venv
+Environment=BAD_UPDATE_DIR=/var/lib/bad-checker
+Environment=BAD_SERVICE=bad-checker
+TimeoutStartSec=15min

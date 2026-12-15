@@ -166,7 +166,9 @@
     applyRecogMode();
   }
   // Свой сервер с ключом в OPENROUTER_API_KEY: на GitHub Pages /api нет — не спрашиваем (иначе 404 в консоли), пункт скрыт
-  if (!/\.github\.io$/i.test(location.hostname)) fetch("api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+  const serverHealth = /\.github\.io$/i.test(location.hostname) ? Promise.resolve(null)
+    : fetch("api/health").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  serverHealth.then((h) => {
     if (h && h.registry && h.registry.available) {
       serverApi = "api";
       const reg = h.registry.reachable === false ? `реестр СГР — портал ЕАЭС не ответил (${h.registry.error || "ошибка"})` : "реестр СГР";

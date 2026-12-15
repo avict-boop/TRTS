@@ -42,6 +42,13 @@
 </header>
 
 <main id="main" tabindex="-1">
+<div class="wrap" id="upd-banner-wrap" hidden>
+  <div class="upd-banner" role="status">
+    <p><b id="upd-banner-title">Доступна новая версия программы</b> <span id="upd-banner-text"></span></p>
+    <button class="btn primary small" type="button" id="upd-banner-go">Обновить</button>
+    <button class="btn ghost small" type="button" id="upd-banner-close" title="Не напоминать об этой версии">Позже</button>
+  </div>
+</div>
 <div class="wrap layout" id="view-check" role="region" aria-label="Проверка этикетки">
   <section class="panel wizard" aria-labelledby="in-h">
     <h2 id="in-h" class="sr-only">Проверка этикетки по шагам</h2>
@@ -312,6 +319,21 @@
       <li><button type="button" class="set-row set-link" id="set-intro"><span><b>Показать знакомство с приложением</b></span></button></li>
     </ul>
     <p class="hint">Настройки хранятся в этом браузере.</p>
+    <h2 class="step-title set-h2" id="upd-h">Версия и обновления</h2>
+    <ul class="set-list" aria-labelledby="upd-h">
+      <li><div class="set-row set-info"><span><b>Программа</b><small id="upd-app">—</small></span></div></li>
+      <li id="upd-srv-li" hidden><div class="set-row set-info"><span><b>Программа на сервере</b><small id="upd-srv">—</small></span></div></li>
+    </ul>
+    <p class="upd-status" id="upd-status" role="status" aria-live="polite"></p>
+    <details class="upd-changes" id="upd-changes-box" hidden><summary>Что нового</summary><ul id="upd-changes"></ul></details>
+    <div class="upd-token" id="upd-token-wrap" hidden>
+      <label for="upd-token">Пароль обновления сервера <span class="hint">— задаёт администратор (BAD_UPDATE_TOKEN)</span></label>
+      <input type="password" id="upd-token" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="actions upd-actions">
+      <button class="btn ghost" type="button" id="upd-check">Проверить обновления</button>
+      <button class="btn primary" type="button" id="upd-apply">Обновить</button>
+    </div>
   </section>
 </div>
 

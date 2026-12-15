@@ -1,0 +1,10 @@
+# Следит за файлом запроса обновления: его пишет веб-интерфейс (POST /api/update) — systemd запускает установку.
+[Unit]
+Description=Запрос обновления анализатора БАД из веб-интерфейса
+
+[Path]
+PathChanged=/var/lib/bad-checker/update-request
+Unit=bad-checker-update.service
+
+[Install]
+WantedBy=multi-user.target

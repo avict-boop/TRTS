@@ -19,7 +19,7 @@ from pathlib import Path
 from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
-from .. import registry, sync_store, vision
+from .. import registry, sync_store, updater, vision
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
 
@@ -156,7 +156,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "ocr": ocr_status(),
                                      "vision": {"available": vision.is_configured(), "model": vision.default_model()},
                                      "registry": {"available": True, **registry.status},
-                                     "sync": {"available": sync_ok, "error": sync_err}})
+                                     "sync": {"available": sync_ok, "error": sync_err},
+                                     "update": updater.health()})
+        if path == "/api/update":                    # есть ли новая версия программы в GitHub (?force=1 — без кэша)
+            return self._json(200, updater.check(force="force=1" in self.path.partition("?")[2].split("&")))
+        if path == "/api/update/status":             # ход установки обновления (опрашивается во время обновления)
+            return self._json(200, {"status": updater.status(), "current": updater.installed()})
         if (f := _sync_file(path)):
             try:
                 data = sync_store.get_file(*f)
@@ -220,6 +225,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(e)})
 
     def do_POST(self) -> None:  # noqa: N802
+        if self.path == "/api/update":
+            try:
+                # пароль в заголовке — в кодировке URL (в заголовках HTTP допустима только латиница)
+                return self._json(202, updater.request(urllib.parse.unquote(self.headers.get("X-Update-Token") or "")))
+            except updater.UpdateError as e:
+                return self._json(e.status, {"error": str(e)})
         if self.path != "/api/analyze":
             return self._json(404, {"error": "Не найдено"})
         length = int(self.headers.get("Content-Length") or 0)

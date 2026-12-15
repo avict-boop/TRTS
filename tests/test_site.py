@@ -133,3 +133,18 @@ def test_app_js_built_from_parts():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert (ROOT / "site" / "js" / "app.js").read_text(encoding="utf-8") == mod.build(), "запустите python tools/build_app.py"
+    assert (ROOT / "site" / "version.json").read_text(encoding="utf-8") == mod.version_json(), "запустите python tools/build_app.py"
+
+
+def test_version_and_update_check():
+    """Сборка в app.js совпадает с version.json; страница сверяет их и умеет заново скачать файлы через service worker."""
+    v = json.loads((SITE / "version.json").read_text(encoding="utf-8"))
+    app = (SITE / "js" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'const APP_BUILD = "([0-9a-f]{12})";', app).group(1) == v["build"]
+    assert f'const APP_VERSION = "{v["version"]}";' in app
+    assert 'fetch("version.json", { cache: "no-store" })' in app and 'postMessage({ type: "refresh" }' in app
+    sw = (SITE / "sw.js").read_text(encoding="utf-8")
+    assert 'e.data.type !== "refresh"' in sw and 'cache: "reload"' in sw and "SHELL.map(fresh)" in sw
+    index = (SITE / "index.html").read_text(encoding="utf-8")
+    for i in ("upd-check", "upd-apply", "upd-status", "upd-banner-go", "upd-banner-close", "upd-token"):
+        assert f'id="{i}"' in index, i

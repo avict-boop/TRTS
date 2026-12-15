@@ -1,0 +1,31 @@
+# Анализатор БАД — веб-интерфейс и API (python -m bad_checker.web) за обратным прокси (Caddy).
+# Установка: см. deploy/server/README.md
+[Unit]
+Description=Анализатор состава БАД (веб-интерфейс и API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=bad-checker
+WorkingDirectory=/opt/bad-checker/app
+Environment=BAD_SYNC_DIR=/var/lib/bad-checker/sync
+# запросы и ход обновлений (кнопка «Обновить» в настройках); установку выполняет bad-checker-update.service
+Environment=BAD_UPDATE_DIR=/var/lib/bad-checker
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/bad-checker/venv/bin/python -m bad_checker.web --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

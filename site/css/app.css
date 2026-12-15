@@ -925,6 +925,29 @@ button.appbar-act { border: 0; background: none; padding: 0; cursor: pointer; fo
 .switch:checked::after { transform: translateX(20px); }
 .switch:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
+/* ---------- версия и обновления ---------- */
+.set-info { cursor: default; }
+.upd-status { margin: 2px 2px 10px; font-size: 15px; line-height: 1.4; }
+.upd-status:empty { display: none; }
+.upd-status[data-tone="ok"] { color: var(--ok); }
+.upd-status[data-tone="new"] { color: var(--accent); font-weight: 600; }
+.upd-status[data-tone="err"] { color: var(--crit); }
+.upd-changes { margin: 0 2px 10px; font-size: 14.5px; }
+.upd-changes summary { cursor: pointer; color: var(--accent); }
+.upd-changes ul { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+.upd-changes small { color: var(--muted); }
+.upd-token { display: grid; gap: 6px; margin: 0 0 10px; max-width: 420px; }
+.upd-actions { margin-top: 6px; }
+.upd-actions .btn.primary { flex: 0 1 auto; }
+.upd-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 12px 0 10px; padding: 10px 14px;
+  background: var(--accent-soft); border-radius: 14px; }
+.upd-banner p { flex: 1 1 240px; margin: 0; font-size: 15px; line-height: 1.35; }
+.upd-banner p b { display: block; }
+.upd-banner p span:empty { display: none; }
+.upd-banner .btn { margin: 0; }
+.upd-banner[data-tone="err"] { background: var(--crit-bg); }
+.upd-banner[data-tone="ok"] { background: var(--ok-bg); }
+
 /* ---------- знакомство ---------- */
 .intro-dlg { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); border: 0; border-radius: 22px; padding: 0; background: var(--surface); color: var(--text);
   box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }

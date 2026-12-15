@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v57";
+const CACHE = "bad-checker-v58";
 const SHELL = ["./", "index.html", "css/palettes.css", "css/app.css", "js/theme.js", "js/engine.js", "js/registry.js", "js/sync.js", "js/textprep.js", "js/aiextract.js", "js/intake.js", "js/xlsx.js", "js/labelfix.js", "js/export.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/logo.svg", "icons/apple-touch-icon.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
@@ -9,11 +9,26 @@ const VENDOR = ["js/vendor/pdfmake.min.js", "js/vendor/vfs_fonts.js", "js/vendor
   "js/vendor/pdf.min.mjs", "js/vendor/pdf.worker.min.mjs", "js/vendor/pdfjs-wasm/jbig2.wasm", "js/vendor/pdfjs-wasm/openjpeg.wasm",
   "js/vendor/pdfjs-wasm/qcms_bg.wasm", "js/vendor/pdfjs-iccs/CGATS001Compat-v2-micro.icc"];
 
+// cache: "reload" — мимо HTTP-кэша браузера: иначе новая версия могла бы собраться из старых файлов (GitHub Pages
+// разрешает браузеру хранить файлы 10 минут)
+const fresh = (u) => new Request(u, { cache: "reload" });
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).then(() =>
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map(fresh)).then(() =>
     // библиотеки — по одной: недоступный необязательный файл (worker чтения PDF) не лишает офлайн-выгрузки остальных
-    Promise.allSettled(VENDOR.map((u) => c.add(u)))))
+    Promise.allSettled(VENDOR.map((u) => c.add(fresh(u))))))
     .then(() => self.skipWaiting()));
+});
+// «Обновить» в настройках: заново скачать все файлы приложения (и в кэш браузера, и в офлайн-кэш), затем страница
+// перезагружается. Ответ — сколько файлов обновлено и какие не загрузились.
+self.addEventListener("message", (e) => {
+  if (!e.data || e.data.type !== "refresh") return;
+  const port = e.ports && e.ports[0];
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(SHELL.concat(VENDOR).map((u) =>
+    fetch(fresh(u)).then((res) => { if (!res.ok) throw new Error(`${u}: HTTP ${res.status}`); return c.put(u, res); }))))
+    .then((rs) => {
+      const failed = rs.filter((r) => r.status === "rejected").map((r) => String(r.reason && r.reason.message || r.reason));
+      if (port) port.postMessage({ ok: true, cache: CACHE, updated: rs.length - failed.length, failed });
+    }, (err) => { if (port) port.postMessage({ ok: false, error: String(err) }); }));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
@@ -22,6 +37,9 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return; // CDN распознавания кэширует сам себя
+  // проверка обновлений (version.json, api/update…): только сеть — сохранённый ответ показал бы старую версию или ход
+  // обновления, пока сервер перезапускается. По адресу, а не по cache: "no-store" — его видят не все браузеры.
+  if (e.request.cache === "no-store" || /\/(version\.json|api\/update(\/.*)?)$/.test(url.pathname)) return;
   // Сначала сеть (свежие справочники и код), при отсутствии сети — кэш
   e.respondWith(fetch(e.request).then((res) => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
