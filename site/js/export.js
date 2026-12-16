@@ -16,14 +16,23 @@
 
   const PRINT_NOTE = "Предварительный отчёт программы — не является разрешением на печать. Решение о печати принимает ответственный специалист по утверждённому макету, фото этикетки и документам.";
   /** Готовность к печати: что ещё осталось сделать до решения о печати (по данным программы). */
+  const OWN_LINE = new Set(["sgr_registry_error", "sgr_label_none", "sgr_label_partial"]);
   function printReadiness(r, meta = {}) {
     const c = r.counts || {}, left = [];
     const manual = (r.label_checks || []).filter((i) => i.status === "manual").length;
+    const has = (code) => (r.findings || []).some((f) => f.code === code);
+    // «реестр не ответил», «нет текста этикетки в реестре», «только часть» — отдельные пункты ниже, не в общем счёте
+    const own = (r.findings || []).filter((f) => f.level === "warning" && OWN_LINE.has(f.code)).length;
+    const warn = Math.max(0, (c.warning || 0) - own);
     if (c.critical) left.push(`устранить нарушения (${c.critical})`);
-    if (c.warning) left.push(`разобрать замечания (${c.warning})`);
+    if (warn) left.push(`разобрать замечания (${warn})`);
+    if (!(r.label_checks || []).length) left.push("проверить этикетку по списку требований (текст этикетки не проверялся)");
     if (manual) left.push(`уточнить пункты этикетки вручную (${manual})`);
-    if (!r.registry_checked) left.push("сверить СГР с Единым реестром ЕАЭС");
-    else if ((r.findings || []).some((f) => f.code === "sgr_label_none")) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
+    if (meta.doseGuess) left.push("указать режим приёма (в тексте не найден, принят 1 приём в сутки)");
+    if (!r.registry_checked) left.push(has("sgr_registry_error") ? "сверить СГР с Единым реестром ЕАЭС (реестр не ответил — повторите проверку)"
+      : "сверить СГР с Единым реестром ЕАЭС");
+    else if (has("sgr_label_none")) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
+    else if (has("sgr_label_partial")) left.push("сверить состав с приложением к СГР вручную (в реестре только часть этикетки)");
     const doubts = (meta.doubts || []).length;
     if (doubts) left.push(`сверить с фото места, где ИИ сомневается (${doubts})`);
     return { ready: !left.length, left, note: PRINT_NOTE,
@@ -195,6 +204,7 @@
           ...(a.agreement.total ? [{ text: `Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
             (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", ...muted, margin: [0, 0, 0, 4] }] : []),
           ...(a.truncated ? [{ text: "Ответ ИИ оборвался — показана только полученная часть.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
+          ...(a.incomplete && !a.truncated ? [{ text: "ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.unverified ? [{ text: `В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []));
         if (a.falseAlarms.length) content.push({ text: `Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] },
           ol(a.falseAlarms.map((f) => ({ text: [`${f.text}`, f.comment ? { text: `\nИИ: ${f.comment}`, ...muted } : ""], margin: [0, 0, 0, 3] }))));
@@ -385,6 +395,7 @@
         if (a.agreement.total) children.push(p(run(`Замечания программы (${a.agreement.total}): ИИ подтверждает ${a.agreement.confirmed}, по смыслу не отличие — ${a.agreement.falseAlarm}` +
           (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", { size: 18, color: COLORS.muted }), { spacing: { after: 80 } }));
         if (a.truncated) children.push(p(run("Ответ ИИ оборвался — показана только полученная часть.", { size: 18, color: COLORS.warning })));
+        if (a.incomplete && !a.truncated) children.push(p(run("ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", { size: 18, color: COLORS.warning })));
         if (a.unverified) children.push(p(run(`В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, { size: 18, color: COLORS.warning })));
         if (a.falseAlarms.length) children.push(sub(`Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`),
           ...num(a.falseAlarms.map((f) => [run(f.text), ...(f.comment ? [run(` ИИ: ${f.comment}`, { size: 17, color: COLORS.muted })] : [])])));

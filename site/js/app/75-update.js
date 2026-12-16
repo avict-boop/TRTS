@@ -153,7 +153,10 @@
       if (serverUpdate()) await updateServer();
       updProgress("загрузка файлов программы…");
       const res = await refreshFiles();
-      if (res) dbg(`Обновление: файлов загружено ${res.updated}${res.failed && res.failed.length ? `, не загрузились: ${res.failed.join(", ")}` : ""}`);
+      if (res) dbg(`Обновление: файлов загружено ${res.updated}${res.failed && res.failed.length ? `, не загрузились: ${res.failed.join(", ")}` : ""}`,
+        res.failed && res.failed.length ? "warn" : "debug");
+      // файл программы не скачался — не отмечаем обновление выполненным и не перезагружаем: повторите позже
+      if (res && res.ok === false) throw new Error(res.failed && res.failed.length ? `не загрузились файлы программы (${res.failed.length}): ${res.failed.slice(0, 3).join(", ")}${res.failed.length > 3 ? "…" : ""}` : (res.error || "файлы программы не загрузились"));
       store.set("updDone", { from: APP_BUILD, t: Date.now() });
       updProgress("перезагрузка страницы…");
       location.reload();

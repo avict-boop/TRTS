@@ -172,9 +172,10 @@
     const findings = [...verdicts.values()].sort((a, b) => a.id - b.id);
     const count = (k) => findings.filter((f) => f.verdict === k).length;
     const unverified = sections.filter((s) => s.sgrFound === false || s.labelFound === false).length;
-    // «полностью соответствует» — только по полному ответу: не оборван, все цитаты найдены, все замечания программы
-    // оценены и ни одно обязательное не подтверждено
-    const blocked = truncated || unverified > 0 || findings.length < fixes.length
+    // «полностью соответствует» — только по полному ответу: не оборван, есть разбор по разделам и оценка состава,
+    // все цитаты найдены, все замечания программы оценены и ни одно обязательное не подтверждено
+    const assessed = sections.length > 0 && SECTION_STATUS.includes(c.status);
+    const blocked = truncated || !assessed || unverified > 0 || findings.length < fixes.length
       || findings.some((f) => f.verdict === "confirmed" && f.level === "warning");
     const lvl = lv && lv[1] === "full" && blocked ? LEVELS[1] : lv;
     return {
@@ -186,6 +187,7 @@
       fixes: (Array.isArray(data && data.fixes) ? data.fixes : []).filter((f) => f && str(f.text)).map((f) => ({ text: str(f.text), priority: pick(f.priority, PRIORITY, "must") })),
       // цитаты, которых нет в исходных текстах, — повод не доверять соответствующему выводу
       unverifiedQuotes: unverified,
+      incomplete: !assessed,                 // ИИ не разобрал разделы или не оценил состав — 100% не принимается
     };
   }
 

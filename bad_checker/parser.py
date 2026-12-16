@@ -80,6 +80,24 @@ def normalize_amounts(text: str) -> str:
     return _BIG_NUMBER_RE.sub(big, text)
 
 
+# «Магний 100–900 мг», «Магний от 100 до 900 мг» — нижняя граница диапазона стоит перед количеством, это не часть названия
+_RANGE_TAIL = re.compile(r"(?:^|(?<=\s))(?:от\s*)?(\d+(?:[.,]\d+)?)\s*(?:[-–—]|до)\s*$", re.IGNORECASE)
+# «Магний -100 мг» — минус вплотную к числу (а «Магний - 100 мг» — разделитель)
+_NEG_TAIL = re.compile(r"(?:^|(?<=\s))[-−]$")
+
+
+def _amount_prefix(prefix: str, amount: float) -> tuple[str, float | None, bool]:
+    """Текст перед количеством → (он же без нижней границы диапазона или минуса, нижняя граница, был ли минус)."""
+    m = _RANGE_TAIL.search(prefix)
+    if m and not prefix[:m.start()].rstrip().endswith("№"):
+        lo = _to_float(m.group(1))
+        if lo < amount:
+            return prefix[:m.start()], lo, False
+    if _NEG_TAIL.search(prefix):
+        return prefix[:-1], None, True
+    return prefix, None, False
+
+
 def parse_ingredient(raw: str) -> Ingredient | None:
     raw = normalize_amounts(raw).strip(" \t.;,")
     if not raw:
@@ -87,11 +105,13 @@ def parse_ingredient(raw: str) -> Ingredient | None:
     m = AMOUNT_RE.search(raw)
     if not m:
         return Ingredient(name=raw, raw=raw)
-    name = raw[: m.start()].strip(" -:–—(\t")
+    amount = _to_float(m.group("num"), m.group("unit"))
+    prefix, lo, neg = _amount_prefix(raw[: m.start()], amount)
+    name = prefix.strip(" -:–—(\t")
     if not name:  # количество в начале строки: «500 мг магния цитрата»
         name = raw[m.end():].strip(" -:–—)\t")
     unit = UNIT_ALIASES[m.group("unit").lower()]
-    return Ingredient(name=name, amount=_to_float(m.group("num"), m.group("unit")), unit=unit, raw=raw)
+    return Ingredient(name=name, amount=amount, unit=unit, raw=raw, amount_min=lo, negative=neg)
 
 
 _NAME_JUNK_LEAD = re.compile(r"^(?:[\s|*'\"‘’“”`~^°•·_\-–—:;,.\]\[{}<>!]+|\d+(?:[.,]\d+)?\s*%\s*[*^]*)+")
@@ -133,14 +153,16 @@ def split_segment(segment: str) -> list[Ingredient]:
     out: list[Ingredient] = []
     prev = 0
     for m in matches:
-        name = clean_name(segment[prev:m.start()])
+        amount = _to_float(m.group("num"), m.group("unit"))
+        prefix, lo, neg = _amount_prefix(segment[prev:m.start()], amount)
+        name = clean_name(prefix)
         prev = m.end()
         if not name:
             log.debug("  пропущено количество без названия «%s» (альтернативная запись)", m.group(0))
             continue
         unit = UNIT_ALIASES[m.group("unit").lower()]
-        out.append(Ingredient(name=name, amount=_to_float(m.group("num"), m.group("unit")), unit=unit,
-                              raw=f"{name} {m.group(0)}", label_pct=_pct_after(segment, m.end())))
+        out.append(Ingredient(name=name, amount=amount, unit=unit, raw=f"{name} {m.group(0)}",
+                              label_pct=_pct_after(segment, m.end()), amount_min=lo, negative=neg))
     log.debug("  строка таблицы разделена на %d компонент(а): %s", len(out), " | ".join(i.raw for i in out))
     return out
 

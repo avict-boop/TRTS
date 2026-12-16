@@ -649,8 +649,9 @@ class Analyzer:
         self._density = density(" ".join([product.label_text or ""] + [i.raw or i.name for i in product.ingredients]))
         self._src = self._sources(product.ingredients)
         self._pct_basis: dict[tuple, list] = {}
-        for ing in product.ingredients:
+        for k, ing in enumerate(product.ingredients, 1):
             log.debug("Компонент «%s» (%s %s)", ing.name, "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "")
+            self._check_amount_form(k, ing, report)
             self._check_prohibited(ing, report)
             self._check_additives(ing, report)
             if self._aud["kind"] == "child" and self._aud["min_age"] < 14:      # прил. 10 — для детей от 3 до 14 лет
@@ -1138,6 +1139,24 @@ class Analyzer:
             self._check_dose_within(nutrient, res, amount_str, upper, ing, report, basis)
 
     # --- состав -------------------------------------------------------------
+    @staticmethod
+    def _check_amount_form(k: int, ing: Ingredient, report: Report) -> None:
+        """Диапазон («100–900 мг») и минус («-100 мг») в количестве: дозы считаются по верхней границе / по модулю,
+        но на этикетке нужно одно значение содержания."""
+        if ing.amount is None:
+            return
+        amount = f"{_fmt(ing.amount)} {ing.unit or ''}".strip()
+        if ing.amount_min is not None:
+            report.findings.append(Finding(
+                Level.WARNING, f"amount_range:{k}",
+                f"«{ing.name}»: указан диапазон {_fmt(ing.amount_min)}–{amount} — дозы посчитаны по верхней границе ({amount}). "
+                f"Укажите одно значение содержания на порцию", ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.9, пп. 6, 10"))
+        if ing.negative:
+            report.findings.append(Finding(
+                Level.WARNING, f"amount_negative:{k}",
+                f"«{ing.name}»: перед количеством стоит минус (−{amount}) — это опечатка или ошибка распознавания; "
+                f"дозы посчитаны по {amount}. Исправьте запись", ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.9, пп. 6, 10"))
+
     def _check_prohibited(self, ing: Ingredient, report: Report) -> None:
         text = normalize(ing.raw or ing.name)
         for item, pats, _ in _prohibited_patterns():

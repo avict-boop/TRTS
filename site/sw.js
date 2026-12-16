@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v66";
+const CACHE = "bad-checker-v67";
 const SHELL = ["./", "index.html", "css/palettes.css", "css/app.css", "js/theme.js", "js/engine.js", "js/sgrlabel.js", "js/registry.js", "js/sgrai.js", "js/sync.js", "js/textprep.js", "js/aiextract.js", "js/intake.js", "js/xlsx.js", "js/labelfix.js", "js/export.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/logo.svg", "icons/apple-touch-icon.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 
@@ -27,7 +27,9 @@ self.addEventListener("message", (e) => {
     fetch(fresh(u)).then((res) => { if (!res.ok) throw new Error(`${u}: HTTP ${res.status}`); return c.put(u, res); }))))
     .then((rs) => {
       const failed = rs.filter((r) => r.status === "rejected").map((r) => String(r.reason && r.reason.message || r.reason));
-      if (port) port.postMessage({ ok: true, cache: CACHE, updated: rs.length - failed.length, failed });
+      // не загрузился файл самой программы — обновление не удалось (библиотеки, как и при установке, необязательны)
+      const shellFailed = rs.slice(0, SHELL.length).some((r) => r.status === "rejected");
+      if (port) port.postMessage({ ok: !shellFailed, cache: CACHE, updated: rs.length - failed.length, failed });
     }, (err) => { if (port) port.postMessage({ ok: false, error: String(err) }); }));
 });
 self.addEventListener("activate", (e) => {

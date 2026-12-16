@@ -35,8 +35,16 @@
       if (forReport !== report) return;
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
       regState = { report: forReport, status: "error", number: regState.number, error: e.message };
+      applyRegistry(report, registryError(e.message));
+      if (recheck) recheck.diff = recheckDiff(recheck.base, report);
+      saveHistory(product);
     }
     render();
+  }
+  /** Реестр не ответил: номер СГР не проверен — предупреждение (итог «требует проверки», пока реестр не ответит). */
+  function registryError(msg) {
+    return { status: "error", findings: [{ level: "warning", code: "sgr_registry_error", basis: "ТР ТС 021/2011, ст. 24",
+      message: `Реестр ЕАЭС не ответил${msg ? ` (${msg})` : ""} — номер СГР не проверен. Повторите проверку реестра или сверьте СГР вручную` }] };
   }
   /** Добавить замечания по реестру в результат и пересчитать итог (как engine.buildReport). */
   function mergeFindings(extra, rep = report) {
@@ -52,7 +60,14 @@
     rep.findings = rep.findings.filter((f) => !/^sgr_(?:registry|label)_/.test(f.code));
     if (r.status === "found" || r.status === "not_found") rep.findings = rep.findings.filter((f) => f.code !== "sgr_found");
     mergeFindings(r.findings.filter((f) => f.level !== "ok"), rep);
-    rep.registry_checked = true;
+    // «реестр проверен» — только когда реестр ответил по номеру СГР (нет номера — проверять было нечего)
+    rep.registry_checked = r.status === "found" || r.status === "not_found";
+    // с чем сверялась этикетка: без текста этикетки в записи — ни с чем; неполная запись — без состава
+    // нет подробностей сверки (старая запись) — по замечаниям: «нет текста» и «только часть» не дают сверенного состава
+    const d = r.labelDiff, codes = new Set((r.findings || []).map((f) => f.code));
+    const compared = d ? d.overall != null : !codes.has("sgr_label_none") && [...codes].some((c) => c.startsWith("sgr_label_"));
+    rep.sgr_label = r.status !== "found" ? null : { compared, partial: d ? !!d.partial : codes.has("sgr_label_partial"),
+      composition: d ? !!(d.composition || d.compositionMissing) : compared && !codes.has("sgr_label_partial") };
   }
   /** «Как ИИ прочитал этикетку»: что вернул ИИ, проверки ответа, журнал для отладки. */
   function aiCard(ex) {
@@ -137,6 +152,9 @@
   const SGR_SEC = { same: ["совпадает", "ok"], close: ["почти совпадает", "info"], differs: ["отличается", "warning"],
     missing: ["нет на этикетке", "critical"], manual: ["проверьте", "info"] };
   const sgrPct = (x) => `${Math.floor(x * 100 + 0.5)}%`;
+  // количество в строке сверки состава: нет на этикетке, отрицательное, другая единица
+  const amountNote = (a) => (!a.sgr ? `на этикетке отрицательное количество — ${a.label}`
+    : `количество по СГР — ${a.sgr}, на этикетке — ${a.label || "не указано"}${a.units ? " (другая единица)" : ""}`);
   const rowKind = (r) => (r.amount && ["same", "wording", "covered"].includes(r.status) ? "amount"
     : r.status === "partial" && r.longer === "label" ? "partialLabel" : r.status);
   /** Сводка сверки с СГР: проценты и подписи (для карточки и отчёта). */
@@ -170,7 +188,7 @@
       parts: sgrSummary(d).map(([t, v, note]) => [t, v == null ? "—" : sgrPct(v), note]),
       fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
       rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn || r.amount).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
-        status: SGR_ROW[rowKind(r)][0] + (r.amount ? ` (в СГР ${r.amount.sgr}, на этикетке ${r.amount.label})` : "") + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
+        status: SGR_ROW[rowKind(r)][0] + (r.amount ? ` (${amountNote(r.amount)})` : "") + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
       sgrComposition: c ? c.sgrText : "", ai: sgrAIFact(st) };
   }
   // ---------- сверка с СГР с помощью ИИ (rules.json → ai_sgrcheck): по смыслу, по нажатию кнопки ----------
@@ -268,6 +286,7 @@
       ag.total ? el("p", { class: "hint" }, `Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
       x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
+      x.incomplete && !x.truncated ? el("p", { class: "sgr-unv" }, "ИИ не разобрал разделы или не оценил состав — «полное соответствие» по такому ответу не ставится. Повторите сверку.") : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -291,7 +310,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
     return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
-      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated,
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete,
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
       sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
@@ -340,7 +359,7 @@
             r.status === "extra" ? el("small", {}, "есть только на этикетке")
               : r.label && r.label !== r.sgr ? el("small", {}, "на этикетке: ", r.label) : null,
             r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null,
-            r.amount ? el("small", { class: "sgr-fn" }, `количество по СГР — ${r.amount.sgr}, на этикетке — ${r.amount.label}`) : null),
+            r.amount ? el("small", { class: "sgr-fn" }, amountNote(r.amount)) : null),
           chip(SGR_ROW[rowKind(r)])))),
         c.moved.length ? el("p", { class: "hint" }, "Не на своём месте: " + c.moved.map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ")) : null) : null,
       d.sections.length || d.phrases.length ? el("details", { class: "sgr-det", "data-k": "sections" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
@@ -592,7 +611,7 @@
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
-    const pr = BadExport.printReadiness(r, { doubts: aiDoubts() });
+    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess });
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + "."))),
       el("div", { class: "print-note " + (pr.ready ? "ready" : "not-ready") }, el("p", { class: "print-status" }, pr.status), el("p", { class: "hint" }, pr.note))];
@@ -716,7 +735,7 @@
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
     perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, labelTypos),
-    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts() });
+    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
     if (!currentAI || !currentAI.checks) return [];

@@ -271,20 +271,22 @@ def test_real_records_parsing():
 
 
 def test_real_records_self_check():
-    """Этикетка точно по записи реестра — никаких отличий; только сведения (получатель, часть этикетки в приложении)."""
+    """Этикетка точно по записи реестра — никаких отличий; только сведения (получатель) и, если в реестре только часть
+    этикетки, — предупреждение «сверьте остальное по приложению к СГР» (сверка не полная)."""
     nums = list(REAL)
     res = dict(zip(nums, run_real([{"text": self_text(n)} for n in nums])))
     for num, r in res.items():
         assert r["status"] == "found", num
         assert r["diff"]["overall"] > 0.995, (num, r["diff"])
-        bad = [c for c in r["codes"] if c.split(":")[0] in ("warning", "critical")]
+        bad = [c for c in r["codes"] if c.split(":")[0] in ("warning", "critical") and c != "warning:sgr_label_partial"]
+        assert ("warning:sgr_label_partial" in r["codes"]) == bool(r["diff"]["partial"]), (num, r["codes"])
         expect = {"AM.01.48.01.003.R.000351.12.22": ["critical:sgr_registry_status"],       # удалена в связи с переоформлением
                   "RU.78.01.06.008.Е.005271.08.11": ["warning:sgr_registry_type"]}           # не БАД
         assert bad == expect.get(num, []), (num, r["codes"])
     # российские записи: в реестре только часть этикетки — об этом сказано; область применения — из поля записи
     ru = res["RU.77.99.88.003.R.004887.12.26"]
-    assert "info:sgr_label_partial" in ru["codes"] and ru["diff"]["partial"] and ru["diff"]["sources"] == {"area": "record"}
-    assert "info:sgr_label_partial" not in res["AM.01.07.01.003.R.000407.12.26"]["codes"]
+    assert "warning:sgr_label_partial" in ru["codes"] and ru["diff"]["partial"] and ru["diff"]["sources"] == {"area": "record"}
+    assert "warning:sgr_label_partial" not in res["AM.01.07.01.003.R.000407.12.26"]["codes"]
     # «Пищевые продукты, в другом месте не поименованные» в поле вида продукции, но по названию — БАД
     assert "warning:sgr_registry_type" not in res["KG.11.01.09.003.R.006255.12.26"]["codes"]
     # переоформленное свидетельство: что случилось и какой номер действует

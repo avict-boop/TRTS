@@ -65,12 +65,25 @@
   const AMOUNT_CAP = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г|ме|iu|%|мл|кое|тэ|рэ)(?![\p{L}])/iu;
   const MASS = { мкг: 0.001, мг: 1, г: 1000 };
   const unitKey = (u) => { const k = u.toLowerCase(); return k === "iu" ? "ме" : k; };
-  /** Разные ли количества: мг/мкг/г — в одних единицах; несравнимые единицы (мкг и МЕ) — не сравниваются. */
-  function amountDiffers(a, b) {
-    if (MASS[a.u] && MASS[b.u]) { const x = a.v * MASS[a.u], y = b.v * MASS[b.u]; return Math.abs(x - y) > 1e-9 * Math.max(x, y); }
-    return a.u === b.u && a.v !== b.v;
+  // в мг: масса — напрямую; МЕ — через коэффициент вещества из справочника (витамин D: 1 МЕ = 0,025 мкг)
+  const toMg = (a, n) => (MASS[a.u] ? a.v * MASS[a.u]
+    : a.u === "ме" && n && n.iu_to_unit && MASS[unitKey(n.unit || "")] ? a.v * n.iu_to_unit * MASS[unitKey(n.unit)] : null);
+  /** Разные ли количества. Масса — в одних единицах, МЕ — через коэффициент вещества (округление на этикетке — 2%);
+      единицы, которые не перевести одну в другую (мкг и МЕ неизвестного вещества, мг и %), — отличие: равенство не доказано. */
+  function amountDiffers(a, b, n) {
+    if (a.u === b.u) return a.v !== b.v;
+    const x = toMg(a, n), y = toMg(b, n);
+    if (x == null || y == null) return true;
+    const tol = MASS[a.u] && MASS[b.u] ? 1e-9 : 0.02;
+    return Math.abs(x - y) > tol * Math.max(Math.abs(x), Math.abs(y));
   }
-  const fmtAmount = (a) => `${String(a.v).replace(".", ",")} ${a.u === "ме" ? "МЕ" : a.u === "кое" ? "КОЕ" : a.u}`;
+  const fmtAmount = (a) => `${String(a.v).replace(".", ",").replace(/^-/, "−")} ${a.u === "ме" ? "МЕ" : a.u === "кое" ? "КОЕ" : a.u}`;
+  /** Есть ли это количество где-нибудь в тексте этикетки (например, в таблице содержания, а не в перечне состава). */
+  function amountInText(a, text, n) {
+    const re = new RegExp(AMOUNT_CAP.source, "giu");
+    for (const m of String(text || "").matchAll(re)) if (!amountDiffers(a, { v: +m[1].replace(",", "."), u: unitKey(m[2]) }, n)) return true;
+    return false;
+  }
   const OPEN = "([{‹", CLOSE = ")]}›";
 
   /** Части списка через разделители вне скобок; запятая между цифрами («1,5») — не разделитель. */
@@ -105,7 +118,8 @@
     if ((m = PREFIX.exec(s))) { fn = m[1]; s = s.slice(m[0].length); }
     if (!fn && (m = SUFFIX.exec(s))) { fn = m[1]; s = s.slice(0, m.index).trim(); }
     const tail = AMOUNT_TAIL.exec(s), am = tail && AMOUNT_CAP.exec(tail[0]);
-    const amount = am ? { v: +am[1].replace(",", "."), u: unitKey(am[2]) } : null;
+    const neg = am && /(?:^|\s)[-−]\d/.test(tail[0]);
+    const amount = am ? { v: (neg ? -1 : 1) * +am[1].replace(",", "."), u: unitKey(am[2]) } : null;
     s = s.replace(AMOUNT_TAIL, "").trim();
     if (fn && fnPlural(fn) && / и /.test(s) && splitTop(s, ",").length === 1 && tailGroup(s) < 0)
       return s.split(/ и /).map((x) => ({ ...parseItem(x)[0], fn }));
@@ -629,11 +643,11 @@
         const norm = forms.map(({ n, code }) => { const w = words(fold(n)); return { compact: w.join(""), sorted: [...w].sort().join(" "), tokens: w, name: code || n,
           code: !!code, own: words(n).join(""), ownSorted: words(n).sort().join("") }; })
           .filter((n) => n.compact);
-        let nid = null, salt = null;
-        if (ctx.engine && !it.fn) for (const n of it.names) { const x = ctx.engine.findNutrient(n); if (x) { nid = x.id; break; } }
+        let nid = null, salt = null, nut = null;
+        if (ctx.engine && !it.fn) for (const n of it.names) { const x = ctx.engine.findNutrient(n); if (x) { nid = x.id; nut = x; break; } }
         // химическая форма («магния цитрат») — разные формы одного вещества не взаимозаменяемы
         if (nid && ctx.engine.saltOf) salt = ctx.engine.saltOf(it.names.join(" "));
-        const u = { raw: it.raw, names: it.names, fn: it.fn ? fnCanon(it.fn) : null, fnRaw: it.fn, norm, nid, salt, amount: it.amount || null,
+        const u = { raw: it.raw, names: it.names, fn: it.fn ? fnCanon(it.fn) : null, fnRaw: it.fn, norm, nid, nut, salt, amount: it.amount || null,
           parent, top: t, pos: units.length, kids: [] };
         units.push(u);
         if (parent) parent.kids.push(u);
@@ -715,9 +729,16 @@
         const fa = a.fn, fb = p.b.fn;
         if (fa && fb && fa !== fb) { row.fn = { sgr: fa, label: fb }; w -= 0.1; counts.fn++; }
         else if (fa && !fb) { row.fn = { sgr: fa, label: null }; w -= 0.1; counts.fn++; }
-        // количество указано и в СГР, и на этикетке — должно совпадать
-        if (a.amount && p.b.amount && amountDiffers(a.amount, p.b.amount)) {
-          row.amount = { sgr: fmtAmount(a.amount), label: fmtAmount(p.b.amount) }; w -= 0.5; counts.amount++;
+        // количество из СГР должно быть и на этикетке, то же самое: в перечне — рядом с компонентом, иначе где-нибудь в тексте
+        // (таблица содержания); другой знак, другая величина или единица, которую не перевести, — отличие
+        const n = a.nut || p.b.nut;
+        if (a.amount && (p.b.amount ? amountDiffers(a.amount, p.b.amount, n) : !amountInText(a.amount, ctx.labelAll, n))) {
+          row.amount = { sgr: fmtAmount(a.amount), label: p.b.amount ? fmtAmount(p.b.amount) : null };
+          // единицы разного рода (мкг и МЕ без пересчёта): равенство не доказано
+          if (p.b.amount && a.amount.u !== p.b.amount.u && (toMg(a.amount, n) == null || toMg(p.b.amount, n) == null)) row.amount.units = true;
+          w -= 0.5; counts.amount++;
+        } else if (!a.amount && p.b.amount && p.b.amount.v < 0) {
+          row.amount = { sgr: null, label: fmtAmount(p.b.amount) }; w -= 0.5; counts.amount++;
         }
       }
       counts[status]++;
@@ -773,7 +794,8 @@
     // (вещества из таблицы содержания — не весь состав: нет вспомогательных компонентов)
     const labComp = L.comps[0] || "";
     let comp = null, sgrComp = D.comps[0] || "";
-    if (labComp) for (const c of D.comps) { const r = compareComposition(c, labComp, ctx); if (r && (!comp || r.score > comp.score)) { comp = r; sgrComp = c; } }
+    const cctx = { ...ctx, labelAll: label };
+    if (labComp) for (const c of D.comps) { const r = compareComposition(c, labComp, cctx); if (r && (!comp || r.score > comp.score)) { comp = r; sgrComp = c; } }
     const sections = compareSections(D, L);
     const labelIdx = tokens(L.text), labelKeys = labelIdx.map((t) => t.k);
     const phrases = D.phrases.map((p) => { const f = phraseFound(p, labelKeys, labelIdx, L.text); return { text: p, found: f >= 0.85, sim: f }; });
@@ -806,7 +828,10 @@
       for (const r of R.filter((x) => x.status === "form"))
         fix("warning", "composition", `${q(r.labelName)} — другая форма вещества: в СГР ${q(r.sgrName)}. Форма должна быть как в СГР — другая форма означает другую рецептуру и требует нового СГР`, r.sgrName);
       for (const r of R.filter((x) => x.amount))
-        fix("warning", "composition", `Количество ${q(nameOf(r.unit))}: в СГР ${r.amount.sgr}, на этикетке ${r.amount.label} — укажите как в СГР или проверьте рецептуру`);
+        fix("warning", "composition", !r.amount.sgr ? `Количество ${q(nameOf(r.unit))} на этикетке отрицательное (${r.amount.label}) — проверьте знак`
+          : !r.amount.label ? `Количество ${q(nameOf(r.unit))}: в СГР ${r.amount.sgr}, на этикетке не указано — укажите как в СГР`
+          : r.amount.units ? `Количество ${q(nameOf(r.unit))}: в СГР ${r.amount.sgr}, на этикетке ${r.amount.label} — другая единица, равенство не подтверждено: укажите как в СГР`
+          : `Количество ${q(nameOf(r.unit))}: в СГР ${r.amount.sgr}, на этикетке ${r.amount.label} — укажите как в СГР или проверьте рецептуру`);
       for (const r of R.filter((x) => x.fn))
         fix("warning", "composition", r.fn.label
           ? `${q(nameOf(r.unit))}: функциональный класс по СГР — ${q(r.fn.sgr)}, на этикетке — ${q(r.fn.label)}`
@@ -847,14 +872,15 @@
     }
     for (const p of phrases.filter((x) => !x.found)) fix("warning", "phrase", `Добавить фразу, как в СГР: ${q(p.text)}`, p.text);
 
-    // есть обязательное исправление — не «полностью соответствует», даже если процент высокий
-    const lvl = lv && lv[1] === "full" && fixes.some((f) => f.level === "warning") ? LEVELS[1] : lv;
+    // есть обязательное исправление или в реестре только часть этикетки (состав не сверялся) — не «полностью соответствует»
+    const partial = D.partial || (!D.comps.length && !D.byKey.form && !D.byKey.area);
+    const lvl = lv && lv[1] === "full" && (partial || fixes.some((f) => f.level === "warning")) ? LEVELS[1] : lv;
     return {
       overall, level: lvl && lvl[1], levelText: lvl && lvl[2],
       composition: comp && { ...comp, rows: comp.rows.map(({ unit, ...r }) => r), sgrText: sgrComp, labelText: labComp },
       compositionMissing: !!sgrComp && !labComp, sgrCompositions: D.comps.length,
       // в реестре опубликована только часть утверждённой этикетки (состав и остальное — в приложении к свидетельству)
-      partial: D.partial || (!D.comps.length && !D.byKey.form && !D.byKey.area),
+      partial,
       sections, phrases, sectionScore: secScore, fixes,
     };
   }

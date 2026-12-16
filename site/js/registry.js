@@ -86,7 +86,7 @@
     const c = diff.composition;
     if (diff.partial) {
       const got = diff.sections.map((s) => s.title.toLowerCase());
-      add("info", "sgr_label_partial", `В реестре опубликована только часть утверждённой этикетки (СГР ${num})` +
+      add("warning", "sgr_label_partial", `В реестре опубликована только часть утверждённой этикетки (СГР ${num})` +
         `${got.length ? `: ${got.join(", ")}` : ""}. Состав${diff.sections.some((s) => s.key === "form") ? "" : ", форма выпуска"} и остальное — ` +
         "в приложении к свидетельству, его текста в реестре нет: сверьте их по приложению к СГР");
     }
@@ -100,7 +100,8 @@
       const fn = rows.filter((r) => r.fn), form = rows.filter((r) => r.status === "form"), amount = rows.filter((r) => r.amount);
       const parts = [
         form.length ? `другая форма вещества — ${form.slice(0, 4).map((r) => `«${r.labelName}» вместо «${r.sgrName}»`).join(", ")}` : "",
-        amount.length ? `другое количество — ${amount.slice(0, 4).map((r) => `«${r.sgrName}»: ${r.amount.label} вместо ${r.amount.sgr}`).join(", ")}` : "",
+        amount.length ? `другое количество — ${amount.slice(0, 4).map((r) => `«${r.sgrName || r.labelName}»: ${!r.amount.sgr ? `${r.amount.label} (отрицательное)`
+          : r.amount.label ? `${r.amount.label} вместо ${r.amount.sgr}${r.amount.units ? " (другая единица)" : ""}` : `не указано (в СГР ${r.amount.sgr})`}`).join(", ")}` : "",
         miss.length ? `нет на этикетке — ${listQ(miss.map((r) => r.sgr))}` : "",
         extra.length ? `нет в СГР — ${listQ(extra.map((r) => r.label))}` : "",
         spell.length ? `написано иначе — ${spell.slice(0, 4).map((r) => `«${r.labelMatch || r.labelName}» (в СГР «${r.sgrMatch || r.sgrName}»)`).join(", ")}${spell.length > 4 ? ` и ещё ${spell.length - 4}` : ""}` : "",
@@ -234,8 +235,13 @@
       const already = new Set(out.map((f) => /^sgr_registry_(?:missing|extra):(.+)$/.exec(f.code)).filter(Boolean).map((m) => m[1]));
       if (out.some((f) => f.code === "sgr_registry_recipient")) already.add("recipient");
       out.push(...labelFindings(labelDiff, num, already));
-      if (labelDiff.overall == null) labelDiff = null;
-    } else if (SL) out.push({ level: "info", code: "sgr_label_none", basis: LABEL_BASIS,
+      if (labelDiff.overall == null) {
+        labelDiff = null;
+        // текст в записи есть, но сопоставить его с этикеткой не удалось — сверка тоже не выполнена
+        out.push({ level: "warning", code: "sgr_label_none", basis: LABEL_BASIS,
+          message: `Текст утверждённой этикетки в записи реестра (СГР ${num}) не удалось сопоставить с этикеткой — сверка не выполнена: сверьте по приложению к свидетельству` });
+      }
+    } else if (SL) out.push({ level: "warning", code: "sgr_label_none", basis: LABEL_BASIS,
       message: `В записи реестра нет текста утверждённой этикетки (СГР ${num}) — сверка этикетки с СГР не выполнялась: сверьте по приложению к свидетельству` });
     return { findings: out, labelDiff };
   }

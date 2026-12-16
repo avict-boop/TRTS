@@ -148,6 +148,7 @@
     // «превышение» → «возможное превышение» того же вещества — замечание сохранилось (смягчилось), а не устранено
     const rel = (c) => String(c).replace(/_possible(?=:|$)/, "");
     const DOSE_CODE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
+    const LABEL_CODE = /^(?:label|rf|manual|package)_/, oldLC = new Set(((base.snap && base.snap.label) || []).map((x) => x[0]));
     const nowRel = new Map([...now.keys()].map((c) => [rel(c), c]));
     const out = { fixed: [], kept: [], unknown: [], added: [] }, matched = new Set();
     for (const [code, f] of was) {
@@ -155,10 +156,19 @@
       if (c2) { out.kept.push(now.get(c2).message); matched.add(c2); }
       // замечания реестра СГР появляются, только когда реестр ответит: до этого их нельзя считать устранёнными
       else if (/^sgr_(?:registry|label)_/.test(code) && !rep.registry_checked) out.unknown.push(`${f[2] || code} — реестр СГР ещё не перепроверен`);
+      // замечание по составу из сверки с этикеткой СГР — устранено, только если состав снова сверили (в записи реестра он есть)
+      else if (/^sgr_label_(?:composition|order)$/.test(code) && !(rep.sgr_label && rep.sgr_label.composition))
+        out.unknown.push(`${f[2] || code} — состав с этикеткой СГР не сверялся заново (в записи реестра его нет)`);
+      else if (/^sgr_label_/.test(code) && !(rep.sgr_label && rep.sgr_label.compared))
+        out.unknown.push(`${f[2] || code} — этикетка с СГР не сверялась заново (в записи реестра нет её текста)`);
       else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
-      // превышение «устранено», только если вещество есть в новом тексте и его доза проверена; пропало вещество — нельзя сказать
-      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1]))
-        out.unknown.push(`${f[2] || code} — вещество не найдено в новом тексте, проверьте состав`);
+      // пункт проверки этикетки, которого нет в новом отчёте (этикетка не проверялась) — нельзя сказать, что устранён
+      else if (LABEL_CODE.test(code) && !lc.has(code) && (!lc.size || oldLC.has(code)))
+        out.unknown.push(`${f[2] || code} — этот пункт этикетки заново не проверялся`);
+      // превышение «устранено», только если вещество есть в новом тексте и его доза посчитана; иначе нельзя сказать
+      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1] && Number.isFinite(n.daily_amount)))
+        out.unknown.push(`${f[2] || code} — ${(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1])
+          ? "доза вещества в новом тексте не посчитана" : "вещество не найдено в новом тексте"}, проверьте состав`);
       else out.fixed.push(f[2] || code);
     }
     for (const [code, f] of now) if (!was.has(code) && !matched.has(code)) out.added.push(f.message);
@@ -334,7 +344,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) $("perday").value = perDay;
+    if (perDay != null) { $("perday").value = perDay; doseGuess = false; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;

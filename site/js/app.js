@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.1";
-  const APP_BUILD = "8af3737da953";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.2";
+  const APP_BUILD = "27309b4fa698";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -897,6 +897,7 @@
     // «превышение» → «возможное превышение» того же вещества — замечание сохранилось (смягчилось), а не устранено
     const rel = (c) => String(c).replace(/_possible(?=:|$)/, "");
     const DOSE_CODE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
+    const LABEL_CODE = /^(?:label|rf|manual|package)_/, oldLC = new Set(((base.snap && base.snap.label) || []).map((x) => x[0]));
     const nowRel = new Map([...now.keys()].map((c) => [rel(c), c]));
     const out = { fixed: [], kept: [], unknown: [], added: [] }, matched = new Set();
     for (const [code, f] of was) {
@@ -904,10 +905,19 @@
       if (c2) { out.kept.push(now.get(c2).message); matched.add(c2); }
       // замечания реестра СГР появляются, только когда реестр ответит: до этого их нельзя считать устранёнными
       else if (/^sgr_(?:registry|label)_/.test(code) && !rep.registry_checked) out.unknown.push(`${f[2] || code} — реестр СГР ещё не перепроверен`);
+      // замечание по составу из сверки с этикеткой СГР — устранено, только если состав снова сверили (в записи реестра он есть)
+      else if (/^sgr_label_(?:composition|order)$/.test(code) && !(rep.sgr_label && rep.sgr_label.composition))
+        out.unknown.push(`${f[2] || code} — состав с этикеткой СГР не сверялся заново (в записи реестра его нет)`);
+      else if (/^sgr_label_/.test(code) && !(rep.sgr_label && rep.sgr_label.compared))
+        out.unknown.push(`${f[2] || code} — этикетка с СГР не сверялась заново (в записи реестра нет её текста)`);
       else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
-      // превышение «устранено», только если вещество есть в новом тексте и его доза проверена; пропало вещество — нельзя сказать
-      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1]))
-        out.unknown.push(`${f[2] || code} — вещество не найдено в новом тексте, проверьте состав`);
+      // пункт проверки этикетки, которого нет в новом отчёте (этикетка не проверялась) — нельзя сказать, что устранён
+      else if (LABEL_CODE.test(code) && !lc.has(code) && (!lc.size || oldLC.has(code)))
+        out.unknown.push(`${f[2] || code} — этот пункт этикетки заново не проверялся`);
+      // превышение «устранено», только если вещество есть в новом тексте и его доза посчитана; иначе нельзя сказать
+      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1] && Number.isFinite(n.daily_amount)))
+        out.unknown.push(`${f[2] || code} — ${(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1])
+          ? "доза вещества в новом тексте не посчитана" : "вещество не найдено в новом тексте"}, проверьте состав`);
       else out.fixed.push(f[2] || code);
     }
     for (const [code, f] of now) if (!was.has(code) && !matched.has(code)) out.added.push(f.message);
@@ -1083,7 +1093,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) $("perday").value = perDay;
+    if (perDay != null) { $("perday").value = perDay; doseGuess = false; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
@@ -1447,6 +1457,15 @@
       el("button", { type: "button", class: "c-del", "aria-label": "Удалить компонент", title: "Удалить",
         onclick: () => { row.remove(); countComps(); } }, "×"));
     row.querySelector(".c-name").addEventListener("input", countComps);
+    // «100–900 мг» и «-100 мг» на этикетке: пометка живёт, пока количество не исправлено вручную
+    const amt = row.querySelector(".c-amount");
+    if (c.amount_min != null) row.dataset.min = String(c.amount_min);
+    if (c.negative) row.dataset.neg = "1";
+    if (row.dataset.min || row.dataset.neg) {
+      amt.classList.add("c-flag");
+      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись" : `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`;
+      amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
+    }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
     row.dataset.block = String(c.block || 0);
     if (c.role) row.dataset.role = c.role;
@@ -1487,6 +1506,9 @@
     $("comp-more-count").textContent = `(${$("comp-list-2").children.length})`;
     $("comp-more").hidden = !$("comp-list-2").children.length;
   };
+  // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
+  let doseGuess = false;
+  $("perday").addEventListener("input", () => { doseGuess = false; });
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
   function secRow(sec) {
@@ -1531,6 +1553,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
+    doseGuess = d.found === false && !d.note.startsWith("Количества");
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
       : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
@@ -1546,7 +1569,8 @@
   // строка состава после поля ввода: число «0,5» ↔ 0.5; единица — только из списка (иначе количество не учитывается)
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
-    block: +String(c.block || 0) || 0, role: c.role || null });
+    block: +String(c.block || 0) || 0, role: c.role || null,
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -1585,7 +1609,9 @@
       const name = String(r.name || "").trim(), amount = r.amount;
       const unit = amount != null ? r.unit || null : null;
       return { name, amount: unit ? amount : null, unit, label_pct: r.label_pct,
-        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}) };
+        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}),
+        ...(unit && Number.isFinite(r.amount_min) && r.amount_min < amount ? { amount_min: r.amount_min } : {}),
+        ...(unit && r.negative ? { negative: true } : {}) };
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
@@ -1613,6 +1639,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = f.perDay ?? ""; $("perunit").checked = f.perUnit;
+    doseGuess = false;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
     const warn = ex.checks.filter((c) => c.level === "warning");
@@ -1668,7 +1695,8 @@
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
-      label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null }));
+      label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null,
+      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1" }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
       rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked,
@@ -1753,8 +1781,16 @@
       if (forReport !== report) return;
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
       regState = { report: forReport, status: "error", number: regState.number, error: e.message };
+      applyRegistry(report, registryError(e.message));
+      if (recheck) recheck.diff = recheckDiff(recheck.base, report);
+      saveHistory(product);
     }
     render();
+  }
+  /** Реестр не ответил: номер СГР не проверен — предупреждение (итог «требует проверки», пока реестр не ответит). */
+  function registryError(msg) {
+    return { status: "error", findings: [{ level: "warning", code: "sgr_registry_error", basis: "ТР ТС 021/2011, ст. 24",
+      message: `Реестр ЕАЭС не ответил${msg ? ` (${msg})` : ""} — номер СГР не проверен. Повторите проверку реестра или сверьте СГР вручную` }] };
   }
   /** Добавить замечания по реестру в результат и пересчитать итог (как engine.buildReport). */
   function mergeFindings(extra, rep = report) {
@@ -1770,7 +1806,14 @@
     rep.findings = rep.findings.filter((f) => !/^sgr_(?:registry|label)_/.test(f.code));
     if (r.status === "found" || r.status === "not_found") rep.findings = rep.findings.filter((f) => f.code !== "sgr_found");
     mergeFindings(r.findings.filter((f) => f.level !== "ok"), rep);
-    rep.registry_checked = true;
+    // «реестр проверен» — только когда реестр ответил по номеру СГР (нет номера — проверять было нечего)
+    rep.registry_checked = r.status === "found" || r.status === "not_found";
+    // с чем сверялась этикетка: без текста этикетки в записи — ни с чем; неполная запись — без состава
+    // нет подробностей сверки (старая запись) — по замечаниям: «нет текста» и «только часть» не дают сверенного состава
+    const d = r.labelDiff, codes = new Set((r.findings || []).map((f) => f.code));
+    const compared = d ? d.overall != null : !codes.has("sgr_label_none") && [...codes].some((c) => c.startsWith("sgr_label_"));
+    rep.sgr_label = r.status !== "found" ? null : { compared, partial: d ? !!d.partial : codes.has("sgr_label_partial"),
+      composition: d ? !!(d.composition || d.compositionMissing) : compared && !codes.has("sgr_label_partial") };
   }
   /** «Как ИИ прочитал этикетку»: что вернул ИИ, проверки ответа, журнал для отладки. */
   function aiCard(ex) {
@@ -1855,6 +1898,9 @@
   const SGR_SEC = { same: ["совпадает", "ok"], close: ["почти совпадает", "info"], differs: ["отличается", "warning"],
     missing: ["нет на этикетке", "critical"], manual: ["проверьте", "info"] };
   const sgrPct = (x) => `${Math.floor(x * 100 + 0.5)}%`;
+  // количество в строке сверки состава: нет на этикетке, отрицательное, другая единица
+  const amountNote = (a) => (!a.sgr ? `на этикетке отрицательное количество — ${a.label}`
+    : `количество по СГР — ${a.sgr}, на этикетке — ${a.label || "не указано"}${a.units ? " (другая единица)" : ""}`);
   const rowKind = (r) => (r.amount && ["same", "wording", "covered"].includes(r.status) ? "amount"
     : r.status === "partial" && r.longer === "label" ? "partialLabel" : r.status);
   /** Сводка сверки с СГР: проценты и подписи (для карточки и отчёта). */
@@ -1888,7 +1934,7 @@
       parts: sgrSummary(d).map(([t, v, note]) => [t, v == null ? "—" : sgrPct(v), note]),
       fixes: d.fixes.filter((f) => f.level === "warning"), minor: d.fixes.filter((f) => f.level !== "warning"),
       rows: c ? c.rows.filter((r) => r.status !== "same" || r.fn || r.amount).map((r) => ({ sgr: r.sgr || "—", label: r.label || "—",
-        status: SGR_ROW[rowKind(r)][0] + (r.amount ? ` (в СГР ${r.amount.sgr}, на этикетке ${r.amount.label})` : "") + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
+        status: SGR_ROW[rowKind(r)][0] + (r.amount ? ` (${amountNote(r.amount)})` : "") + (r.fn ? (r.fn.label ? `; функция «${r.fn.label}» вместо «${r.fn.sgr}»` : `; не указана функция «${r.fn.sgr}»`) : "") })) : [],
       sgrComposition: c ? c.sgrText : "", ai: sgrAIFact(st) };
   }
   // ---------- сверка с СГР с помощью ИИ (rules.json → ai_sgrcheck): по смыслу, по нажатию кнопки ----------
@@ -1986,6 +2032,7 @@
       ag.total ? el("p", { class: "hint" }, `Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
       x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
+      x.incomplete && !x.truncated ? el("p", { class: "sgr-unv" }, "ИИ не разобрал разделы или не оценил состав — «полное соответствие» по такому ответу не ставится. Повторите сверку.") : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -2009,7 +2056,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
     return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
-      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated,
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete,
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
       sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
@@ -2058,7 +2105,7 @@
             r.status === "extra" ? el("small", {}, "есть только на этикетке")
               : r.label && r.label !== r.sgr ? el("small", {}, "на этикетке: ", r.label) : null,
             r.fn ? el("small", { class: "sgr-fn" }, r.fn.label ? `функция по СГР — «${r.fn.sgr}», на этикетке — «${r.fn.label}»` : `не указана функция «${r.fn.sgr}»`) : null,
-            r.amount ? el("small", { class: "sgr-fn" }, `количество по СГР — ${r.amount.sgr}, на этикетке — ${r.amount.label}`) : null),
+            r.amount ? el("small", { class: "sgr-fn" }, amountNote(r.amount)) : null),
           chip(SGR_ROW[rowKind(r)])))),
         c.moved.length ? el("p", { class: "hint" }, "Не на своём месте: " + c.moved.map((m) => `«${m.name}» — ${m.sgrPos}-й по СГР, на этикетке ${m.labelPos}-й`).join("; ")) : null) : null,
       d.sections.length || d.phrases.length ? el("details", { class: "sgr-det", "data-k": "sections" }, el("summary", {}, `Разделы этикетки (${d.sections.length + d.phrases.length})`),
@@ -2310,7 +2357,7 @@
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
-    const pr = BadExport.printReadiness(r, { doubts: aiDoubts() });
+    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess });
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + "."))),
       el("div", { class: "print-note " + (pr.ready ? "ready" : "not-ready") }, el("p", { class: "print-status" }, pr.status), el("p", { class: "hint" }, pr.note))];
@@ -2434,7 +2481,7 @@
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
     perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, labelTypos),
-    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts() });
+    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
     if (!currentAI || !currentAI.checks) return [];
@@ -2554,6 +2601,7 @@
         if (ag.total) out.push("", `_Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
           (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
         if (a.truncated) out.push("", "**Внимание:** ответ ИИ оборвался — показана только полученная часть.");
+        if (a.incomplete && !a.truncated) out.push("", "**Внимание:** ИИ не разобрал разделы или не оценил состав — полное соответствие по такому ответу не ставится.");
         if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
         if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
         if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
@@ -2750,7 +2798,10 @@
       if (serverUpdate()) await updateServer();
       updProgress("загрузка файлов программы…");
       const res = await refreshFiles();
-      if (res) dbg(`Обновление: файлов загружено ${res.updated}${res.failed && res.failed.length ? `, не загрузились: ${res.failed.join(", ")}` : ""}`);
+      if (res) dbg(`Обновление: файлов загружено ${res.updated}${res.failed && res.failed.length ? `, не загрузились: ${res.failed.join(", ")}` : ""}`,
+        res.failed && res.failed.length ? "warn" : "debug");
+      // файл программы не скачался — не отмечаем обновление выполненным и не перезагружаем: повторите позже
+      if (res && res.ok === false) throw new Error(res.failed && res.failed.length ? `не загрузились файлы программы (${res.failed.length}): ${res.failed.slice(0, 3).join(", ")}${res.failed.length > 3 ? "…" : ""}` : (res.error || "файлы программы не загрузились"));
       store.set("updDone", { from: APP_BUILD, t: Date.now() });
       updProgress("перезагрузка страницы…");
       location.reload();
@@ -2845,7 +2896,7 @@
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
     analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
-    ocrToText, analyzeText, registryCheck, applyRegistry, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
+    ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey, ownKey,

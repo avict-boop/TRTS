@@ -164,7 +164,7 @@ def test_print_note_in_ui_and_exports():
     exp = (ROOT / "site" / "js" / "export.js").read_text(encoding="utf-8")
     assert exp.count("m.print.status") == 2 and exp.count("m.print.note") == 2        # PDF и Word
     app = (ROOT / "site" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "BadExport.printReadiness(r, { doubts: aiDoubts() })" in app and "print-note" in app
+    assert "BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess })" in app and "print-note" in app
 
 
 # ---------- маркировка: оба движка ----------

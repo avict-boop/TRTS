@@ -35,6 +35,15 @@
       el("button", { type: "button", class: "c-del", "aria-label": "Удалить компонент", title: "Удалить",
         onclick: () => { row.remove(); countComps(); } }, "×"));
     row.querySelector(".c-name").addEventListener("input", countComps);
+    // «100–900 мг» и «-100 мг» на этикетке: пометка живёт, пока количество не исправлено вручную
+    const amt = row.querySelector(".c-amount");
+    if (c.amount_min != null) row.dataset.min = String(c.amount_min);
+    if (c.negative) row.dataset.neg = "1";
+    if (row.dataset.min || row.dataset.neg) {
+      amt.classList.add("c-flag");
+      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись" : `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`;
+      amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
+    }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
     row.dataset.block = String(c.block || 0);
     if (c.role) row.dataset.role = c.role;
@@ -75,6 +84,9 @@
     $("comp-more-count").textContent = `(${$("comp-list-2").children.length})`;
     $("comp-more").hidden = !$("comp-list-2").children.length;
   };
+  // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
+  let doseGuess = false;
+  $("perday").addEventListener("input", () => { doseGuess = false; });
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
   function secRow(sec) {
@@ -119,6 +131,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
+    doseGuess = d.found === false && !d.note.startsWith("Количества");
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
       : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
@@ -134,7 +147,8 @@
   // строка состава после поля ввода: число «0,5» ↔ 0.5; единица — только из списка (иначе количество не учитывается)
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
-    block: +String(c.block || 0) || 0, role: c.role || null });
+    block: +String(c.block || 0) || 0, role: c.role || null,
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -173,7 +187,9 @@
       const name = String(r.name || "").trim(), amount = r.amount;
       const unit = amount != null ? r.unit || null : null;
       return { name, amount: unit ? amount : null, unit, label_pct: r.label_pct,
-        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}) };
+        raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}),
+        ...(unit && Number.isFinite(r.amount_min) && r.amount_min < amount ? { amount_min: r.amount_min } : {}),
+        ...(unit && r.negative ? { negative: true } : {}) };
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
@@ -201,6 +217,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = f.perDay ?? ""; $("perunit").checked = f.perUnit;
+    doseGuess = false;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
     const warn = ex.checks.filter((c) => c.level === "warning");
@@ -256,7 +273,8 @@
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
-      label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null }));
+      label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null,
+      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1" }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
       rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked,

@@ -90,15 +90,32 @@
     return text.replace(BIG_NUMBER_RE, (_, n, w) => `${n} x 10^${/^(млрд|миллиард|billion|bn)/i.test(w) ? 9 : 6} `);
   }
 
+  // «Магний 100–900 мг», «Магний от 100 до 900 мг» — нижняя граница диапазона стоит перед количеством, это не часть названия
+  const RANGE_TAIL = /(?:^|(?<=\s))(?:от\s*)?(\d+(?:[.,]\d+)?)\s*(?:[-–—]|до)\s*$/iu;
+  // «Магний -100 мг» — минус вплотную к числу (а «Магний - 100 мг» — разделитель)
+  const NEG_TAIL = /(?:^|(?<=\s))[-−]$/u;
+  /** Текст перед количеством → [он же без нижней границы диапазона или минуса, нижняя граница, был ли минус]. */
+  function amountPrefix(prefix, amount) {
+    const m = RANGE_TAIL.exec(prefix);
+    if (m && !prefix.slice(0, m.index).trimEnd().endsWith("№")) {
+      const lo = toFloat(m[1]);
+      if (lo < amount) return [prefix.slice(0, m.index), lo, false];
+    }
+    if (NEG_TAIL.test(prefix)) return [prefix.slice(0, -1), null, true];
+    return [prefix, null, false];
+  }
+
   function parseIngredient(raw) {
     raw = strip(normalizeAmounts(raw), " \t.;,");
     if (!raw) return null;
     const m = AMOUNT_RE.exec(raw);
     if (!m) return { name: raw, amount: null, unit: null, raw };
-    let name = strip(raw.slice(0, m.index), " -:–—(\t");
+    const amount = toFloat(m.groups.num, m.groups.unit);
+    const [prefix, lo, neg] = amountPrefix(raw.slice(0, m.index), amount);
+    let name = strip(prefix, " -:–—(\t");
     if (!name) name = strip(raw.slice(m.index + m[0].length), " -:–—)\t");
     const unit = UNIT_ALIASES[m.groups.unit.toLowerCase()];
-    return { name, amount: toFloat(m.groups.num, m.groups.unit), unit, raw };
+    return { name, amount, unit, raw, amount_min: lo, negative: neg };
   }
 
   const NAME_JUNK_LEAD = /^(?:[\s|*'"‘’“”`~^°•·_\-–—:;,.\][{}<>!]+|\d+(?:[.,]\d+)?\s*%\s*[*^]*)+/u;
@@ -166,11 +183,13 @@
       const out = [];
       let prev = 0;
       for (const m of matches) {
-        const name = cleanName(segment.slice(prev, m.index));
+        const amount = toFloat(m.groups.num, m.groups.unit);
+        const [prefix, lo, neg] = amountPrefix(segment.slice(prev, m.index), amount);
+        const name = cleanName(prefix);
         prev = m.index + m[0].length;
         if (!name) { L(`  пропущено количество без названия «${m[0]}» (альтернативная запись)`); continue; }
-        out.push({ name, amount: toFloat(m.groups.num, m.groups.unit), unit: UNIT_ALIASES[m.groups.unit.toLowerCase()],
-          raw: `${name} ${m[0]}`, label_pct: pctAfter(segment, m.index + m[0].length) });
+        out.push({ name, amount, unit: UNIT_ALIASES[m.groups.unit.toLowerCase()],
+          raw: `${name} ${m[0]}`, label_pct: pctAfter(segment, m.index + m[0].length), amount_min: lo, negative: neg });
       }
       L(`  строка таблицы разделена на ${out.length} компонент(а): ${out.map((i) => i.raw).join(" | ")}`);
       return out;
@@ -853,13 +872,14 @@
         cur.vitmin = /витамин[\p{L}]*.{0,40}минерал|минерал[\p{L}]*.{0,40}витамин/u.test(normalize(p.label_text || ""));
         cur.density = density([p.label_text || "", ...p.ingredients.map((i) => i.raw || i.name)].join(" "));
         pctBasis = new Map();
-        for (const ing of p.ingredients) {
+        p.ingredients.forEach((ing, i) => {
           log(`Компонент «${ing.name}» (${ing.amount == null ? "—" : ing.amount} ${ing.unit || ""})`);
+          checkAmountForm(i + 1, ing, add);
           checkProhibited(ing, add, actives);
           checkAdditives(ing, add);
           if (aud.kind === "child" && aud.min_age < 14) checkChildPlant(ing, add, aud);   // прил. 10 — для детей от 3 до 14 лет
           checkNutrient(ing, p, add, findings, nutrientsOut, withAmount, aud);
-        }
+        });
         for (const g of cur.groups.values()) checkDose(g, p, add, nutrientsOut, aud);
         checkGroupSums(p, add, nutrientsOut, aud, findings);
         checkAdditiveSums(p, add);
@@ -981,6 +1001,18 @@
       if (/(?<![а-я])(жидк[\p{L}]*|раствор[\p{L}]*|капли|сироп[\p{L}]*|эликсир[\p{L}]*|бальзам[\p{L}]*|напиток)(?![а-я])/u.test(t)) out.add("liquid");
       if (!out.size && /(?<![а-я])(таблетк[\p{L}]*|капсул[\p{L}]*|порошок|порошк[\p{L}]*|пастилк[\p{L}]*|драже|гранул[\p{L}]*)(?![а-я])/u.test(t)) out.add("solid");
       return out;
+    }
+    /** Диапазон («100–900 мг») и минус («-100 мг») в количестве: дозы считаются по верхней границе / по модулю,
+        но на этикетке нужно одно значение содержания. */
+    function checkAmountForm(k, ing, add) {
+      if (ing.amount == null) return;
+      const amount = `${fmt(ing.amount)} ${ing.unit || ""}`.trim(), basis = "ТР ТС 022/2011, ст. 4.9, пп. 6, 10";
+      if (ing.amount_min != null)
+        add("warning", `amount_range:${k}`, `«${ing.name}»: указан диапазон ${fmt(ing.amount_min)}–${amount} — дозы посчитаны по верхней границе (${amount}). ` +
+          "Укажите одно значение содержания на порцию", { ingredient: ing.name, basis });
+      if (ing.negative)
+        add("warning", `amount_negative:${k}`, `«${ing.name}»: перед количеством стоит минус (−${amount}) — это опечатка или ошибка распознавания; ` +
+          `дозы посчитаны по ${amount}. Исправьте запись`, { ingredient: ing.name, basis });
     }
     function checkAdditives(ing, add) {
       const permitted = additives.permitted, basis = additives._meta.short_source;

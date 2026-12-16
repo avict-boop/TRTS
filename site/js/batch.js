@@ -123,7 +123,11 @@
       try {
         const reg = await A().registryCheck(product);
         if (reg) { A().applyRegistry(report, reg); it.registry = { report, ...reg }; }
-      } catch (e) { it.registry = { report, status: "error", error: e.message }; A().dbg(`Пакет: реестр для «${it.name}»: ${e.message}`, "warn"); }
+      } catch (e) {
+        // реестр не ответил — замечание в отчёт: итог «требует проверки», а не «соответствует»
+        it.registry = { report, status: "error", error: e.message }; A().applyRegistry(report, A().registryError(e.message));
+        A().dbg(`Пакет: реестр для «${it.name}»: ${e.message}`, "warn");
+      }
     } else {
       const n = BadEngine.findSgr(product.label_text)[0];
       it.registry = n ? { report, status: "manual", number: n.raw } : null;
@@ -193,6 +197,7 @@
         c.critical ? plural(c.critical, "нарушение", "нарушения", "нарушений") : "",
         c.warning ? plural(c.warning, "замечание", "замечания", "замечаний") : "",
         over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : "",
+        it.registry && it.registry.status === "error" ? "реестр не ответил — СГР не проверен" : "",
         it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : "",
         // режим приёма не найден или взят наибольший из нескольких — пересчёт на сутки надо проверить
         it.doseFound === false ? "режим приёма не найден — принят 1 приём в сутки, проверьте" : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
@@ -291,6 +296,10 @@
     if (st.status === "error") return [st.number || "", "реестр не ответил"];
     return [BadEngine.findSgr(it.product.label_text)[0]?.raw || "", ""];
   }
+  const aiDoubtsOf = (it) => (it.ai ? [...new Set((it.ai.checks || []).filter((c) => c.level === "warning")
+    .map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))] : []);
+  /** Что осталось до печати — как в отчёте PDF (реестр не ответил, режим приёма не найден, сомнения ИИ…). */
+  const readiness = (it) => BadExport.printReadiness(it.report, { doubts: aiDoubtsOf(it), doseGuess: it.doseFound === false }).status;
   function buildXlsx(fflate) {
     const done = items.filter((i) => i.state === "done"), groupName = Object.fromEntries(A().groups.map(([k, t]) => [k, t]));
     const files = (it) => [...new Set(it.sources.map((s) => s.name))].join(", ");
@@ -301,7 +310,8 @@
       const crit = r.findings.filter((f) => f.level === "critical").map((f) => "• " + f.message);
       return [n + 1, it.product.name !== "Без названия" ? it.product.name : it.name, files(it), { v: KIND_TEXT[k], fill: k },
         r.counts.critical || 0, r.counts.warning || 0, over.join("\n"), prohibited.join("\n"), num, regStatus, crit.join("\n"), it.perDay,
-        it.ai ? it.ai.checks.filter((c) => c.level === "warning").map((c) => "• " + c.message).join("\n") || "—" : "ИИ не применялся"];
+        it.ai ? it.ai.checks.filter((c) => c.level === "warning").map((c) => "• " + c.message).join("\n") || "—" : "ИИ не применялся",
+        readiness(it)];
     });
     const findings = [];
     done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
@@ -320,13 +330,15 @@
     done.forEach((it) => (it.report.label_checks || []).filter((x) => LC_RES[x.status]).forEach((x) => labelRows.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.title,
       { v: LC_RES[x.status], fill: x.status === "fail" ? "warning" : null }, x.message, x.fix || "", x.basis + (x.verify ? " (уточняется)" : ""), x.liability || ""])));
-    const errors = items.filter((i) => i.state === "error").map((it) => [it.name, files(it), it.error]);
+    // в сводку не попавшие: с ошибкой и ещё не проверенные (очередь остановлена) — чтобы выгрузка не выглядела полной
+    const errors = items.filter((i) => i.state !== "done").map((it) => [it.name, files(it), it.state === "error" ? it.error : "ещё не проверено"]);
     const sheets = [
       { name: "Сводка", rows: summary, columns: [{ title: "№", width: 5, num: true }, { title: "Продукт", width: 28, wrap: true }, { title: "Файлы", width: 24, wrap: true },
         { title: "Итог", width: 18 }, { title: "Нарушений", width: 11, num: true }, { title: "Замечаний", width: 11, num: true },
         { title: "Превышение норм", width: 42, wrap: true }, { title: "Запрещённые компоненты", width: 28, wrap: true },
         { title: "СГР", width: 30 }, { title: "Статус в реестре ЕАЭС", width: 24, wrap: true }, { title: "Нарушения", width: 70, wrap: true },
-        { title: "Приёмов в сутки", width: 10, num: true }, { title: "Проверьте (ответ ИИ)", width: 60, wrap: true }] },
+        { title: "Приёмов в сутки", width: 10, num: true }, { title: "Проверьте (ответ ИИ)", width: 60, wrap: true },
+        { title: "Готовность к печати (не разрешение на печать)", width: 60, wrap: true }] },
       { name: "Замечания", rows: findings, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Уровень", width: 14 },
         { title: "Раздел", width: 24, wrap: true }, { title: "Замечание", width: 80, wrap: true }, { title: "Основание", width: 50, wrap: true }] },
       { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },
@@ -359,7 +371,7 @@
           const meta = { product: it.product.name !== "Без названия" ? it.product.name : it.name, summary: A().summaryOf(it.report) + ".",
             source: it.note || "Пакетная проверка", version: A().version, registry: A().registryFact(it.registry), sgrLabel: A().sgrLabelFact(it.registry),
             perDay: it.perDay, perUnit: it.perUnit !== false, groups: A().groups, groupOf: A().groupOf, fixed: A().fixedFor(it.report, it.product),
-            doubts: it.ai ? [...new Set((it.ai.checks || []).filter((c) => c.level === "warning").map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))] : [] };
+            doubts: aiDoubtsOf(it), doseGuess: it.doseFound === false };
           const { blob, name: fn } = await BadExport.toPdf(it.report, meta);
           let file = `${String(n + 1).padStart(3, "0")} ${fn.replace(/^Отчёт БАД - /, "")}`;
           while (used.has(file)) file = file.replace(/\.pdf$/, " (2).pdf");
