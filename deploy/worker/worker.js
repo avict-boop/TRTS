@@ -88,7 +88,7 @@ async function syncHandler(request, env, id, json) {
   if (request.method === "GET") return cur ? json(200, cur, { "Cache-Control": "no-store" }) : json(404, { error: "нет данных" });
   if (request.method !== "PUT") return json(405, { error: "только GET и PUT" });
   const text = await request.text();
-  if (text.length > 1_000_000) return json(413, { error: "история больше 1 МБ" });
+  if (text.length > 4_000_000) return json(413, { error: "история больше 4 МБ" });
   let body;
   try { body = JSON.parse(text); } catch { return json(400, { error: "некорректный JSON" }); }
   if (!Number.isInteger(body.rev) || !body.data || typeof body.data.iv !== "string" || typeof body.data.ct !== "string")

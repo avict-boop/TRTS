@@ -39,7 +39,7 @@ def test_store_versions(tmp_path, monkeypatch):
     with pytest.raises(sync_store.SyncError):
         sync_store.put(SID, {"rev": 2, "data": {"plain": "текст"}})
     with pytest.raises(sync_store.SyncError):
-        sync_store.put(SID, {"rev": 2, "data": {"iv": "x", "ct": "y" * 1_100_000}})
+        sync_store.put(SID, {"rev": 2, "data": {"iv": "x", "ct": "y" * 4_100_000}})
 
 
 def test_two_devices_through_server(api):
@@ -91,3 +91,48 @@ def test_health_reports_facts_not_constants(api, tmp_path, monkeypatch):
     monkeypatch.setenv("BAD_SYNC_DIR", str(blocked / "sub"))     # не каталог — хранить негде
     h = json.loads(urllib.request.urlopen(api + "/health").read())
     assert h["sync"]["available"] is False and h["sync"]["error"]
+
+
+BIG_JS = r"""
+// История как у пользователя: проверки «Просеив Ф» с длинным текстом, составом и протоколом (~25 КБ каждая).
+const S = require(process.argv[1] + "/site/js/sync.js"), fs = require("fs"), base = process.argv[2];
+const text = fs.readFileSync(process.argv[1] + "/tests/fixtures/proceive_ai.txt", "utf8");
+const entry = (i) => ({ id: "h" + i, date: new Date(Date.UTC(2026, 11, 16, 0, i)).toISOString(), product: "«Просеив Ф»",
+  verdict: "НЕ СООТВЕТСТВУЕТ", text: text + "\n" + i, comp: Array.from({ length: 40 }, (_, k) => ({ name: "Компонент " + k, raw: text.slice(k * 40, k * 40 + 90) })),
+  snap: { findings: Array.from({ length: 30 }, (_, k) => ["warning", "code" + k, text.slice(k * 60, k * 60 + 150), "ТР ТС 022/2011, ст. 4.4"]) },
+  thumb: "data:image/jpeg;base64," + Buffer.from(Array.from({ length: 4000 }, (_, k) => (k * 37 + i) % 256)).toString("base64") });
+(async () => {
+  const out = {}, key = S.newKey();
+  const local = { entries: Array.from({ length: 50 }, (_, i) => entry(i)), deleted: {} };
+  out.plainBytes = Buffer.byteLength(JSON.stringify(local));
+  // крупный объект без сжатия (как в браузере без CompressionStream) — раньше падало на String.fromCharCode(...bytes)
+  const v1 = await S.encrypt(key, local, { zip: false });
+  out.v1 = { v: v1.v, len: v1.ct.length, same: JSON.stringify(await S.decrypt(key, v1)) === JSON.stringify(local) };
+  const v2 = await S.encrypt(key, local);
+  out.v2 = { v: v2.v, len: v2.ct.length, same: JSON.stringify(await S.decrypt(key, v2)) === JSON.stringify(local) };
+  // два устройства через сервер: A записывает 50 проверок, B со своей проверкой получает все
+  const A = await S.syncNow({ base, key, local });
+  const B = await S.syncNow({ base, key, local: { entries: [entry(99)], deleted: {} } });
+  out.A = { pushed: A.pushed, n: A.state.entries.length };
+  out.B = { n: B.state.entries.length, first: B.state.entries[0].id, hasText: B.state.entries.every((e) => e.text.startsWith(text.slice(0, 50))) };
+  // на сервере лежит сжатая и зашифрованная история
+  const raw = JSON.parse(await (await fetch(`${base}/sync/${await S.idFor(key)}`)).text());
+  out.stored = { v: raw.data.v, len: JSON.stringify(raw.data).length, plaintext: raw.data.ct.includes("Просеив") };
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+def test_big_history_syncs(api):
+    """Большая история (50 длинных проверок): шифруется без переполнения стека, сжимается, проходит через сервер."""
+    if not shutil.which("node"):
+        pytest.skip("нет Node.js")
+    res = subprocess.run(["node", "-e", BIG_JS, str(ROOT), api], capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stderr
+    r = json.loads(res.stdout)
+    assert r["plainBytes"] > 1_000_000                         # больше прежнего предела сервера
+    assert r["v1"]["v"] == 1 and r["v1"]["same"] and r["v1"]["len"] > 1_000_000
+    assert r["v2"]["v"] == 2 and r["v2"]["same"] and r["v2"]["len"] < r["v1"]["len"] / 3
+    assert r["A"] == {"pushed": True, "n": 50}
+    assert r["B"]["n"] == 50 and r["B"]["first"] == "h99" and r["B"]["hasText"]
+    assert r["stored"]["v"] == 2 and r["stored"]["len"] < 1_000_000 and not r["stored"]["plaintext"]

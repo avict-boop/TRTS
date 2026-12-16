@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 ID_RE = re.compile(r"^[0-9a-f]{64}$")
-MAX_BYTES = 1_000_000
+MAX_BYTES = 4_000_000   # 50 проверок без сжатия — около 1,5 МБ; сжатые — в 5–8 раз меньше
 _lock = threading.Lock()
 
 
@@ -58,7 +58,7 @@ def put(sync_id: str, body: dict) -> tuple[int, dict]:
         raise SyncError("ожидается {rev, data: {iv, ct}}")
     raw = json.dumps(data, ensure_ascii=False)
     if len(raw) > MAX_BYTES:
-        raise SyncError("история больше 1 МБ")
+        raise SyncError("история больше 4 МБ")
     with _lock:
         cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
         cur_rev = cur["rev"] if cur else 0
