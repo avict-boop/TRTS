@@ -135,10 +135,15 @@ def to_review(page, timeout=420):
         if s["step"] == 3:
             return s
         err = [e for e in s["errors"] if e]
-        if err and (clicked or any("Не удалось" in e or "не найден" in e for e in err)) and page.is_enabled("#recognize-btn"):
+        if err and (clicked or any("Не удалось" in e or "не найден" in e for e in err)) and not page.is_visible("#ocr-progress"):
             raise RuntimeError("; ".join(err))
-        if s["step"] == 2 and not clicked and page.is_enabled("#recognize-btn"):
-            page.click("#recognize-btn"); clicked = True; time.sleep(3)
+        # с ключом на сервере распознавание ИИ стартует само — кнопка скрыта; жмём только видимую
+        if s["step"] == 2 and not clicked and page.is_visible("#recognize-btn") and page.is_enabled("#recognize-btn"):
+            try:
+                page.click("#recognize-btn", timeout=5000)
+            except Exception:
+                pass
+            clicked = True; time.sleep(3)
         time.sleep(2)
     raise TimeoutError("распознавание не закончилось")
 
