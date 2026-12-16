@@ -2105,9 +2105,11 @@
     }
     out.push("## Результаты проверки", "");
     const lc = (r.label_checks || []).filter((i) => i.status !== "na"), lcIds = new Set(lc.map((i) => i.id));
-    for (const f of r.findings) if (!lcIds.has(f.code)) out.push(`- **${LEVEL_LABEL[f.level]}** — ${f.message}${f.basis ? ` _(${f.basis})_` : ""}`);
+    // замечание с тем же текстом, что у пункта проверки этикетки (% АУП), — только в разделе этикетки
+    const lcMsgs = new Set(lc.map((i) => i.message).filter(Boolean));
+    for (const f of r.findings) if (!lcIds.has(f.code) && !lcMsgs.has(f.message)) out.push(`- **${LEVEL_LABEL[f.level]}** — ${f.message}${f.basis ? ` _(${f.basis})_` : ""}`);
     if (lc.length) {
-      const MARK = { fail: "✗", advice: "!", manual: "?", info: "i" }, NAME = { fail: "ошибка", advice: "рекомендация", manual: "проверить вручную", info: "справочно" };
+      const MARK = { fail: "✗", advice: "!", manual: "?", info: "i" }, NAME = { fail: "замечание", advice: "рекомендация", manual: "проверить вручную", info: "справочно" };
       out.push("", "## Проверка этикетки", "");
       for (const st of ["fail", "advice", "info", "manual"]) for (const i of lc.filter((x) => x.status === st)) {
         out.push(`- ${MARK[st]} **${i.title}** — ${NAME[st]}: ${i.message}`);

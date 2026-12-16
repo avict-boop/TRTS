@@ -36,7 +36,7 @@
     return { text: out.join("\n").replace(/\n{3,}/g, "\n\n").trim(), removed };
   }
 
-  const UNIT = "(таблет|капсул|саше|пакет|драже|порци|пастил|мерн|стик|флакон|ампул|tablet|capsule|softgel|serving|scoop|sachet|kaps[üu]l|tablet)";
+  const UNIT = "(таблет|капсул|капл|капел|саше|пакет|драже|порци|пастил|мерн|стик|флакон|ампул|tablet|capsule|softgel|serving|scoop|sachet|drop|kaps[üu]l|tablet)";
 
   const NUM = "(\\d+(?:[.,]\\d+)?|½|¼|¾|\\d+\\s*/\\s*\\d+)";
   const FRAC = { "½": 0.5, "¼": 0.25, "¾": 0.75 };
@@ -107,7 +107,7 @@
     if (b && b.daily) return { perDay: 1, perUnit: false, note: `Количества указаны на суточную дозу («${b.from}»)`, from: g && g.from, found: true };
     if (b && b.n > 1) {
       // количества на b.n единиц, принимается g.n единиц в сутки → g.n / b.n таких порций (в т. ч. половина: 1 капсула из 2)
-      const per = g ? Math.round((g.n / b.n) * 100) / 100 : 1;
+      const per = g ? g.n / b.n : 1;     // 1 капсула из 3 — ровно 1/3 порции: без округления до 0,33
       return { perDay: per, perUnit: true, found: !!g,
         note: `Количества указаны на ${b.n} ед. («${b.from}»)${g ? `; принимается ${fmtN(g.n)} ед. в сутки → ${fmtN(per)} × количество на ${b.n} ед.${gNote}`
           : "; сколько единиц принимается в сутки, в тексте не найдено — принята 1 порция"}`, from: g && g.from };

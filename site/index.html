@@ -160,7 +160,7 @@
       <div class="row">
         <div class="field">
           <label for="perday">Приёмов в сутки</label>
-          <input type="number" id="perday" value="1" min="0.1" step="any" inputmode="decimal" enterkeyhint="done">
+          <input type="text" id="perday" value="1" inputmode="decimal" enterkeyhint="done" autocomplete="off" title="Число или дробь: 2, 0,5, 1/3">
         </div>
         <label class="check" for="perunit">
           <input type="checkbox" id="perunit" checked>
@@ -256,6 +256,7 @@
         <input type="password" id="batch-key" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…">
       </div>
       <label class="check" for="batch-history"><input type="checkbox" id="batch-history" checked> Сохранять в историю вместе с фото</label>
+      <label class="check" for="batch-ailogs"><input type="checkbox" id="batch-ailogs"> Добавлять в архив журналы ИИ (полный ответ модели и текст этикеток — для разбора ошибок, не для передачи наружу)</label>
     </div>
     <p class="hint" id="batch-skipped" hidden></p>
   </section>

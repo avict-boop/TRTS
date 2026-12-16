@@ -177,7 +177,21 @@
     const assessed = sections.length > 0 && SECTION_STATUS.includes(c.status);
     const blocked = truncated || !assessed || unverified > 0 || findings.length < fixes.length
       || findings.some((f) => f.verdict === "confirmed" && f.level === "warning");
-    const lvl = lv && lv[1] === "full" && blocked ? LEVELS[1] : lv;
+    // оценка не может противоречить деталям ответа: состав отличается (доза, вещество) — не выше «частично»;
+    // раздел отличается или отсутствует, есть обязательная правка — не выше «в основном»
+    const fixList = (Array.isArray(data && data.fixes) ? data.fixes : []).filter((f) => f && str(f.text));
+    const conflict = [];
+    // статус состава — как ответил ИИ (нет статуса — состав не оценён: это «неполный ответ», а не расхождение)
+    if (["differs", "missing"].includes(c.status) || composition.different.length || composition.missing.length || composition.extra.length)
+      conflict.push("состав в записи СГР и на этикетке отличается");
+    else if (c.status === "not_in_registry") conflict.push("состава нет в записи реестра");
+    const badSecs = sections.filter((s) => s.status === "differs" || s.status === "missing");
+    if (badSecs.length) conflict.push(`разделы отличаются или отсутствуют: ${badSecs.map((s) => s.title).slice(0, 4).join(", ")}`);
+    if (fixList.some((f) => pick(f.priority, PRIORITY, "must") === "must")) conflict.push("ИИ указал обязательные правки");
+    const compBad = conflict[0] === "состав в записи СГР и на этикетке отличается";
+    let lvl = lv && lv[1] === "full" && (blocked || conflict.length) ? LEVELS[1] : lv;
+    if (lvl && compBad && LEVELS.indexOf(lvl) < 2) lvl = LEVELS[2];
+    const conflictNote = lv && lvl !== lv && conflict.length ? `оценка ИИ ${overall}% снижена до «${lvl[2]}»: ${conflict.join("; ")}` : "";
     return {
       truncated: !!truncated,                // ответ оборвался по длине — показана часть
       overall, level: lvl && lvl[1], levelText: lvl && lvl[2], summary: str(data && data.summary),
@@ -188,6 +202,7 @@
       // цитаты, которых нет в исходных текстах, — повод не доверять соответствующему выводу
       unverifiedQuotes: unverified,
       incomplete: !assessed,                 // ИИ не разобрал разделы или не оценил состав — 100% не принимается
+      conflict: conflictNote,                // процент ИИ противоречит его же деталям — уровень снижен, причина
     };
   }
 

@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.2";
-  const APP_BUILD = "27309b4fa698";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.3";
+  const APP_BUILD = "12175e05fb11";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -577,8 +577,25 @@
     if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
     if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");
     const data = parsed.data;
+    // JSON есть, но не по схеме (actives — объект, а не список…) — как неразобранный ответ: запасной способ
+    const shape = BadAIExtract.shapeError(data);
+    if (shape) { log.parse_error = shape; dbg(`ИИ: анкета не по схеме: ${shape} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не по схеме анкеты (${shape})`), { aiLog: log, parse: true }); }
     log.data = data;
+    // только текст (вставлен или из файла): он и есть этикетка. Расшифровка ИИ — пересказ, она не заменяет исходник:
+    // цитаты, числа и разбор правилами сверяются с исходным текстом, а не с тем, как ИИ его переписал
+    const source = !files.length && texts.length ? texts.join("\n\n").replace(/\r\n?/g, "\n").trim() : null;
+    let rewritten = [];
+    if (source) {
+      rewritten = BadAIExtract.numbersNotIn(data.transcript || "", source);
+      data.transcript_ai = data.transcript || "";
+      data.transcript = source;
+      if (rewritten.length) dbg(`ИИ: в расшифровке ИИ числа, которых нет в исходном тексте: ${rewritten.join(", ")} — проверка идёт по исходному тексту`, "warn");
+    }
     const checks = BadAIExtract.validate(data, cfg);
+    if (rewritten.length) checks.unshift({ level: "warning", field: "transcript", message: `ИИ переписал текст с числами, которых нет в исходном тексте (${rewritten.slice(0, 6).map((x) => x.replace(".", ",")).join(", ")}) — состав и дозы ИИ сверены с исходным текстом; проверьте количества` });
+    // ответ оборвался по пределу длины: часть веществ или текста могла не вернуться — видно в списке проверок, а не только в журнале
+    if (log.response.finish_reason === "length") checks.unshift({ level: "warning", field: "response", message: "ответ ИИ оборвался по пределу длины модели — анкета может быть неполной (часть веществ или текста не вернулась); проверьте состав по фото" });
+    if (!data.packaging) checks.push({ level: "info", field: "packaging", message: "ИИ не вернул сведения об упаковке (знак ЕАС, DataMatrix, маркировка материала) — они проверяются вручную" });
     log.checks = checks;
     dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
       `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
@@ -593,13 +610,14 @@
   function productFromAI(ex) {
     const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
     for (const l of p.log) dbg(`  → ${l}`);
-    const parsed = engine.productFromText(ex.data.transcript || "");
+    const text = ex.data.transcript || "", parsed = engine.productFromText(text);
     const cmp = BadAIExtract.compareWithParser(p, parsed, engine);
+    const push = (c) => { if (ex.checks && !ex.checks.some((x) => x.message === c.message)) ex.checks.push(c); };
     // вещество с количеством есть в тексте, а ИИ его не вернул — предупредить (не только в журнале)
-    for (const m of BadAIExtract.missedActives(p, parsed, engine)) {
-      const message = `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав`;
-      if (ex.checks && !ex.checks.some((c) => c.message === message)) ex.checks.push({ level: "warning", field: "actives", message });
-    }
+    for (const m of BadAIExtract.missedActives(p, parsed, engine))
+      push({ level: "warning", field: "actives", message: `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав` });
+    // другое количество, единица, колонка или приём в сутки, чем в разборе того же текста правилами
+    for (const c of BadAIExtract.crossCheck(p, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text), ex.data)) push(c);
     dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
     ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
     ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,
@@ -887,7 +905,15 @@
     const list = history();
     if (replaceHistory) { const h = list.find((x) => x.id === replaceHistory); if (h) return h; }
     const name = (product.name || "").trim();
-    return name && name !== "Без названия" ? list.find((h) => h.product === name && !h.superseded_by) || null : null;
+    if (!name || name === "Без названия") return null;
+    // одно название у разных товаров бывает: номер СГР в обоих текстах — должен совпасть
+    const sgr = (t) => new Set(BadEngine.findSgr(String(t || "")).map((n) => n.raw.replace(/\s+/g, "").toUpperCase()));
+    const mine = sgr(product.label_text);
+    return list.find((h) => {
+      if (h.product !== name || h.superseded_by) return false;
+      const theirs = sgr(h.text);
+      return !mine.size || !theirs.size || [...mine].some((n) => theirs.has(n));
+    }) || null;
   }
   /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно. */
   function recheckDiff(base, rep) {
@@ -1093,7 +1119,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) { $("perday").value = perDay; doseGuess = false; }
+    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
@@ -1461,9 +1487,11 @@
     const amt = row.querySelector(".c-amount");
     if (c.amount_min != null) row.dataset.min = String(c.amount_min);
     if (c.negative) row.dataset.neg = "1";
-    if (row.dataset.min || row.dataset.neg) {
+    if (row.dataset.min || row.dataset.neg || c.textAmount) {
       amt.classList.add("c-flag");
-      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись" : `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`;
+      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись"
+        : row.dataset.min ? `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`
+        : `ИИ прочитал ${amt.value} ${c.unit || ""}, а в тексте этикетки — ${c.textAmount}: сверьте с этикеткой`;
       amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
     }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
@@ -1552,7 +1580,7 @@
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
-    $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
+    $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
     doseGuess = d.found === false && !d.note.startsWith("Количества");
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
@@ -1570,7 +1598,7 @@
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
     block: +String(c.block || 0) || 0, role: c.role || null,
-    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative });
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -1591,13 +1619,16 @@
   function fieldsFromAI(ex) {
     const p = productFromAI(ex);
     const raw = String(ex.data.transcript || "").replace(/\r\n?/g, "\n");
+    // вещество, у которого ИИ прочитал не то количество, что в тексте этикетки, — пометка у поля количества
+    const differ = new Map(BadAIExtract.mismatches(p, engine.productFromText(raw), engine, null).filter((m) => m.kind === "amount").map((m) => [m.id, m.text]));
+    const mark = (i) => { const n = i.amount != null && engine.findNutrient(i.name); return n && differ.has(n.id) ? { ...i, textAmount: differ.get(n.id) } : i; };
     const prep = BadTextPrep.stripWebNoise(raw).text;
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
-      rows: [...p.ingredients.filter((i) => i.amount != null), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
+      rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
       perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
@@ -1638,7 +1669,7 @@
     $("sec-list").replaceChildren(...(f.secs.length ? f.secs : [{ title: "", body: "" }]).map(secRow));
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
-    $("perday").value = f.perDay ?? ""; $("perunit").checked = f.perUnit;
+    $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
     doseGuess = false;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
@@ -1675,8 +1706,31 @@
     showStep(1); focusStep(1);
   });
 
-  // число целиком: «500–900», «~500», «500мг» — не число (частичный разбор parseFloat молча дал бы 500)
-  const num = (v) => { const s = String(v ?? "").replace(/\s/g, "").replace(",", "."); return /^[+]?\d+(?:\.\d+)?$|^[+]?\.\d+$/.test(s) ? +s : null; };
+  // число целиком: «500–900», «~500», «500мг» — не число (частичный разбор parseFloat молча дал бы 500); дробь «1/3» — число
+  const num = (v) => {
+    const s = String(v ?? "").replace(/\s/g, "").replace(",", ".");
+    const f = /^(\d+)\/(\d+)$/.exec(s);
+    if (f) return +f[2] > 0 ? +f[1] / +f[2] : null;
+    return /^[+]?\d+(?:\.\d+)?$|^[+]?\.\d+$/.test(s) ? +s : null;
+  };
+  // приёмов в сутки в поле: 1 капсула из порции в 3 — «1/3», а не округлённое «0,33» (доза 3,333…, а не 3,3)
+  function perDayText(x) {
+    if (x == null || x === "" || !Number.isFinite(+x)) return x ?? "";
+    x = +x;
+    if (Math.abs(x * 1000 - Math.round(x * 1000)) < 1e-6) return String(Math.round(x * 1000) / 1000).replace(".", ",");
+    for (let q = 2; q <= 12; q++) if (Math.abs(x * q - Math.round(x * q)) < 1e-6) return `${Math.round(x * q)}/${q}`;
+    return String(x).replace(".", ",");
+  }
+  /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
+      замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
+  function analyzeAIProduct(product, ex) {
+    const rep = engine.analyze(product);
+    if (!ex || !ex.data) return rep;
+    const text = String(ex.data.transcript || "");
+    const extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+    if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    return rep;
+  }
 
   /** Проценты суточной потребности, которые ИИ нашёл на этикетке (АУП, РУСП, НФП): таблица в разделы этикетки не входит,
       а для проверки маркировки («указан ли % суточной потребности») они нужны. */
@@ -1719,11 +1773,15 @@
       r.querySelector(".c-amount").focus();
       return;
     }
+    // приёмов в сутки — число или дробь («2», «0,5», «1/3»); другое не превращается молча в 0
+    const pd = $("perday"), pdBad = pd.value.trim() !== "" && !(num(pd.value) > 0);
+    pd.toggleAttribute("aria-invalid", pdBad);
+    if (pdBad) { showError(`Приёмов в сутки «${pd.value.trim()}» — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
     const product = productFromReview();
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = engine.analyze(product); stale = false; labelTypos = []; aiText = null;
+    report = analyzeAIProduct(product, currentAI); stale = false; labelTypos = []; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
@@ -2033,6 +2091,7 @@
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
       x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
       x.incomplete && !x.truncated ? el("p", { class: "sgr-unv" }, "ИИ не разобрал разделы или не оценил состав — «полное соответствие» по такому ответу не ставится. Повторите сверку.") : null,
+      x.conflict ? el("p", { class: "sgr-unv" }, `Процент не совпадает с выводами ИИ — ${x.conflict}.`) : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -2056,7 +2115,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
     return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
-      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete,
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete, conflict: x.conflict || "",
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
       sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
@@ -2167,7 +2226,8 @@
   // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
   let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
   const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
-  const LC_LABEL = { fail: "Нарушение", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
+  // невыполненное требование к этикетке в итоге — «замечание» (уровень warning), поэтому и здесь «Замечание», а не «Нарушение»
+  const LC_LABEL = { fail: "Замечание", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
     catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
@@ -2195,7 +2255,7 @@
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
-    const WORDS = { fail: ["нарушение", "нарушения", "нарушений"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
+    const WORDS = { fail: ["замечание", "замечания", "замечаний"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
     const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
     const nodes = [el("h3", { class: "grp-title", id: "lc-h", tabindex: "-1" }, "Проверка этикетки"),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
@@ -2241,10 +2301,13 @@
       const d = parsed.data;
       d.translation = d.translation || []; d.unclear = d.unclear || [];
       // опечатку можно исправить в тексте, только если её фрагмент действительно есть в тексте
-      d.typos = (d.typos || []).filter((t) => t && t.wrong && t.right && t.wrong !== t.right)
-        .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right) }));
-      // правка, меняющая число или единицу, в исправленный текст сама не попадает
-      labelTypos = d.typos.filter((t) => t.found && !t.amount);
+      d.typos = (d.typos || []).filter((t) => t && typeof t.wrong === "string" && typeof t.right === "string" && t.wrong && t.right && t.wrong !== t.right)
+        .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right), meaning: BadLabelFix.changesMeaning(t.wrong, t.right) }));
+      // правка, меняющая число, единицу или смысл («не», знак, другое слово), в исправленный текст сама не попадает
+      labelTypos = d.typos.filter((t) => t.found && !t.amount && !t.meaning);
+      // ответ оборвался по пределу длины — список замечаний может быть неполным
+      const finish = r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason;
+      if (finish === "length") { d.truncated = true; dbg("Проверка текста: ответ ИИ оборвался по пределу длины — замечания могут быть неполными", "warn"); }
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
       if (lastProduct !== forProduct) return;
@@ -2274,11 +2337,13 @@
       el("p", { class: "lc-title" }, `ИИ: проверка текста — ${n ? `замечаний ${n}` : "замечаний нет"}`,
         el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
       d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
-        t.reason ? ` — ${t.reason}` : "", t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
-          : t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
+        t.reason ? ` — ${t.reason}` : "", !t.found ? " (фрагмент не найден в тексте — исправьте вручную)"
+          : t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
+          : t.meaning ? ` (${t.meaning} — это не опечатка; в исправленный текст не внесено)` : "")))) : null,
       d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x))),
         el("p", { class: "lc-basis" }, "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2)")) : null,
       d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
+      d.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался по пределу длины — список замечаний может быть неполным. Повторите проверку.") : null,
       el("p", { class: "hint" }, "Замечания ИИ — подсказка: проверьте их сами."));
   }
 
@@ -2399,7 +2464,10 @@
 
     // сводка «Что исправить»: по разделам, с переходом к разделу (сначала главное, подробности — ниже)
     const lcSet = new Set((r.label_checks || []).map((i) => i.id));
-    const lcFails = (r.label_checks || []).filter((i) => i.status === "fail").length + by.label.filter((f) => !lcSet.has(f.code) && f.level !== "info").length;
+    // замечание вне списка требований с тем же текстом, что у пункта списка (% АУП), — один пункт, а не два
+    const lcMsgs = new Set((r.label_checks || []).filter((i) => i.status !== "na" && i.message).map((i) => i.message));
+    const labelExtra = by.label.filter((f) => !lcSet.has(f.code) && !lcMsgs.has(f.message));
+    const lcFails = (r.label_checks || []).filter((i) => i.status === "fail").length + labelExtra.filter((f) => f.level !== "info").length;
     const sumRows = [
       over.length ? ["crit", `Превышена норма: ${over.map((n) => n.name).join(", ")}`, "sec-doses"] : null,
       by.composition.length ? [by.composition.some((f) => f.level === "critical") ? "crit" : "warn", `Состав и дозы: ${plural(by.composition.length, "замечание", "замечания", "замечаний")}`, "sec-comp"] : null,
@@ -2424,8 +2492,7 @@
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
-    const lcIds = new Set((r.label_checks || []).map((i) => i.id));
-    nodes.push(...labelSection(r, by.label.filter((f) => !lcIds.has(f.code))));
+    nodes.push(...labelSection(r, labelExtra));
     const reg = registryCard();
     if (reg) nodes.push(...reg);
     const sgrL = sgrLabelCard();
@@ -2581,7 +2648,11 @@
 
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
-    const out = [BadEngine.toMarkdown(report)];
+    // готовность к печати — сразу под итогом, как на экране и в PDF/Word
+    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess });
+    const md = BadEngine.toMarkdown(report).split("\n"), at = md.findIndex((l) => l.startsWith("**Итог:**"));
+    md.splice(at + 1, 0, "", `**${pr.status}**`, "", `_${pr.note}_`);
+    const out = [md.join("\n")];
     const sl = sgrLabelFact();
     if (sl) {
       out.push("", "## Сверка с этикеткой из СГР", "", `**${sl.overall}** — ${sl.levelText} утверждённой при регистрации этикетке (СГР ${sl.number})`, "",
@@ -2602,6 +2673,7 @@
           (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
         if (a.truncated) out.push("", "**Внимание:** ответ ИИ оборвался — показана только полученная часть.");
         if (a.incomplete && !a.truncated) out.push("", "**Внимание:** ИИ не разобрал разделы или не оценил состав — полное соответствие по такому ответу не ставится.");
+        if (a.conflict) out.push("", `**Внимание:** процент не совпадает с выводами ИИ — ${a.conflict}.`);
         if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
         if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
         if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
@@ -2895,7 +2967,7 @@
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
-    analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
+    analyzeProduct: async (p, ex = null) => { await dataReady; return analyzeAIProduct(p, ex); },
     ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,

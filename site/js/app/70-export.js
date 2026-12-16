@@ -80,7 +80,11 @@
 
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
-    const out = [BadEngine.toMarkdown(report)];
+    // готовность к печати — сразу под итогом, как на экране и в PDF/Word
+    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess });
+    const md = BadEngine.toMarkdown(report).split("\n"), at = md.findIndex((l) => l.startsWith("**Итог:**"));
+    md.splice(at + 1, 0, "", `**${pr.status}**`, "", `_${pr.note}_`);
+    const out = [md.join("\n")];
     const sl = sgrLabelFact();
     if (sl) {
       out.push("", "## Сверка с этикеткой из СГР", "", `**${sl.overall}** — ${sl.levelText} утверждённой при регистрации этикетке (СГР ${sl.number})`, "",
@@ -101,6 +105,7 @@
           (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
         if (a.truncated) out.push("", "**Внимание:** ответ ИИ оборвался — показана только полученная часть.");
         if (a.incomplete && !a.truncated) out.push("", "**Внимание:** ИИ не разобрал разделы или не оценил состав — полное соответствие по такому ответу не ставится.");
+        if (a.conflict) out.push("", `**Внимание:** процент не совпадает с выводами ИИ — ${a.conflict}.`);
         if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
         if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
         if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));

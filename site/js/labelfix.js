@@ -34,6 +34,36 @@
   /** Меняет ли правка число или единицу. */
   const changesAmount = (a, b) => amountSig(a) !== amountSig(b);
 
+  // слова фрагмента (буквы), отрицания и знаки чисел
+  const words = (s) => (low(String(s)).match(/\p{L}+/gu) || []);
+  const NEG = new Set(["не", "нет", "ни", "без", "not", "no", "without", "non"]);
+  const negs = (s) => words(s).filter((w) => NEG.has(w)).length;
+  const signs = (s) => [...String(s).matchAll(/(^|[^\p{L}\d])([+\-−–]?)\s*(\d+(?:[.,]\d+)?)/gu)].map((m) => (m[2] && m[2] !== "+" ? "-" : "+") + m[3]).join("|");
+  function dist(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? d[i - 2][j - 2] + 1 : Infinity);
+    return d[a.length][b.length];
+  }
+  /** Меняет ли «опечатка» смысл: убирает или добавляет «не», меняет знак числа («+5 °C» → «-5 °C»),
+      заменяет слово другим словом («цитрат» → «оксид»), а не исправляет его написание. → причина или "" */
+  function changesMeaning(a, b) {
+    if (negs(a) !== negs(b)) return "меняется отрицание («не», «без»)";
+    if (signs(a) !== signs(b)) return amountSig(a) !== amountSig(b) ? "меняется число" : "меняется знак числа";
+    const wa = words(a), wb = words(b), left = [...wa];
+    for (const w of wb) { const k = left.indexOf(w); if (k >= 0) left.splice(k, 1); }
+    const added = wb.filter((w) => !wa.includes(w));
+    for (const w of added) {
+      if (w.length < 3 || !left.length) continue;                     // вставка пропущенного слова — не замена
+      const k = left.findIndex((x) => dist(x, w) <= Math.max(1, Math.round(0.34 * Math.max(x.length, w.length))));
+      if (k < 0) return `заменяется слово («${left[0]}» → «${w}»), а не исправляется написание`;
+      left.splice(k, 1);
+    }
+    return "";
+  }
+
   /**
    * @param {string} text исходный текст этикетки
    * @param {Array} items report.label_checks
@@ -87,6 +117,13 @@
           fix: "Сверьте с рецептурой и документами; если это действительно опечатка — исправьте вручную" });
         continue;
       }
+      // «не рекомендуется» → «рекомендуется», «цитрат» → «оксид», «+5 °C» → «-5 °C» — другой смысл, а не опечатка: только вручную
+      const why = changesMeaning(ty.wrong, ty.right);
+      if (why) {
+        manual.push({ title: "Правка, меняющая смысл", message: `ИИ предлагает заменить «${ty.wrong}» на «${ty.right}» — ${why}`,
+          fix: "Это не опечатка: сверьте с рецептурой и документами; если правка нужна — внесите её вручную" });
+        continue;
+      }
       const k = text.indexOf(ty.wrong);
       if (k >= 0 && !edits.some((e) => e.len && k < e.pos + e.len && e.pos < k + ty.wrong.length))
         edits.push({ pos: k, len: ty.wrong.length, s: ty.right, order: edits.length });
@@ -106,5 +143,5 @@
     return { segments, plain, edits: edits.length, manual };
   }
 
-  return { build, compositionRange, changesAmount };
+  return { build, compositionRange, changesAmount, changesMeaning };
 });

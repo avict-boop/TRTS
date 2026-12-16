@@ -39,9 +39,11 @@
     const amt = row.querySelector(".c-amount");
     if (c.amount_min != null) row.dataset.min = String(c.amount_min);
     if (c.negative) row.dataset.neg = "1";
-    if (row.dataset.min || row.dataset.neg) {
+    if (row.dataset.min || row.dataset.neg || c.textAmount) {
       amt.classList.add("c-flag");
-      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись" : `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`;
+      amt.title = c.negative ? "На этикетке перед числом минус — исправьте запись"
+        : row.dataset.min ? `На этикетке диапазон ${String(c.amount_min).replace(".", ",")}–${amt.value} — дозы считаются по верхней границе`
+        : `ИИ прочитал ${amt.value} ${c.unit || ""}, а в тексте этикетки — ${c.textAmount}: сверьте с этикеткой`;
       amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
     }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
@@ -130,7 +132,7 @@
     $("sec-count").textContent = secs.length ? `(${plural(secs.length, "раздел", "раздела", "разделов")})` : "";
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
-    $("perday").value = d.perDay; $("perunit").checked = d.perUnit;
+    $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
     doseGuess = d.found === false && !d.note.startsWith("Количества");
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
@@ -148,7 +150,7 @@
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
     block: +String(c.block || 0) || 0, role: c.role || null,
-    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative });
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -169,13 +171,16 @@
   function fieldsFromAI(ex) {
     const p = productFromAI(ex);
     const raw = String(ex.data.transcript || "").replace(/\r\n?/g, "\n");
+    // вещество, у которого ИИ прочитал не то количество, что в тексте этикетки, — пометка у поля количества
+    const differ = new Map(BadAIExtract.mismatches(p, engine.productFromText(raw), engine, null).filter((m) => m.kind === "amount").map((m) => [m.id, m.text]));
+    const mark = (i) => { const n = i.amount != null && engine.findNutrient(i.name); return n && differ.has(n.id) ? { ...i, textAmount: differ.get(n.id) } : i; };
     const prep = BadTextPrep.stripWebNoise(raw).text;
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
-      rows: [...p.ingredients.filter((i) => i.amount != null), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
+      rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
       perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
@@ -216,7 +221,7 @@
     $("sec-list").replaceChildren(...(f.secs.length ? f.secs : [{ title: "", body: "" }]).map(secRow));
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
-    $("perday").value = f.perDay ?? ""; $("perunit").checked = f.perUnit;
+    $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
     doseGuess = false;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
@@ -253,8 +258,31 @@
     showStep(1); focusStep(1);
   });
 
-  // число целиком: «500–900», «~500», «500мг» — не число (частичный разбор parseFloat молча дал бы 500)
-  const num = (v) => { const s = String(v ?? "").replace(/\s/g, "").replace(",", "."); return /^[+]?\d+(?:\.\d+)?$|^[+]?\.\d+$/.test(s) ? +s : null; };
+  // число целиком: «500–900», «~500», «500мг» — не число (частичный разбор parseFloat молча дал бы 500); дробь «1/3» — число
+  const num = (v) => {
+    const s = String(v ?? "").replace(/\s/g, "").replace(",", ".");
+    const f = /^(\d+)\/(\d+)$/.exec(s);
+    if (f) return +f[2] > 0 ? +f[1] / +f[2] : null;
+    return /^[+]?\d+(?:\.\d+)?$|^[+]?\.\d+$/.test(s) ? +s : null;
+  };
+  // приёмов в сутки в поле: 1 капсула из порции в 3 — «1/3», а не округлённое «0,33» (доза 3,333…, а не 3,3)
+  function perDayText(x) {
+    if (x == null || x === "" || !Number.isFinite(+x)) return x ?? "";
+    x = +x;
+    if (Math.abs(x * 1000 - Math.round(x * 1000)) < 1e-6) return String(Math.round(x * 1000) / 1000).replace(".", ",");
+    for (let q = 2; q <= 12; q++) if (Math.abs(x * q - Math.round(x * q)) < 1e-6) return `${Math.round(x * q)}/${q}`;
+    return String(x).replace(".", ",");
+  }
+  /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
+      замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
+  function analyzeAIProduct(product, ex) {
+    const rep = engine.analyze(product);
+    if (!ex || !ex.data) return rep;
+    const text = String(ex.data.transcript || "");
+    const extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+    if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    return rep;
+  }
 
   /** Проценты суточной потребности, которые ИИ нашёл на этикетке (АУП, РУСП, НФП): таблица в разделы этикетки не входит,
       а для проверки маркировки («указан ли % суточной потребности») они нужны. */
@@ -297,11 +325,15 @@
       r.querySelector(".c-amount").focus();
       return;
     }
+    // приёмов в сутки — число или дробь («2», «0,5», «1/3»); другое не превращается молча в 0
+    const pd = $("perday"), pdBad = pd.value.trim() !== "" && !(num(pd.value) > 0);
+    pd.toggleAttribute("aria-invalid", pdBad);
+    if (pdBad) { showError(`Приёмов в сутки «${pd.value.trim()}» — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
     const product = productFromReview();
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = engine.analyze(product); stale = false; labelTypos = []; aiText = null;
+    report = analyzeAIProduct(product, currentAI); stale = false; labelTypos = []; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,

@@ -24,7 +24,7 @@
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
-    analyzeProduct: async (p) => { await dataReady; return engine.analyze(p); },
+    analyzeProduct: async (p, ex = null) => { await dataReady; return analyzeAIProduct(p, ex); },
     ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,

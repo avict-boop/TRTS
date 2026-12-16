@@ -287,6 +287,7 @@
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
       x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
       x.incomplete && !x.truncated ? el("p", { class: "sgr-unv" }, "ИИ не разобрал разделы или не оценил состав — «полное соответствие» по такому ответу не ставится. Повторите сверку.") : null,
+      x.conflict ? el("p", { class: "sgr-unv" }, `Процент не совпадает с выводами ИИ — ${x.conflict}.`) : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -310,7 +311,7 @@
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
     return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
-      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete,
+      model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete, conflict: x.conflict || "",
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
       sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
@@ -421,7 +422,8 @@
   // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
   let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
   const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
-  const LC_LABEL = { fail: "Нарушение", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
+  // невыполненное требование к этикетке в итоге — «замечание» (уровень warning), поэтому и здесь «Замечание», а не «Нарушение»
+  const LC_LABEL = { fail: "Замечание", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => (btn.textContent = t), 1600); }
     catch { showError("Не удалось скопировать — выделите текст и скопируйте вручную"); }
@@ -449,7 +451,7 @@
     if (!all.length) return [];
     const of = (st) => all.filter((i) => i.status === st);
     const fails = of("fail"), advice = of("advice"), manual = of("manual"), info = of("info"), ok = of("ok");
-    const WORDS = { fail: ["нарушение", "нарушения", "нарушений"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
+    const WORDS = { fail: ["замечание", "замечания", "замечаний"], advice: ["рекомендация", "рекомендации", "рекомендаций"], manual: ["вопрос к уточнению", "вопроса к уточнению", "вопросов к уточнению"], ok: ["пункт без замечаний", "пункта без замечаний", "пунктов без замечаний"] };
     const chip = (st, n) => n ? el("span", { class: "lc-chip lc-" + st }, plural(n, ...WORDS[st])) : null;
     const nodes = [el("h3", { class: "grp-title", id: "lc-h", tabindex: "-1" }, "Проверка этикетки"),
       el("p", { class: "lc-chips" }, chip("fail", fails.length), chip("advice", advice.length), chip("manual", manual.length), chip("ok", ok.length))];
@@ -495,10 +497,13 @@
       const d = parsed.data;
       d.translation = d.translation || []; d.unclear = d.unclear || [];
       // опечатку можно исправить в тексте, только если её фрагмент действительно есть в тексте
-      d.typos = (d.typos || []).filter((t) => t && t.wrong && t.right && t.wrong !== t.right)
-        .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right) }));
-      // правка, меняющая число или единицу, в исправленный текст сама не попадает
-      labelTypos = d.typos.filter((t) => t.found && !t.amount);
+      d.typos = (d.typos || []).filter((t) => t && typeof t.wrong === "string" && typeof t.right === "string" && t.wrong && t.right && t.wrong !== t.right)
+        .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right), meaning: BadLabelFix.changesMeaning(t.wrong, t.right) }));
+      // правка, меняющая число, единицу или смысл («не», знак, другое слово), в исправленный текст сама не попадает
+      labelTypos = d.typos.filter((t) => t.found && !t.amount && !t.meaning);
+      // ответ оборвался по пределу длины — список замечаний может быть неполным
+      const finish = r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason;
+      if (finish === "length") { d.truncated = true; dbg("Проверка текста: ответ ИИ оборвался по пределу длины — замечания могут быть неполными", "warn"); }
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
       if (lastProduct !== forProduct) return;
@@ -528,11 +533,13 @@
       el("p", { class: "lc-title" }, `ИИ: проверка текста — ${n ? `замечаний ${n}` : "замечаний нет"}`,
         el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
       d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
-        t.reason ? ` — ${t.reason}` : "", t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
-          : t.found ? "" : " (фрагмент не найден в тексте — исправьте вручную)")))) : null,
+        t.reason ? ` — ${t.reason}` : "", !t.found ? " (фрагмент не найден в тексте — исправьте вручную)"
+          : t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
+          : t.meaning ? ` (${t.meaning} — это не опечатка; в исправленный текст не внесено)` : "")))) : null,
       d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x))),
         el("p", { class: "lc-basis" }, "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2)")) : null,
       d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
+      d.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался по пределу длины — список замечаний может быть неполным. Повторите проверку.") : null,
       el("p", { class: "hint" }, "Замечания ИИ — подсказка: проверьте их сами."));
   }
 
@@ -653,7 +660,10 @@
 
     // сводка «Что исправить»: по разделам, с переходом к разделу (сначала главное, подробности — ниже)
     const lcSet = new Set((r.label_checks || []).map((i) => i.id));
-    const lcFails = (r.label_checks || []).filter((i) => i.status === "fail").length + by.label.filter((f) => !lcSet.has(f.code) && f.level !== "info").length;
+    // замечание вне списка требований с тем же текстом, что у пункта списка (% АУП), — один пункт, а не два
+    const lcMsgs = new Set((r.label_checks || []).filter((i) => i.status !== "na" && i.message).map((i) => i.message));
+    const labelExtra = by.label.filter((f) => !lcSet.has(f.code) && !lcMsgs.has(f.message));
+    const lcFails = (r.label_checks || []).filter((i) => i.status === "fail").length + labelExtra.filter((f) => f.level !== "info").length;
     const sumRows = [
       over.length ? ["crit", `Превышена норма: ${over.map((n) => n.name).join(", ")}`, "sec-doses"] : null,
       by.composition.length ? [by.composition.some((f) => f.level === "critical") ? "crit" : "warn", `Состав и дозы: ${plural(by.composition.length, "замечание", "замечания", "замечаний")}`, "sec-comp"] : null,
@@ -678,8 +688,7 @@
         nodes.push(head, el("ul", { class: "findings" }, ...items.map(findingCard)));
       }
     }
-    const lcIds = new Set((r.label_checks || []).map((i) => i.id));
-    nodes.push(...labelSection(r, by.label.filter((f) => !lcIds.has(f.code))));
+    nodes.push(...labelSection(r, labelExtra));
     const reg = registryCard();
     if (reg) nodes.push(...reg);
     const sgrL = sgrLabelCard();

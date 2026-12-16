@@ -17,16 +17,21 @@
   const PRINT_NOTE = "Предварительный отчёт программы — не является разрешением на печать. Решение о печати принимает ответственный специалист по утверждённому макету, фото этикетки и документам.";
   /** Готовность к печати: что ещё осталось сделать до решения о печати (по данным программы). */
   const OWN_LINE = new Set(["sgr_registry_error", "sgr_label_none", "sgr_label_partial"]);
+  const LC_DONE = new Set(["ok", "na", "advice", "info"]);
   function printReadiness(r, meta = {}) {
-    const c = r.counts || {}, left = [];
-    const manual = (r.label_checks || []).filter((i) => i.status === "manual").length;
-    const has = (code) => (r.findings || []).some((f) => f.code === code);
+    const c = r.counts || {}, left = [], fs = r.findings || [], lc = r.label_checks || [];
+    // счёт — и по сводке, и по самим замечаниям: отчёт со сводкой «0» и замечанием внутри не «готов»
+    const count = (lv) => Math.max(c[lv] || 0, fs.filter((f) => f.level === lv).length);
+    const has = (code) => fs.some((f) => f.code === code);
+    // пункт с неизвестным статусом — как «уточнить вручную»; невыполненный пункт без своего замечания — тоже не готово
+    const manual = lc.filter((i) => i.status === "manual" || (!LC_DONE.has(i.status) && i.status !== "fail")).length;
+    const lcFail = lc.filter((i) => i.status === "fail" && !fs.some((f) => f.code === i.id || f.message === i.message)).length;
     // «реестр не ответил», «нет текста этикетки в реестре», «только часть» — отдельные пункты ниже, не в общем счёте
-    const own = (r.findings || []).filter((f) => f.level === "warning" && OWN_LINE.has(f.code)).length;
-    const warn = Math.max(0, (c.warning || 0) - own);
-    if (c.critical) left.push(`устранить нарушения (${c.critical})`);
+    const own = fs.filter((f) => f.level === "warning" && OWN_LINE.has(f.code)).length;
+    const warn = Math.max(0, count("warning") - own) + lcFail;
+    if (count("critical")) left.push(`устранить нарушения (${count("critical")})`);
     if (warn) left.push(`разобрать замечания (${warn})`);
-    if (!(r.label_checks || []).length) left.push("проверить этикетку по списку требований (текст этикетки не проверялся)");
+    if (!lc.length) left.push("проверить этикетку по списку требований (текст этикетки не проверялся)");
     if (manual) left.push(`уточнить пункты этикетки вручную (${manual})`);
     if (meta.doseGuess) left.push("указать режим приёма (в тексте не найден, принят 1 приём в сутки)");
     if (!r.registry_checked) left.push(has("sgr_registry_error") ? "сверить СГР с Единым реестром ЕАЭС (реестр не ответил — повторите проверку)"
@@ -54,17 +59,18 @@
           + (n.limit_note ? `; предел — ${n.limit_note}` : "") };
     });
     const LC = (r.label_checks || []).filter((i) => i.status !== "na");
-    const LC_IDS = new Set(LC.map((i) => i.id));
+    const LC_IDS = new Set(LC.map((i) => i.id)), LC_MSG = new Set(LC.map((i) => i.message).filter(Boolean));
     const groups = [];
     for (const [key, title] of meta.groups) {
-      const items = r.findings.filter((f) => meta.groupOf(f) === key && !LC_IDS.has(f.code));
+      // замечание с тем же текстом, что у пункта проверки этикетки (% АУП), — один раз, в таблице этикетки
+      const items = r.findings.filter((f) => meta.groupOf(f) === key && !LC_IDS.has(f.code) && !LC_MSG.has(f.message));
       if (items.length) groups.push({ title, items: items.sort((a, b) => (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1)) });
     }
     const info = r.findings.filter((f) => f.level === "info" && !LC_IDS.has(f.code));  // «в норме» уже видно в таблице доз
-    const LC_RES = { fail: "Нарушение", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить", ok: "Проверено без замечаний" };
+    const LC_RES = { fail: "Замечание", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить", ok: "Проверено без замечаний" };
     const lcOrder = ["fail", "advice", "info", "manual", "ok"];
     const label = LC.length ? {
-      summary: [["Нарушений", "fail"], ["Рекомендаций", "advice"], ["Нужно уточнить", "manual"], ["Проверено без замечаний", "ok"]]
+      summary: [["Замечаний", "fail"], ["Рекомендаций", "advice"], ["Нужно уточнить", "manual"], ["Проверено без замечаний", "ok"]]
         .map(([t, st]) => [t, LC.filter((i) => i.status === st).length, st]),
       rows: [...LC].sort((a, b) => lcOrder.indexOf(a.status) - lcOrder.indexOf(b.status)).map((i) => ({
         title: i.title, status: i.status, result: LC_RES[i.status],
@@ -205,6 +211,7 @@
             (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", ...muted, margin: [0, 0, 0, 4] }] : []),
           ...(a.truncated ? [{ text: "Ответ ИИ оборвался — показана только полученная часть.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.incomplete && !a.truncated ? [{ text: "ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
+          ...(a.conflict ? [{ text: `Процент не совпадает с выводами ИИ — ${a.conflict}.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.unverified ? [{ text: `В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []));
         if (a.falseAlarms.length) content.push({ text: `Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] },
           ol(a.falseAlarms.map((f) => ({ text: [`${f.text}`, f.comment ? { text: `\nИИ: ${f.comment}`, ...muted } : ""], margin: [0, 0, 0, 3] }))));
@@ -396,6 +403,7 @@
           (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", { size: 18, color: COLORS.muted }), { spacing: { after: 80 } }));
         if (a.truncated) children.push(p(run("Ответ ИИ оборвался — показана только полученная часть.", { size: 18, color: COLORS.warning })));
         if (a.incomplete && !a.truncated) children.push(p(run("ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", { size: 18, color: COLORS.warning })));
+        if (a.conflict) children.push(p(run(`Процент не совпадает с выводами ИИ — ${a.conflict}.`, { size: 18, color: COLORS.warning })));
         if (a.unverified) children.push(p(run(`В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, { size: 18, color: COLORS.warning })));
         if (a.falseAlarms.length) children.push(sub(`Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`),
           ...num(a.falseAlarms.map((f) => [run(f.text), ...(f.comment ? [run(` ИИ: ${f.comment}`, { size: 17, color: COLORS.muted })] : [])])));
@@ -486,5 +494,5 @@
     return { blob: new Blob([blob], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), name: fileName(m, "docx") };
   }
 
-  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition, printReadiness };
+  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition, printReadiness, PRINT_NOTE };
 })(typeof window !== "undefined" ? window : globalThis);

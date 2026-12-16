@@ -78,10 +78,9 @@
         if (!product.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
         const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
-        const report = await A().analyzeProduct(product);
+        const report = await A().analyzeProduct(product, ex);
         Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: true,
           photo: images[0] ? images[0].file : null });
-        ex.log.final = { verdict: report.verdict, counts: report.counts, findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
         warn();
         return finishItem(it, product, report);
       } catch (e) {
@@ -132,6 +131,9 @@
       const n = BadEngine.findSgr(product.label_text)[0];
       it.registry = n ? { report, status: "manual", number: n.raw } : null;
     }
+    // итог в журнале ИИ — после реестра: замечания реестра меняют итог, журнал должен совпадать с отчётом
+    if (it.ai) it.ai.log.final = { verdict: report.verdict, counts: report.counts, registry: it.registry ? it.registry.status : null,
+      findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
     if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo);
     it.state = "done"; it.status = ""; renderItem(it);
   }
@@ -313,6 +315,8 @@
         it.ai ? it.ai.checks.filter((c) => c.level === "warning").map((c) => "• " + c.message).join("\n") || "—" : "ИИ не применялся",
         readiness(it)];
     });
+    // таблица — тоже предварительный отчёт: пометка «не разрешение на печать» дословно, как в PDF и на экране
+    if (summary.length) summary.push([], [null, "Важно", null, null, null, null, null, null, null, null, null, null, null, BadExport.PRINT_NOTE]);
     const findings = [];
     done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, { v: levelName[f.level], fill: f.level === "info" ? null : f.level },
@@ -325,7 +329,7 @@
       BadEngine.overState(x) ? { v: BadEngine.overText(x), fill: BadEngine.overState(x) === "over" ? "critical" : "warning" }
         : x.upper ? "в норме" : "ВДУ не установлен"])));
     // проверка этикетки: ошибки, рекомендации и «проверить вручную» — с готовыми исправлениями
-    const LC_RES = { fail: "Нарушение", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить" };
+    const LC_RES = { fail: "Замечание", advice: "Рекомендация", info: "Справочно", manual: "Нужно уточнить" };
     const labelRows = [];
     done.forEach((it) => (it.report.label_checks || []).filter((x) => LC_RES[x.status]).forEach((x) => labelRows.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, x.title,
@@ -378,7 +382,9 @@
           used.add(file); files[file] = new Uint8Array(await blob.arrayBuffer());
         }
         files["Сводка.xlsx"] = buildXlsx(fflate);
-        done.forEach((it, n) => { if (it.ai) files[`журналы ИИ/${String(n + 1).padStart(3, "0")} ${it.name.replace(/[\\/:*?"<>|«»]/g, " ").trim()}.json`] = fflate.strToU8(JSON.stringify(it.ai.log, null, 1)); });
+        // журнал ИИ — полный ответ модели и текст этикетки: для разбора ошибок, а не для передачи наружу — только по выбору
+        if ($("batch-ailogs").checked)
+          done.forEach((it, n) => { if (it.ai) files[`журналы ИИ/${String(n + 1).padStart(3, "0")} ${it.name.replace(/[\\/:*?"<>|«»]/g, " ").trim()}.json`] = fflate.strToU8(JSON.stringify(it.ai.log, null, 1)); });
         bytes = fflate.zipSync(files, { level: 0 }); name = `Отчёты БАД - ${today()}.zip`; type = "application/zip";
       }
       const file = new File([bytes], name, { type });

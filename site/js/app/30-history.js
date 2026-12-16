@@ -138,7 +138,15 @@
     const list = history();
     if (replaceHistory) { const h = list.find((x) => x.id === replaceHistory); if (h) return h; }
     const name = (product.name || "").trim();
-    return name && name !== "Без названия" ? list.find((h) => h.product === name && !h.superseded_by) || null : null;
+    if (!name || name === "Без названия") return null;
+    // одно название у разных товаров бывает: номер СГР в обоих текстах — должен совпасть
+    const sgr = (t) => new Set(BadEngine.findSgr(String(t || "")).map((n) => n.raw.replace(/\s+/g, "").toUpperCase()));
+    const mine = sgr(product.label_text);
+    return list.find((h) => {
+      if (h.product !== name || h.superseded_by) return false;
+      const theirs = sgr(h.text);
+      return !mine.size || !theirs.size || [...mine].some((n) => theirs.has(n));
+    }) || null;
   }
   /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно. */
   function recheckDiff(base, rep) {
@@ -344,7 +352,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) { $("perday").value = perDay; doseGuess = false; }
+    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;

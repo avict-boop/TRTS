@@ -494,8 +494,25 @@
     if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
     if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");
     const data = parsed.data;
+    // JSON есть, но не по схеме (actives — объект, а не список…) — как неразобранный ответ: запасной способ
+    const shape = BadAIExtract.shapeError(data);
+    if (shape) { log.parse_error = shape; dbg(`ИИ: анкета не по схеме: ${shape} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не по схеме анкеты (${shape})`), { aiLog: log, parse: true }); }
     log.data = data;
+    // только текст (вставлен или из файла): он и есть этикетка. Расшифровка ИИ — пересказ, она не заменяет исходник:
+    // цитаты, числа и разбор правилами сверяются с исходным текстом, а не с тем, как ИИ его переписал
+    const source = !files.length && texts.length ? texts.join("\n\n").replace(/\r\n?/g, "\n").trim() : null;
+    let rewritten = [];
+    if (source) {
+      rewritten = BadAIExtract.numbersNotIn(data.transcript || "", source);
+      data.transcript_ai = data.transcript || "";
+      data.transcript = source;
+      if (rewritten.length) dbg(`ИИ: в расшифровке ИИ числа, которых нет в исходном тексте: ${rewritten.join(", ")} — проверка идёт по исходному тексту`, "warn");
+    }
     const checks = BadAIExtract.validate(data, cfg);
+    if (rewritten.length) checks.unshift({ level: "warning", field: "transcript", message: `ИИ переписал текст с числами, которых нет в исходном тексте (${rewritten.slice(0, 6).map((x) => x.replace(".", ",")).join(", ")}) — состав и дозы ИИ сверены с исходным текстом; проверьте количества` });
+    // ответ оборвался по пределу длины: часть веществ или текста могла не вернуться — видно в списке проверок, а не только в журнале
+    if (log.response.finish_reason === "length") checks.unshift({ level: "warning", field: "response", message: "ответ ИИ оборвался по пределу длины модели — анкета может быть неполной (часть веществ или текста не вернулась); проверьте состав по фото" });
+    if (!data.packaging) checks.push({ level: "info", field: "packaging", message: "ИИ не вернул сведения об упаковке (знак ЕАС, DataMatrix, маркировка материала) — они проверяются вручную" });
     log.checks = checks;
     dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
       `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
@@ -510,13 +527,14 @@
   function productFromAI(ex) {
     const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
     for (const l of p.log) dbg(`  → ${l}`);
-    const parsed = engine.productFromText(ex.data.transcript || "");
+    const text = ex.data.transcript || "", parsed = engine.productFromText(text);
     const cmp = BadAIExtract.compareWithParser(p, parsed, engine);
+    const push = (c) => { if (ex.checks && !ex.checks.some((x) => x.message === c.message)) ex.checks.push(c); };
     // вещество с количеством есть в тексте, а ИИ его не вернул — предупредить (не только в журнале)
-    for (const m of BadAIExtract.missedActives(p, parsed, engine)) {
-      const message = `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав`;
-      if (ex.checks && !ex.checks.some((c) => c.message === message)) ex.checks.push({ level: "warning", field: "actives", message });
-    }
+    for (const m of BadAIExtract.missedActives(p, parsed, engine))
+      push({ level: "warning", field: "actives", message: `в тексте этикетки есть «${m.raw}», а ИИ не вернул это вещество — проверьте состав` });
+    // другое количество, единица, колонка или приём в сутки, чем в разборе того же текста правилами
+    for (const c of BadAIExtract.crossCheck(p, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text), ex.data)) push(c);
     dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
     ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
     ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,

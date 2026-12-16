@@ -12,7 +12,7 @@ DISCLAIMER = ("Результат носит справочный характе
 
 
 LC_MARK = {"fail": "✗", "advice": "!", "manual": "?", "info": "i", "ok": "✓"}
-LC_NAME = {"fail": "ошибка", "advice": "рекомендация", "manual": "проверить вручную", "info": "справочно", "ok": "выполнено"}
+LC_NAME = {"fail": "замечание", "advice": "рекомендация", "manual": "проверить вручную", "info": "справочно", "ok": "выполнено"}
 
 
 def _label_lines(report: Report, md: bool = False) -> list[str]:
@@ -114,7 +114,9 @@ def to_markdown(report: Report) -> str:
         out.append("")
     out.append("## Результаты проверки\n")
     label_ids = {i["id"] for i in report.label_checks}
-    for f in (f for f in _sorted(report) if f.code not in label_ids):
+    # замечание с тем же текстом, что у пункта проверки этикетки (% АУП), — только в разделе этикетки
+    label_msgs = {i["message"] for i in report.label_checks if i["status"] != "na" and i.get("message")}
+    for f in (f for f in _sorted(report) if f.code not in label_ids and f.message not in label_msgs):
         basis = f" _({f.basis})_" if f.basis else ""
         out.append(f"- **{f.level.label}** — {f.message}{basis}")
     out += [""] + _label_lines(report, md=True) + [f"> {DISCLAIMER}"]
