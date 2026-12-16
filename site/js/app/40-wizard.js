@@ -122,8 +122,11 @@
     if (miss.length) { showError(`Добавьте фото: ${miss.join(", ")}`); return; }
     const status = $("ocr-status"), btn = $("recognize-btn");
     btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
+    const run = beginRun({ requested_mode: "package_ai" });
+    for (const [k, x] of list.entries()) await auditFile(run, x.f, "package_photo", { side: x.title, side_index: k + 1 });
     try {
-      const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title) }, status);
+      const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title), run }, status);
+      if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run.id, reason_code: "NEW_INPUT" }); return; }
       const sides = [...new Set(list.map((x) => x.title.toLowerCase()))];
       ex.pkg = { sides, photos: list.length };
       ex.note = `Проверка упаковки: ${list.length} фото (${sides.join(", ")}). ${ex.note}`;
@@ -141,7 +144,7 @@
           const parts = [];
           for (const [k, x] of list.entries()) {
             status.textContent = `Анкета не получилась — читаю стороны по отдельности: ${k + 1} из ${list.length}…`;
-            const r = await ocrToText(x.f, "ai", { status: () => {}, progress: () => {} });
+            const r = await ocrToText(x.f, "ai", { run, status: () => {}, progress: () => {} });
             parts.push(`[${x.title}]\n${r.text}`);
           }
           pkgPhotos = list.map((x) => ({ url: pkgUrl(x.f), title: x.title }));
@@ -176,7 +179,9 @@
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   let layoutNote = "";                         // макет PDF без текста — предупредить и на шаге «Текст»
   let currentPages = null;                      // все страницы многостраничного скана PDF — распознаются вместе
-  function toTool(file, source, pages = null) {
+  function toTool(file, source, pages = null, keepRun = false) {
+    if (!keepRun) { const run = beginRun({ requested_mode: recogMode() }); auditFile(run, file, source || "photo"); }
+    else if (curRun && pages) curRun.set({ pages_for_ai: pages.length });
     layoutNote = ""; $("layout-note").hidden = true;
     currentPages = pages && pages.length > 1 ? pages : null; layoutPhotos = [];
     setPkgMode(false);
@@ -216,14 +221,14 @@
           if (item.types.includes("text/plain")) {
             const text = await (await item.getType("text/plain")).text();
             dbg(`Из буфера: текст, ${text.length} символов`);
-            return fromText(text, "Текст из буфера обмена.");
+            return fromText(text, "Текст из буфера обмена.", { origin: "clipboard" });
           }
         }
         throw new Error("в буфере нет картинки или текста");
       }
       const text = await navigator.clipboard.readText();
       if (!text.trim()) throw new Error("буфер пуст");
-      fromText(text, "Текст из буфера обмена.");
+      fromText(text, "Текст из буфера обмена.", { origin: "clipboard" });
     } catch (e) {
       dbg(`Буфер обмена недоступен: ${e.message || e}`, "warn");
       showError("Браузер не дал прочитать буфер обмена. Нажмите и удерживайте поле ниже и выберите «Вставить».");
@@ -243,11 +248,11 @@
   $("text-next").addEventListener("click", () => {
     const t = $("paste-zone").value;
     if (!t.trim()) { showError("Вставьте или введите текст состава"); return; }
-    fromText(t, "Текст, введённый вручную.");
+    fromText(t, "Текст, введённый вручную.", { origin: "manual_input" });
   });
   $("example").addEventListener("click", () => {
     fromText(["Supplement Facts", "Serving Size: 1 Capsule",
       "Vitamin D3 (as cholecalciferol) 5,000 IU", "Vitamin B6 (as pyridoxine HCl) 25 mg",
       "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
-      "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.");
+      "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.", { origin: "builtin_example", source_kind: "fixture" });
   });

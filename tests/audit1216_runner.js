@@ -132,7 +132,8 @@ out.applyRegistry = { counts: rep.counts, codes: rep.findings.map((f) => f.code)
   let resolve;
   const state = { lastProduct: { label_text: "Продукт А: витамин D3 100 мкг." }, RULES: rules, aiText: null, labelTypos: [], aiKey: () => "sk-or-v1-proxy",
     $: () => ({ value: "mock/model" }), refreshFixedBox: () => {}, dbg: () => {}, showError: () => {}, waitIn: () => () => {},
-    BadAIExtract: X, BadLabelFix: F, postAINoLimit: () => new Promise((r) => { resolve = r; }) };
+    BadAIExtract: X, BadLabelFix: F, postAINoLimit: () => new Promise((r) => { resolve = r; }),
+    curRun: null, auditAI: () => null };   // журнал аудита выключен: эта проверка — о гонке ответов
   const tc = vm.createContext(state);
   vm.runInContext(range(res, "async function runAITextCheck(", "  function refreshFixedBox("), tc);
   const reply = { res: { ok: true, status: 200 }, ms: 1, data: { model: "mock/model", choices: [{ message: { content: JSON.stringify({ typos: [{ wrong: "Продукт", right: "Продукты" }], translation: [], unclear: [] }) } }] } };

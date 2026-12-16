@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.3";
-  const APP_BUILD = "12175e05fb11";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.4";
+  const APP_BUILD = "cc7d75188596";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -44,14 +44,19 @@
     `${navigator.onLine ? "онлайн" : "ОФЛАЙН"}, адрес ${location.href}`);
 
   // ---------- справочники и движок --------------------------------------------
-  const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules", "special"].map((n) =>
-    fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.json(); })))
-    .then(([prohibited, nutrients, additives, rules, special]) => {
+  const DATA_FILES = ["prohibited", "nutrients", "additives", "rules", "special"];
+  const dataReady = Promise.all(DATA_FILES.map((n) =>
+    fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.text(); })))
+    .then((texts) => {
+      const [prohibited, nutrients, additives, rules, special] = texts.map((t) => JSON.parse(t));
       window.BAD.data = { prohibited, nutrients, additives, rules, special };   // для справочника (ref.js)
+      // журнал аудита: какие именно справочники загружены (байты и SHA-256 — как получены)
+      window.BAD.dataFiles = Object.fromEntries(DATA_FILES.map((n, i) => [n, { bytes: new TextEncoder().encode(texts[i]).length,
+        sha256: window.BadAudit ? BadAudit.sha256(texts[i]) : null }]));
       // версия правил: контрольная сумма справочников — по ней видно, по каким правилам сделана проверка из истории
       let h = 2166136261; for (const ch of JSON.stringify(window.BAD.data)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
       window.BAD.rulesHash = h.toString(36);
-      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => dbg(m) });
+      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => { dbg(m); if (engineLog) engineLog.push(m); } });
       dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
         `разрешённых добавок ${Object.keys(additives.permitted || {}).length}, форм веществ ${Object.keys(special.forms_adult || {}).length}, ` +
         `OCR-исправлений ${(rules.ocr_fixes || []).length}`);
@@ -78,7 +83,370 @@
   const scrollToEl = (node) => node && node.scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "start" });
   function showError(msg) {
     $("err").replaceChildren(msg ? el("div", { class: "error" }, msg) : "");
+    // карточка ошибки: журнал этого запуска можно выгрузить для аудита
+    let run = null;
+    try { run = curRun; } catch { /* журнал аудита ещё не подключён (ошибка при запуске страницы) */ }
+    if (msg && run) { run.error({ code: "UI_ERROR", stage: "ui", message: String(msg) });
+      $("err").firstElementChild.append(" ", el("button", { type: "button", class: "btn ghost small", onclick: () => auditDialog({ kind: "error", runs: [run.id], related: true, title: "Ошибка проверки: журнал до отказа." }) }, "Скачать для аудита (.zip)")); }
     if (msg) $("err").scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" });
+  }
+// ===== 05-audit.js =====
+  // ---------- журнал аудита: запись запуска проверки (js/audit.js), выгрузка — js/auditexport.js ----------
+  // Запуск (run) начинается с принятия входа (фото, текст, макет, запись истории, позиция пакета) и продолжается
+  // до результата, реестра, сверок ИИ и выгрузок. Новый вход — новый запуск; повторная проверка — новый run_id со ссылкой.
+  const AUD = BadAudit.create({ app: { version: APP_VERSION, build: APP_BUILD }, capture: store.get("auditCapture", "basic"),
+    retentionDays: store.get("auditDays", 30), fullRetentionDays: store.get("auditFullDays", 7) });
+  let curRun = null;
+  AUD.recover().then((ids) => { if (ids.length) dbg(`Журнал аудита: незавершённых запусков после закрытия страницы — ${ids.length}, помечены «прерван»`, "warn"); })
+    .catch((e) => dbg(`Журнал аудита: восстановление не удалось: ${e.message}`, "warn"));
+  AUD.prune().catch(() => {});
+  setInterval(() => AUD.heartbeat(), 15000);
+  addEventListener("pagehide", () => { AUD.flush(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) AUD.flush(); });
+  dbg(`Журнал аудита: хранилище ${AUD.storageKind() === "indexeddb" ? "IndexedDB" : "в памяти (IndexedDB недоступна)"}, ` +
+    `объём записи ${AUD.config.capture === "full" ? "полный (с оригиналами и ответами ИИ)" : "основной (без оригиналов и необработанных ответов)"}`);
+
+  /** SHA-256 байтов: crypto.subtle (быстро, только https/localhost) или своя реализация. */
+  async function sha256Of(bytes) {
+    try { if (crypto && crypto.subtle) return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join(""); }
+    catch { /* небезопасный контекст */ }
+    return BadAudit.sha256(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  }
+  /** Среда на момент запуска: версии, настройки, режим PWA, сеть — в общих категориях (без отпечатка устройства). */
+  function envSnapshot() {
+    const ua = navigator.userAgent || "";
+    const engineName = /Firefox\//.test(ua) ? "gecko" : /Chrom(e|ium)\//.test(ua) ? "blink" : /AppleWebKit\//.test(ua) ? "webkit" : "unknown";
+    const device = /iPhone|iPod/.test(ua) ? "phone_ios" : /iPad/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? "tablet_ios"
+      : /Android/.test(ua) ? (/Mobile/.test(ua) ? "phone_android" : "tablet_android") : "desktop";
+    const w = Math.max(screen.width, screen.height);
+    return { app_version: APP_VERSION, build: APP_BUILD, rules_hash: window.BAD.rulesHash || null, data_files: window.BAD.dataFiles || null,
+      server: window.BAD.server || null, service_worker: { controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), cache: window.BAD.swCache || null },
+      pwa_standalone: STANDALONE, online: navigator.onLine, device_category: device, browser_engine: engineName,
+      screen_class: w >= 1600 ? "large" : w >= 1000 ? "medium" : "small", language: navigator.language, number_locale: (0.5).toLocaleString(),
+      time_zone: (Intl.DateTimeFormat().resolvedOptions().timeZone) || null,
+      settings: { recognition: typeof recogMode === "function" ? recogMode() : null, model: $("ai-model") ? $("ai-model").value || null : null,
+        key_location: typeof serverKey !== "undefined" && serverKey ? "server" : "browser_or_none", auto_recognize: store.get("autoRec", true),
+        audit_capture: AUD.config.capture, audit_retention_days: AUD.config.retentionDays } };
+  }
+  /** Новый запуск (прежний одиночный — закрыт: «готово», если результат был, иначе «отменён новым входом»). */
+  function beginRun(o = {}) {
+    if (curRun && curRun.meta.run_status === "running") curRun.finish(curRun.meta.revision_id ? "succeeded" : "cancelled", { reason_code: "NEW_INPUT" });
+    curRun = newRun({ entry: "single", ...o });
+    return curRun;
+  }
+  /** Запуск без смены текущего (позиция пакета, API): среда записывается сразу. */
+  function newRun(o = {}) {
+    const run = AUD.start({ requested_mode: typeof recogMode === "function" ? recogMode() : null, config_hash: window.BAD.rulesHash || null, ...o });
+    try { run.put("environment.json", envSnapshot(), { purpose: "environment" }); } catch (e) { dbg(`Журнал аудита: среда не записана: ${e.message}`, "warn"); }
+    dbg(`Журнал аудита: запуск ${run.id} (${o.entry || "single"}${o.batch_id ? `, пакет ${o.batch_id}, позиция ${o.item_index}` : ""})`);
+    return run;
+  }
+  const runOf = (x) => (x && x.run) || curRun;
+  /** Текст на входе — как есть (переводы строк, контрольная сумма). */
+  function auditText(run, text, origin) {
+    if (!run) return null;
+    const s = String(text ?? ""), sha = BadAudit.sha256(s);
+    const n = (run.meta.inputs || 0) + 1;
+    const ref = run.put(`sources/input-${n}.txt`, s, { media_type: "text/plain; charset=utf-8", purpose: "input_text", sensitivity: "label_content" });
+    run.add("inputs", { input_id: `I${n}`, kind: "text", origin, chars: s.length, lines: s.split("\n").length, sha256: sha, ref, order: n });
+    run.set({ inputs: n, input_set_hash: BadAudit.sha256((run.meta.input_set_hash || "") + sha) });
+    run.set({ product_revision_id: `${run.meta.product_id}:${run.meta.input_set_hash.slice(0, 12)}` });
+    run.ev("input", "completed", { output_refs: [ref], reason_code: origin, component: "intake" });
+    run.route("input");
+    return ref;
+  }
+  /** Файл на входе: контрольная сумма и размер всегда, байты — при полном объёме записи. */
+  async function auditFile(run, file, origin, extra = {}) {
+    if (!run || !file) return null;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer()), sha = await sha256Of(bytes);
+      const b = run.blob(bytes, { sha256: sha, media_type: file.type || "application/octet-stream", purpose: "original", sensitivity: "original_file" });
+      const n = (run.meta.inputs || 0) + 1;
+      const head = [...bytes.slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      const detected = /^ffd8ff/.test(head) ? "image/jpeg" : /^89504e47/.test(head) ? "image/png" : /^25504446/.test(head) ? "application/pdf"
+        : /^504b0304/.test(head) ? "application/zip" : /^52494646/.test(head) ? "image/webp" : /^000000..66747970/.test(head) ? "image/heic_or_mp4" : "unknown";
+      run.add("inputs", { input_id: `I${n}`, kind: "file", origin, name: file.name || null, declared_type: file.type || null, detected_type: detected,
+        bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored, excluded: b.stored ? null : "capture_basic", order: n, ...extra });
+      run.set({ inputs: n, input_set_hash: BadAudit.sha256((run.meta.input_set_hash || "") + sha) });
+      run.set({ product_revision_id: `${run.meta.product_id}:${run.meta.input_set_hash.slice(0, 12)}` });
+      run.ev("input", "completed", { output_refs: [`${run.ref("inputs.jsonl")}#I${n}`], reason_code: origin, component: "intake" });
+      run.route("input");
+      return sha;
+    } catch (e) {
+      run.error({ code: "INPUT_READ", stage: "input", message: e.message });
+      return null;
+    }
+  }
+  /** Разбор PDF/Word/архива: карта страниц и решений (текст или изображение), пропуски — с причиной. */
+  function auditIntake(run, name, r) {
+    if (!run) return;
+    const src = r.items.flatMap((i) => i.sources);
+    const pages = [];
+    for (const s of src) {
+      if (s.kind === "text") for (const p of s.pages || [null]) pages.push({ page: p, decision: "text_layer", letters: null, hidden: (s.hidden || []).filter((h) => h.page === p).map((h) => h.kind) });
+      else pages.push({ page: s.page || null, decision: "raster_for_ai", reason: "текстового слоя нет или меньше 40 букв" });
+    }
+    const ref = run.put("sources/page_map.json", { file: name, pages, skipped: r.skipped, truncated: !!r.truncated,
+      limits: { min_letters_text_page: 40, max_raster_pages: 8 }, hidden_note: BadIntake.hiddenNote(src.filter((x) => x.kind === "text").flatMap((x) => x.hidden || [])) || null },
+      { purpose: "page_map" });
+    run.ev("intake", r.skipped.length ? "partial" : "completed", { output_refs: [ref], component: "intake.js", reason_code: r.skipped.length ? "PAGES_SKIPPED" : null });
+    for (const s of r.skipped) run.conflict({ type: "COVERAGE_GAP", stage: "intake", left_ref: ref, right_ref: null, expected_relation: "all_pages_processed",
+      observed: s, impact: { numeric: "unknown", verdict: "unknown", readiness: "unknown", wording: "unknown" }, status: "open", context: "страница или файл не обработаны",
+      evidence_refs: [ref] });
+    run.route("intake");
+  }
+  /** Фото → изображение для модели: обрезка, масштаб, части, качество; обратное преобразование координат. */
+  function auditImagePrep(run, info) {
+    if (!run) return;
+    run.add("transforms", { kind: "image_for_ai", ...info,
+      to_original: info.box ? `x_orig = ${info.box[0]} + x_sent / ${info.scale}; y_orig = ${info.box[1]} + y_sent / ${info.scale} (+ смещение части по высоте)` : null });
+  }
+  /** Вызов ИИ: цель, модель, шаблон и схема с хешами, маршрут (напрямую или через сервер программы). */
+  function auditAI(run, purpose, o = {}) {
+    if (!run) return null;
+    const key = typeof aiKey === "function" ? aiKey() : "";
+    const tpl = o.prompt || "";
+    return run.aiCall({ purpose, model_requested: o.model || null, template: o.template || null, template_version: o.version || null,
+      template_sha256: tpl ? BadAudit.sha256(tpl) : null, schema_sha256: o.schema ? BadAudit.sha256(BadAudit.canonical(o.schema)) : null,
+      route: key === "server" ? "server_proxy" : "openrouter_direct", observation: "client_only",
+      observation_note: key === "server" ? "тело записано в браузере до отправки на сервер программы; сервер добавляет ключ и пересылает в OpenRouter без изменения тела" : "тело записано в браузере перед отправкой в OpenRouter",
+      mode: "real", expected: o.expected || null, component: "openrouter" });
+  }
+  /** Факты из анкеты ИИ и из разбора того же текста правилами — раздельно, с происхождением. */
+  function auditFactsAI(run, ex, call, product, parsed, source) {
+    if (!run || !ex || !ex.data) return;
+    const d = ex.data, text = String(d.transcript || "");
+    const span = (q) => { if (!q) return null; const i = text.indexOf(q); return i < 0 ? null : { start: i, end: i + q.length, encoding: "utf16_code_units", text_ref: "transcript" }; };
+    const common = source ? null : "ai_transcript";
+    const mism = BadAIExtract.mismatches(product, parsed, engine, null);
+    const badIds = new Set(mism.filter((m) => m.kind === "amount").map((m) => m.id));
+    for (const [i, a] of (d.actives || []).entries()) {
+      const n = a.amount != null && engine.findNutrient(a.name_ru || a.name);
+      run.add("facts", { semantic_type: "amount", subject_id: n ? n.id : null, subject: a.name_ru || a.name, raw_value: a.evidence || null,
+        normalized_value: a.amount ?? null, unit: a.unit || null, basis: (d.amount_basis || {}).kind || null,
+        qualifiers: { alt: a.alt || null, percent: a.percent ?? null, percent_basis: a.percent_basis || null, role: a.role || null },
+        group_id: null, evidence_refs: call ? [`${run.ref(call.dir + "/adoption.json")}#/data/actives/${i}`] : [], evidence_span: span(a.evidence),
+        source_type: "ai_structured", call_id: call ? call.id : null, confidence: null,
+        verification_status: !n ? "not_applicable" : badIds.has(n.id) ? "contradicted_by_rules" : (source ? "confirmed_by_independent_rules" : "consistent_with_rules_same_source"),
+        independence: source ? "independent_text_source" : "single_source", common_source: common, adopted: null, adoption_reason: "решается на шаге «Текст»" });
+    }
+    for (const i of parsed.ingredients.filter((x) => x.amount != null)) {
+      const n = engine.findNutrient(i.name);
+      run.add("facts", { semantic_type: "amount", subject_id: n ? n.id : null, subject: i.name, raw_value: i.raw || null, normalized_value: i.amount, unit: i.unit,
+        basis: "per_unit_by_rules", qualifiers: { label_pct: i.label_pct ?? null, block: i.block || 0 }, evidence_span: span(i.raw),
+        source_type: "rules_parser", confidence: null, verification_status: "parser_output", independence: source ? "independent_text_source" : "single_source",
+        common_source: common, adopted: null });
+    }
+    const dz = d.dosing || {};
+    run.add("facts", { semantic_type: "dosing", subject: "приём", raw_value: dz.evidence || null, normalized_value: { units_per_intake: dz.units_per_intake ?? null,
+      intakes_per_day: dz.intakes_per_day ?? null, audience: dz.audience || null }, unit: dz.unit_name || null, basis: (d.amount_basis || {}).kind || null,
+      evidence_span: span(dz.evidence), source_type: "ai_structured", call_id: call ? call.id : null, verification_status: "see_ai_checks", adopted: null });
+    const rd = BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text);
+    run.add("facts", { semantic_type: "dosing", subject: "приём", raw_value: rd.from || null, normalized_value: { per_day: rd.perDay ?? null, per_unit: !!rd.perUnit,
+      found: rd.found !== false, groups: rd.groups || null }, source_type: "rules_parser", note: rd.note || null, adopted: null });
+  }
+  /** Поля шага «Текст» на момент заполнения — база для журнала правок. */
+  let reviewBase = null;
+  function auditReviewBase(origin) {
+    try { reviewBase = { origin, at: AUD.iso(), product: JSON.parse(JSON.stringify(productFromReview())) }; } catch { reviewBase = null; }
+  }
+  /** Правки человека: что было заполнено программой → что ушло в проверку. */
+  function auditEdits(run, product) {
+    if (!run || !reviewBase) return [];
+    const a = reviewBase.product, edits = [];
+    const key = (i) => String(i.name || "").trim().toLowerCase();
+    const before = new Map(a.ingredients.map((i) => [key(i), i])), after = new Map(product.ingredients.map((i) => [key(i), i]));
+    const affected = (nm) => { const n = engine.findNutrient(nm); return n ? [`dose:${n.id}`] : []; };
+    for (const [k, i] of after) {
+      const o = before.get(k);
+      if (!o) edits.push({ field: `ingredients[${i.name}]`, old: null, new: { amount: i.amount, unit: i.unit, label_pct: i.label_pct }, change: "added", affected_checks: affected(i.name) });
+      else for (const f of ["amount", "unit", "label_pct"]) if ((o[f] ?? null) !== (i[f] ?? null))
+        edits.push({ field: `ingredients[${i.name}].${f}`, old: o[f] ?? null, new: i[f] ?? null, change: "modified", affected_checks: affected(i.name) });
+    }
+    for (const [k, o] of before) if (!after.has(k)) edits.push({ field: `ingredients[${o.name}]`, old: { amount: o.amount, unit: o.unit }, new: null, change: "removed", affected_checks: affected(o.name) });
+    for (const f of ["name", "units_per_day", "amounts_per_unit"]) if ((a[f] ?? null) !== (product[f] ?? null))
+      edits.push({ field: f, old: a[f] ?? null, new: product[f] ?? null, change: "modified", affected_checks: f === "name" ? [] : ["dose:*"] });
+    if (a.label_text !== product.label_text) edits.push({ field: "label_text", old_sha256: BadAudit.sha256(a.label_text || ""), new_sha256: BadAudit.sha256(product.label_text || ""),
+      change: "modified", note: "разделы текста этикетки изменены на шаге «Текст» (это правка анкеты, не изменение оригинала)", affected_checks: ["label:*"] });
+    for (const e of edits) run.add("edits", { actor: "user-1", at: AUD.iso(), kind: "form_edit", basis: "правка на шаге «Текст»", source: reviewBase.origin, ...e });
+    return edits;
+  }
+  /** Перед engine.analyze: продукт как есть (для воспроизведения), принятые факты, журнал движка. */
+  let engineLog = null;
+  function auditAnalyzeStart(run) { engineLog = run ? [] : null; return run ? run.span("analyze", { component: "engine.js", version: window.BAD.rulesHash || null }) : null; }
+  function auditAnalyzeEnd(run, span, product, rep, ex, extraFindings = []) {
+    if (!run) { engineLog = null; return; }
+    const lines = engineLog || []; engineLog = null;
+    const pref = run.put(`analysis/product-${(run.meta.nRev || 0) + 1}.json`, { product, ai_data_for_textfindings: ex && ex.data ? { transcript: ex.data.transcript || "" } : null,
+      engine: "js", rules_hash: window.BAD.rulesHash || null }, { purpose: "analyzer_input", sensitivity: "label_content" });
+    run.put(`analysis/engine-log-${(run.meta.nRev || 0) + 1}.txt`, lines.join("\n"), { purpose: "engine_log", sensitivity: "label_content" });
+    for (const i of product.ingredients) {
+      const n = engine.findNutrient(i.name);
+      run.add("facts", { semantic_type: i.amount != null ? "amount" : "listed_component", subject_id: n ? n.id : null, subject: i.name, raw_value: i.raw || null,
+        normalized_value: i.amount ?? null, unit: i.unit || null, basis: product.amounts_per_unit ? "per_unit" : "per_day",
+        qualifiers: { label_pct: i.label_pct ?? null, block: i.block || 0, amount_min: i.amount_min ?? null, negative: !!i.negative, role: i.role || null },
+        source_type: "review_form", adopted: true, adoption_reason: "значение поля шага «Текст» на момент проверки", analyzer_input_ref: pref });
+    }
+    // расчёт суточной дозы и сравнение с нормой — данными (формула не исполняется)
+    for (const n of rep.nutrients || []) {
+      const rows = product.ingredients.filter((i) => i.amount != null && (engine.findNutrient(i.name) || {}).id === n.nutrient_id);
+      const k = product.amounts_per_unit ? product.units_per_day : 1;
+      run.add("calculations", { subject_id: n.nutrient_id, subject: n.name, inputs: rows.map((i) => ({ name: i.name, raw: i.raw, amount: i.amount, unit: i.unit, amount_min: i.amount_min ?? null })),
+        units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit, multiplier: k,
+        formula: (product.amounts_per_unit ? "daily = amount × mass_factor × form_factor × units_per_day" : "daily = amount × mass_factor × form_factor") +
+          (rows.length > 1 ? "; несколько строк вещества: части одного раздела складываются, из согласованных разделов берётся самый точный, при расхождении — диапазон (см. engine_log)" : ""),
+        result: { daily_min: n.daily_min ?? n.daily_amount, daily_max: n.daily_amount, unit: n.unit },
+        norm: { adequate: n.adequate ?? null, upper: n.upper ?? null, upper_min: n.upper_min ?? null, limit_note: n.limit_note || null, source: "nutrients.json", rules_hash: window.BAD.rulesHash || null },
+        comparison: { ratio_upper: n.ratio_upper, ratio_upper_min: n.ratio_upper_min ?? null, pct_upper: n.pct_upper, operator: "daily_min > upper → превышение; daily_max > upper → возможное превышение",
+          state: BadEngine.overState(n) },
+        rounding: "без округления; на экране — 3 значащие цифры (fmtNum)", detail_level: "summary",
+        engine_log: lines.filter((l) => l.includes(n.name)).slice(0, 12),
+        limitation: "коэффициенты солей и пересчёт МЕ↔масса — строками журнала движка, а не отдельными полями" });
+      if (rows.length > 1) {
+        // одно вещество в нескольких строках/разделах: как движок выбрал суточную дозу
+        const decision = lines.filter((l) => l.includes(n.name) && /разделы этикетки|источников:/.test(l));
+        const clash = rep.findings.find((f) => f.code === `amount_conflict:${n.nutrient_id}`);
+        run.conflict({ type: "DUPLICATE_SCOPE", stage: "analyze", left_ref: pref, right_ref: run.ref("calculations.jsonl"), expected_relation: "one_daily_amount_per_substance",
+          observed: `${n.name}: строк с количеством — ${rows.length} (${rows.map((i) => `${i.raw || `${i.name} ${i.amount} ${i.unit}`}${i.block ? ` [раздел ${i.block + 1}]` : ""}`).join("; ")})`,
+          // сложены разные строки одного вещества — возможен двойной счёт (одно и то же указано дважды); выбран один раздел — объяснено
+          status: clash ? "confirmed" : decision.some((l) => /источников: [2-9]/.test(l)) ? "suspected" : "explained",
+          resolution: decision.join(" | ") || "решение движка не записано в журнал",
+          impact: { numeric: clash ? "range_used" : decision.some((l) => /источников: [2-9]/.test(l)) ? "possible_double_count" : "none",
+            verdict: clash ? "warning_added" : "unknown", readiness: "unknown", wording: "none" },
+          context: "одно вещество указано в нескольких строках или разделах этикетки", evidence_refs: [pref, run.ref("calculations.jsonl")] });
+      }
+    }
+    span && span.end("completed", { input_refs: [pref], output_refs: [run.ref("calculations.jsonl"), run.ref("checks.jsonl")] });
+    run.route("analyze");
+  }
+  // исходный статус пункта этикетки → ось «критерий»
+  const LC_AXIS = { ok: "pass", fail: "fail", manual: "unknown", na: "not_applicable", advice: "pass", info: "pass" };
+  /** Все критерии, включая выполненные; замечания с основанием. */
+  function auditChecks(run, rep, revId) {
+    if (!run) return;
+    const items = (window.BAD.data.rules.label_check || {}).items || [];
+    const seen = new Set();
+    for (const i of rep.label_checks || []) {
+      seen.add(i.id);
+      const f = rep.findings.find((x) => x.code === i.id);
+      run.add("checks", { check_id: `label:${i.id}:${revId}`, rule_id: i.id, revision_id: revId, kind: "label", title: i.title || null,
+        status: LC_AXIS[i.status] || "unknown", app_status: i.status, severity: f ? f.level : null, message: i.message || null, evidence: i.evidence || null,
+        finding_code: f ? f.code : null, basis: f ? f.basis || null : null });
+    }
+    for (const it of items) if (!seen.has(it.id)) run.add("checks", { check_id: `label:${it.id}:${revId}`, rule_id: it.id, revision_id: revId, kind: "label",
+      title: it.title || null, status: "not_run", app_status: null, skip_reason: (rep.label_checks || []).length ? "пункт не вычислялся для этого текста" : "проверка этикетки не выполнялась (нет текста)" });
+    for (const f of rep.findings) run.add("findings", { finding_id: `${f.code}@${revId}`, revision_id: revId, code: f.code, level: f.level, message: f.message, basis: f.basis || null, ingredient: f.ingredient || null });
+    for (const n of rep.nutrients || []) {
+      const st = BadEngine.overState(n);
+      run.add("checks", { check_id: `dose:${n.nutrient_id}:${revId}`, rule_id: `dose_upper:${n.nutrient_id}`, revision_id: revId, kind: "dose",
+        status: n.upper == null ? "not_applicable" : st === "over" ? "fail" : st === "maybe" ? "unknown" : "pass", app_status: st || (n.upper == null ? "no_upper" : "within"),
+        expected: n.upper != null ? `≤ ${n.upper} ${n.unit}` : null, observed: `${n.daily_min ?? n.daily_amount}–${n.daily_amount} ${n.unit}`, operation: "daily ≤ upper" });
+    }
+  }
+  /** Готовность к печати: параметры и результат (не разрешение на печать). */
+  const readinessOf = (rep, doubts, guess) => { const pr = BadExport.printReadiness(rep, { doubts, doseGuess: guess }); return { params: { doubts, doseGuess: guess }, ...pr }; };
+  /** Ревизия результата: отчёт целиком, готовность, реестр, сверки, повторная проверка; предварительность — пока ждём. */
+  function auditRevision(run, kind, o = {}) {
+    if (!run || !o.report) return null;
+    const rep = o.report;
+    const revId = run.revision(kind, { provisional: !!o.pending && o.pending.length > 0, pending: o.pending || [],
+      verdict: rep.verdict, counts: rep.counts, assessment: rep.counts.critical ? "non_compliant" : rep.counts.warning ? "needs_review" : "compliant_checked_criteria",
+      report: { product: rep.product, verdict: rep.verdict, counts: rep.counts, findings: rep.findings, label_checks: rep.label_checks, nutrients: rep.nutrients,
+        ingredients: rep.ingredients, registry_checked: rep.registry_checked ?? null, sgr_label: rep.sgr_label ?? null },
+      readiness: o.readiness || null, registry: o.registry || null, sgr_label: o.sgrLabel || null, ai_sgr: o.aiSgr || null, ai_text: o.aiText || null,
+      recheck: o.recheck || null, permission: { approval: "not_implemented", print_submission: "not_implemented" } });
+    auditChecks(run, rep, revId);
+    return revId;
+  }
+  /** Повторная проверка: с чем сравнили (связь и способ), что устранено/сохранилось/неизвестно/новое — с доказательством. */
+  function auditRecheck(run, rc, product) {
+    if (!run || !rc || !rc.base) return null;
+    const { base, diff } = rc, rep = report || { findings: [], label_checks: [], nutrients: [] };
+    const revNext = `V${(run.meta.nRev || 0) + 1}`;
+    const method = rc.link || "same_name_and_sgr";
+    const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
+    const DOSE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
+    const was = (base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info");
+    const items = was.map((f) => {
+      const code = f[1], msg = f[2] || code;
+      const state = diff.fixed.includes(msg) ? "fixed" : diff.unknown.some((u) => u === msg || u.startsWith(msg + " —")) ? "unknown" : "kept";
+      let proof = null;
+      if (state === "fixed") {
+        if (lc.get(code) === "ok") proof = { kind: "label_check_pass", check_ref: `${run.ref("checks.jsonl")}#label:${code}:${revNext}` };
+        else if (DOSE.test(code)) {
+          const n = (rep.nutrients || []).find((x) => x.nutrient_id === DOSE.exec(code)[1]);
+          const st = n ? BadEngine.overState(n) : null;
+          if (n && Number.isFinite(n.daily_amount) && st !== "over" && st !== "maybe")
+            proof = { kind: "dose_within_limit", check_ref: `${run.ref("checks.jsonl")}#dose:${n.nutrient_id}:${revNext}`, daily: n.daily_amount, upper: n.upper ?? null };
+        }
+      }
+      return { code, level: f[0], message: msg, state, proof, reason: state === "fixed" ? (proof ? "критерий выполнен заново" : "замечание не повторилось, положительной проверки этого критерия нет")
+        : state === "unknown" ? (diff.unknown.find((u) => u === msg || u.startsWith(msg + " —")) || msg) : "замечание повторилось" };
+    });
+    const out = { base_history_id: base.id || null, base_run_id: base.run_id || null, base_revision_id: base.revision_id || null, base_checked_at: base.date || null,
+      link_method: method, link_note: method === "opened_from_history" ? "запись открыта из истории и проверена заново" : "последняя проверка с тем же названием; номера СГР совпадают или в одном из текстов их нет",
+      base_rules_hash: base.rules || null, rules_hash: window.BAD.rulesHash || null,
+      counts: { fixed: diff.fixed.length, kept: diff.kept.length, unknown: diff.unknown.length, added: diff.added.length },
+      items, added: diff.added.map((m) => ({ message: m, state: "added" })) };
+    const ref = run.put(`revisions/recheck-${revNext}.json`, out, { purpose: "recheck", sensitivity: "label_content" });
+    run.add("history", { kind: "recheck", revision_id: revNext, base_history_id: out.base_history_id, base_run_id: out.base_run_id, link_method: method, ref, counts: out.counts });
+    if (out.base_rules_hash && out.rules_hash && out.base_rules_hash !== out.rules_hash)
+      run.conflict({ type: "CONFIG_DRIFT", stage: "recheck", left_ref: ref, right_ref: null, expected_relation: "same_rules_for_comparison",
+        observed: { base: out.base_rules_hash, now: out.rules_hash }, status: "open", impact: { numeric: "unknown", verdict: "unknown", readiness: "none", wording: "recheck" },
+        context: "прежняя и новая проверки выполнены по разным версиям правил — «устранено» может объясняться сменой правил", evidence_refs: [ref] });
+    for (const it of items.filter((x) => x.state === "fixed" && !x.proof))
+      run.conflict({ type: "RECHECK_PROOF", stage: "recheck", left_ref: ref, right_ref: null, expected_relation: "fixed_requires_positive_check",
+        observed: { code: it.code, message: it.message }, status: "open", impact: { numeric: "none", verdict: "unknown", readiness: "none", wording: "recheck_fixed" },
+        context: "замечание помечено «устранено», потому что не повторилось; отдельного успешного критерия для него нет", evidence_refs: [ref] });
+    return { ref, link_method: method, base_history_id: out.base_history_id, base_run_id: out.base_run_id, counts: out.counts };
+  }
+  /** Что увидел пользователь: тексты заголовков и статусов, счётчики, дозы — со ссылкой на ревизию. */
+  function auditUI(run) {
+    if (!run || !run.meta.revision_id) return;
+    const R = $("result"), t = (sel) => [...R.querySelectorAll(sel)].map((x) => x.textContent.trim()).filter(Boolean);
+    const ref = run.put(`outputs/ui-${run.meta.revision_id}.json`, { revision_id: run.meta.revision_id, channel: "ui", at: AUD.iso(), template_version: APP_VERSION,
+      verdict_title: t(".verdict-title")[0] || null, summary: t(".verdict p")[0] || null, print_status: t(".print-status")[0] || null,
+      print_note: t(".print-note .hint")[0] || null, fix_rows: t(".fix-sum li"), label_chips: t(".lc-chip"), doses: t(".doses .dose").slice(0, 60).map((x) => x.replace(/\s+/g, " ")),
+      registry: t(".reg-box").slice(0, 3).map((x) => x.replace(/\s+/g, " ").slice(0, 300)), stale: !!R.querySelector(".stale-note") }, { purpose: "ui_view" });
+    run.add("outputs", { channel: "ui", revision_id: run.meta.revision_id, ref, at: AUD.iso(), regenerated: false });
+  }
+  /** Выгрузка отчёта (PDF, Word, .md, XLSX, ZIP): байты и SHA-256 — как отданы. */
+  async function auditOutput(run, channel, blob, name, extra = {}) {
+    if (!run) return;
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer()), sha = await sha256Of(bytes);
+      const b = run.blob(bytes, { sha256: sha, media_type: blob.type || "application/octet-stream", purpose: "report_output", sensitivity: "report",
+        always: channel === "md" });
+      run.add("outputs", { channel, revision_id: run.meta.revision_id, file_name: name, bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored,
+        template_version: APP_VERSION, at: AUD.iso(), regenerated: false, ...extra });
+    } catch (e) { run.error({ code: "OUTPUT_HASH", stage: "output", message: e.message }); }
+  }
+  /** Запрос к реестру через свой сервер: что спросили (без секретов), что ответил, сколько записей. */
+  function registryFetchFor(run) {
+    return async (field, value, limit) => {
+      const t0 = performance.now();
+      try {
+        const data = await registryFetch(field, value, limit);
+        if (run) {
+          const n = (run.ids.registry_requests || 0) + 1;
+          const ref = run.put(`registry/response-${n}.json`, data, { purpose: "registry_response", sensitivity: "public_registry" });
+          run.add("registry_requests", { field, value, limit, ok: true, records: (data.elements || []).length, duration_ms: Math.round(performance.now() - t0), at: AUD.iso(), response_ref: ref, source: "network" });
+        }
+        return data;
+      } catch (e) {
+        if (run) run.add("registry_requests", { field, value, limit, ok: false, error: e.message, duration_ms: Math.round(performance.now() - t0), at: AUD.iso() });
+        throw e;
+      }
+    };
+  }
+  /** Итог сверки с реестром — раздельно: сеть, поиск, статус документа, объём сопоставления. */
+  function registryAxes(r) {
+    if (!r) return { network: "not_requested", search: "not_requested", document: null, scope: null };
+    const d = r.labelDiff;
+    return { network: r.status === "error" ? "failed" : r.status === "manual" ? "not_connected" : r.status === "loading" ? "pending" : "ok",
+      search: r.status === "found" ? "found" : r.status === "not_found" ? "not_found" : r.status === "no_number" ? "no_number" : r.status === "error" ? "unknown" : r.status === "manual" ? "not_run" : r.status,
+      number: r.number || null, document: r.record && r.record.data ? { number: r.record.data.NUMB_DOC || null, status: (r.record.data.STATUS && r.record.data.STATUS.name) || null, date: r.record.data.DATE_DOC || null } : null,
+      scope: d ? { overall: d.overall ?? null, partial: !!d.partial, composition: !!(d.composition || d.compositionMissing), fixes: (d.fixes || []).length } : null, error: r.error || null };
   }
 // ===== 10-recognition.js =====
   // ---------- распознавание фото ---------------------------------------------
@@ -162,8 +530,15 @@
   /** Распознать одно фото выбранным способом → { text, note }. Без привязки к экрану. */
   async function ocrToText(file, mode, ui) {
     const status = { set textContent(v) { ui.status(v); } };
-    const t0 = performance.now();
-    const r = mode === "server" ? await recognizeServer(file, status) : await recognizeAI(file, status);
+    const t0 = performance.now(), run = ui.run || curRun;
+    const sp = run && run.span("ocr", { component: mode === "server" ? "server_vision" : "openrouter_ocr" });
+    let r;
+    try { r = mode === "server" ? await recognizeServer(file, status, run) : await recognizeAI(file, status, run); }
+    catch (e) { if (sp) { sp.end("failed", { reason_code: "OCR_FAILED", message: e.message }); run.error({ code: "OCR_FAILED", stage: "ocr", message: e.message }); } throw e; }
+    if (run) {
+      const ref = run.put(`sources/ocr-${(run.ids.ocr = (run.ids.ocr || 0) + 1)}.txt`, r.text, { purpose: "ocr_text", sensitivity: "label_content" });
+      sp.end("completed", { output_refs: [ref] }); run.route("ocr");
+    }
     dbg(`Распознано за ${Math.round(performance.now() - t0)} мс, ${r.text.length} символов`);
     dbg(`Текст от ИИ:\n${r.text}`);
     return r;
@@ -180,9 +555,12 @@
     try {
       // многостраничный скан PDF — все страницы одним запросом
       const files = currentPages && currentPages[0] === file ? currentPages : [file];
+      const run = curRun;
       if (mode === "ai") {
         try {
-          const ex = await extractWithAI({ files }, status);
+          const ex = await extractWithAI({ files, run }, status);
+          // пока ИИ отвечал, пользователь начал другую проверку — ответ к ней не относится и анкету не меняет
+          if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run.id, current_run_id: curRun && curRun.id, reason_code: "NEW_INPUT" }); return; }
           if (files.length > 1) ex.note = `Распознано страниц: ${files.length}. ${ex.note}`;
           store.set("recogChosen", true);
           status.textContent = ex.note;
@@ -196,11 +574,12 @@
       const parts = [];
       let r = null;
       for (const [k, x] of files.entries()) {
-        r = await ocrToText(x, mode, { status: (t) => { status.textContent = files.length > 1 ? `Страница ${k + 1} из ${files.length}: ${t}` : t; },
+        r = await ocrToText(x, mode, { run, status: (t) => { status.textContent = files.length > 1 ? `Страница ${k + 1} из ${files.length}: ${t}` : t; },
           progress: (p) => { fill.style.width = p + "%"; } });
         parts.push(r.text);
       }
       store.set("recogChosen", true);
+      if (run !== curRun) { if (run) run.ev("ocr", "discarded_stale", { reason_code: "NEW_INPUT" }); return; }
       const note = files.length > 1 ? `Распознано страниц: ${files.length}. ${r.note}` : r.note;
       status.textContent = note;
       toReview(parts.join("\n\n"), note);
@@ -259,6 +638,10 @@
   const serverHealth = /\.github\.io$/i.test(location.hostname) ? Promise.resolve(null)
     : fetch("api/health").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   serverHealth.then((h) => {
+    if (h) window.BAD.server = { app: h.app || null, auth: h.auth ? !!h.auth.enabled : null, registry: !!(h.registry && h.registry.available),
+      openrouter: !!(h.openrouter && h.openrouter.available), audit_delivery: h.audit_delivery || null };
+    window.BAD.serverChecked = true;
+    if (window.BAD.auditHealth) window.BAD.auditHealth();          // автокопирование для аудита: очередь устройства
     if (h && h.registry && h.registry.available) {
       serverApi = "api";
       const reg = h.registry.reachable === false ? `реестр СГР — портал ЕАЭС не ответил (${h.registry.error || "ошибка"})` : "реестр СГР";
@@ -323,15 +706,15 @@
   /** Запрос к ИИ без своего лимита длины ответа: предел — только у самой модели (если известен; иначе max_tokens не передаётся).
       make() → тело запроса. OpenRouter заранее проверяет, хватит ли денег на ответ такой длины; если нет
       («…can only afford 15000») — повтор с доступным пределом. → { res, data, text, ms, maxTokens }. */
-  async function postAINoLimit(key, make, model, onWait) {
+  async function postAINoLimit(key, make, model, onWait, call = null, reason = "initial") {
     let max = await modelMaxOut(model).catch(() => null);
     const body = () => { const b = make(); delete b.max_tokens; return max ? { ...b, max_tokens: max } : b; };
-    let r = await postAI(key, body(), onWait);
+    let r = await postAI(key, body(), onWait, call, reason);
     const afford = r.res.status === 402 && /afford\s+(\d+)/i.exec(r.text);
     if (afford && +afford[1] >= 1000 && +afford[1] < (max || Infinity)) {
       dbg(`На счёте OpenRouter хватает на ответ до ${afford[1]} токенов — повторяю с этим пределом`, "warn");
       max = +afford[1];
-      r = await postAI(key, body(), onWait);
+      r = await postAI(key, body(), onWait, call, "afford_retry_402");
     }
     return Object.assign(r, { maxTokens: max });
   }
@@ -354,8 +737,9 @@
   /** Цветное фото, обрезанное по этикетке и уменьшенное, — для модели ИИ. */
   /** Фото для ИИ: обрезка по этикетке и уменьшение до max_image_side. Длинный скриншот (страница сайта) сжимать нельзя —
       мелкий текст станет нечитаемым; его режем на части по высоте с перекрытием и отправляем все части одним запросом. */
-  async function prepareImageForAI(file, useCrop = true) {
+  async function prepareImageForAI(file, useCrop = true, run = null) {
     const img = await loadBitmap(file);
+    const orient = run ? await exifOrientation(file) : null;
     dbg(`Файл: ${file.name || "без имени"}, ${file.type || "тип неизвестен"}, ${(file.size / 1024).toFixed(0)} КБ`);
     const found = useCrop ? findLabelBox(img) : null;
     const box = found || [0, 0, imgW(img), imgH(img)];
@@ -380,12 +764,18 @@
         }
         dbg(`Для ИИ: длинный скриншот ${cw}×${ch} — ${n} частей ${Math.round(cw * k)}×${Math.round(tileH * k)}, перекрытие ${Math.round(cfg.overlap * 100)}%, ` +
           `${Math.round(urls.reduce((sum, u) => sum + u.length, 0) * 3 / 4 / 1024)} КБ`);
+        auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: false, box: box, scale: k,
+          tiles: { n, tile_height_px: tileH, step_px: step, overlap: cfg.overlap, offsets_y: Array.from({ length: n }, (_, i) => Math.min(i * step, ch - tileH)) },
+          sent: urls.map((u) => ({ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(u).bytes), bytes: Math.round(u.length * 3 / 4) })), jpeg_quality: RULES.ai_ocr.jpeg_quality });
         return { url: urls, cropped: false };
       }
     }
     const k = Math.min(1, side / Math.max(cw, ch));
     const url = render(0, 0, cw, ch, k);
     dbg(`Для ИИ: ${found ? "обрезка" : "всё фото"}, ${Math.round(cw * k)}×${Math.round(ch * k)}, ${Math.round((url.length * 3) / 4 / 1024)} КБ JPEG`);
+    if (run) auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: !!found, box, scale: k, tiles: null,
+      sent: [{ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(url).bytes), bytes: Math.round(url.length * 3 / 4) }], jpeg_quality: RULES.ai_ocr.jpeg_quality,
+      max_side: side, crop_rule: "светлая область 12–92% площади (find_label_box)" });
     return { url, cropped: !!found };
   }
 
@@ -458,37 +848,44 @@
     return (s) => { t.textContent = s == null ? "" : `Ждём ответ ИИ: ${fmtWait(s)}`; };
   }
 
-  async function recognizeAI(file, status) {
+  async function recognizeAI(file, status, run = null) {
     await dataReady;
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const key = aiKey();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter» выше."), { needKey: true });
     const model = $("ai-model").value || RULES.ai_ocr.default_model;
-    let img = await prepareImageForAI(file);
-    let r = await callAI(key, model, img.url, status);
+    let img = await prepareImageForAI(file, true, run);
+    let r = await callAI(key, model, img.url, status, run);
     if (letters(r.text) < MIN_LETTERS && img.cropped) {
       dbg(`ИИ вернул мало текста (${letters(r.text)} букв) — повторяю со всем фото`, "warn");
+      if (run) run.ev("ocr_retry", "fallback", { reason_code: "FEW_LETTERS", message: `${letters(r.text)} букв после обрезки — повтор со всем фото` });
       status.textContent = "Мало текста — повторяю со всем фото…";
-      img = await prepareImageForAI(file, false);
-      const r2 = await callAI(key, model, img.url, status);
+      img = await prepareImageForAI(file, false, run);
+      const r2 = await callAI(key, model, img.url, status, run);
       if (letters(r2.text) > letters(r.text)) r = r2;
     }
     if (letters(r.text) < 15) throw new Error("ИИ не нашёл текста на фото. Проверьте, что этикетка в кадре и читается, или выберите другую модель.");
     return r;
   }
 
-  async function callAI(key, model, image, status) {
+  async function callAI(key, model, image, status, run = null) {
     status.textContent = "Распознаю с помощью ИИ… (обычно до минуты)";
     dbg(`=== Распознавание ИИ: модель ${model} ===`);
-    const r = await postAINoLimit(key, () => ({ model, temperature: 0, messages: [{ role: "user", content: [
+    const call = auditAI(run, "ocr_transcribe", { model, template: "ai_ocr", prompt: RULES.ai_ocr.prompt, expected: "текст этикетки как есть" });
+    let r;
+    try {
+      r = await postAINoLimit(key, () => ({ model, temperature: 0, messages: [{ role: "user", content: [
         { type: "text", text: RULES.ai_ocr.prompt + ([].concat(image).length > 1 ? "\n\n" + RULES.ai_ocr.tiles_note.replace("{n}", [].concat(image).length) : "") },
-        ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }), model, aiTimer(status));
+        ...[].concat(image).map((url) => ({ type: "image_url", image_url: { url } }))] }] }), model, aiTimer(status), call);
+    } catch (e) { if (call) call.end("failed", { reason_code: "NETWORK", message: e.message }); throw e; }
     const res = r.res, bodyText = r.text, data = r.data;
     dbg(`OpenRouter: HTTP ${res.status} за ${r.ms} мс, предел ответа ${r.maxTokens || "модели"}`);
     if (!res.ok || !data || data.error) {
       dbg(`Ответ OpenRouter с ошибкой: ${bodyText.slice(0, 600)}`, "error");
+      if (call) call.end("failed", { reason_code: `HTTP_${res.status}` });
       throw new Error(aiErrorText(res, data, key));
     }
+    if (call) { call.stage("unwrap", "completed", { fence_removed: /^```/.test((data.choices?.[0]?.message?.content || "").trim()) }); call.end("applied", { output: "ocr_text" }); }
     const u = data.usage || {};
     dbg(`Модель ${data.model || model}: токены ${u.prompt_tokens} → ${u.completion_tokens}, стоимость $${u.cost ?? "?"}`);
     let text = (data.choices?.[0]?.message?.content || "").trim();
@@ -500,14 +897,17 @@
 
   // ---------- ИИ заполняет анкету (rules.json → ai_extract) — с подробным журналом для отладки ----------
   /** POST к OpenRouter → { res, data, text, ms }. onWait(секунд) — раз в секунду, пока ждём; onWait(null) — дождались. */
-  async function postAI(key, body, onWait) {
+  async function postAI(key, body, onWait, call = null, reason = "initial") {
     const t = Date.now();
     const tick = onWait ? setInterval(() => onWait(Math.round((Date.now() - t) / 1000)), 1000) : 0;
     let res, text;
+    // журнал аудита: тело запроса — как уходит (картинки — по SHA-256), заголовки — без ключа
+    const att = call ? call.attempt(body, { reason, headers: { "Content-Type": "application/json", "X-Title": "BAD Checker (TRTS)", "HTTP-Referer": location.origin + location.pathname } }) : null;
     try {
       res = await aiFetch(key, JSON.stringify(body));
       text = await res.text();
     } catch (e) {
+      if (att) att.fail(e);
       if (key === SERVER_KEY && !(e instanceof TypeError)) throw e;     // не сеть (например, сервер не дал номер задачи)
       if (key === SERVER_KEY) throw new Error(`Нет связи с сервером программы: ${e.message}.` + (e.jobKept
         ? " Ответ ИИ сохранится на сервере 15 минут — запустите ещё раз, когда связь появится: повторно он не оплачивается."
@@ -518,23 +918,27 @@
     }
     let data = null;
     try { data = JSON.parse(text); } catch { /* не JSON */ }
+    if (att) att.done({ status: res.status, text, data });
     return { res, data, text, ms: Date.now() - t };
   }
   const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
     `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;
   /** Фото и тексты одного продукта → анкета. → { data, checks, log }. Журнал log — всё, что было отправлено и получено. */
-  async function extractWithAI({ files = [], texts = [], sides = null }, status) {
+  async function extractWithAI({ files = [], texts = [], sides = null, run = curRun }, status) {
     await dataReady;
     if (!RULES) { await dataReady; RULES = window.BAD.data.rules; }
     const key = aiKey();
     if (!key) throw Object.assign(new Error("Вставьте ключ OpenRouter в поле «Ключ OpenRouter»."), { needKey: true });
     const cfg = RULES.ai_extract, model = $("ai-model").value || RULES.ai_ocr.default_model;
+    const call = auditAI(run, sides ? "package_extract" : "extract", { model, template: "ai_extract", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+      expected: "анкета: вещества и количества с цитатами, основа количеств, режим приёма, перечень состава, разделы, упаковка" });
+    const fail = (e, how) => { if (call) call.end(how, { reason_code: e.parse ? "PARSE" : e.needKey ? "NO_KEY" : "ERROR", message: e.message }); return e; };
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
     const images = [];
     status.textContent = "Готовлю фото для ИИ…";
     const sideNotes = [];
     for (const [fi, f] of files.entries()) {
-      const img = await prepareImageForAI(f), urls = [].concat(img.url);
+      const img = await prepareImageForAI(f, true, run), urls = [].concat(img.url);
       if (sides) sideNotes.push(`Изображение ${images.length + 1}${urls.length > 1 ? `–${images.length + urls.length}` : ""} — ${sides[fi] || "сторона упаковки"}`);
       images.push(...urls);
       log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
@@ -551,13 +955,17 @@
     let strict = true;
     const make = () => BadAIExtract.buildRequest(cfg, model, { images, texts, tilesNote }, strict);
     log.request.strict_schema = true;
-    let r = await postAINoLimit(key, make, model, onWait);
-    if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
-      dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
-      strict = false;
-      log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
-      r = await postAINoLimit(key, make, model, onWait);
-    }
+    let r;
+    try {
+      r = await postAINoLimit(key, make, model, onWait, call);
+      if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
+        dbg(`Строгая схема не принята (${r.text.slice(0, 300)}) — повторяю с описанием схемы в задании`, "warn");
+        strict = false;
+        log.request.strict_schema = false; log.request.strict_error = r.text.slice(0, 500);
+        if (call) call.stage("strict_schema", "fallback", { reason_code: "HTTP_400", note: "строгая схема не принята — повтор с описанием схемы в задании" });
+        r = await postAINoLimit(key, make, model, onWait, call, "strict_fallback_400");
+      }
+    } catch (e) { throw fail(e, "failed"); }
     log.request.max_tokens = r.maxTokens || "предел модели";
     const u = (r.data && r.data.usage) || {};
     log.response = { http: r.res.status, ms: r.ms, model: r.data && r.data.model, provider: r.data && r.data.provider,
@@ -567,19 +975,22 @@
       `стоимость $${u.cost ?? "?"}; завершение: ${log.response.finish_reason || "?"}`);
     if (!r.res.ok || !r.data || r.data.error) {
       dbg(`Ответ OpenRouter с ошибкой: ${r.text.slice(0, 800)}`, "error");
-      throw Object.assign(new Error(aiErrorText(r.res, r.data, key)), { aiLog: log });
+      throw fail(Object.assign(new Error(aiErrorText(r.res, r.data, key)), { aiLog: log }), "failed");
     }
     const content = r.data.choices?.[0]?.message?.content || "";
     log.response.raw = content;
     dbg(`ИИ: сырой ответ (${content.length} символов):\n${content}`);
     if (log.response.finish_reason === "length") dbg("ИИ: ответ оборвался по пределу длины модели — анкета может быть неполной", "warn");
     const parsed = BadAIExtract.parseReply(content);
-    if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }); }
+    if (call) call.stage("parse", parsed.error ? "failed" : parsed.note ? "repaired" : "completed", { error: parsed.error || null, note: parsed.note || null,
+      finish_reason: log.response.finish_reason || null, content_chars: content.length });
+    if (parsed.error) { log.parse_error = parsed.error; dbg(`ИИ: анкета не разобрана: ${parsed.error} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw fail(Object.assign(new Error(`ответ ИИ не разобран (${parsed.error})`), { aiLog: log, parse: true }), "fallback"); }
     if (parsed.note) dbg(`ИИ: ${parsed.note}`, "warn");
     const data = parsed.data;
     // JSON есть, но не по схеме (actives — объект, а не список…) — как неразобранный ответ: запасной способ
     const shape = BadAIExtract.shapeError(data);
-    if (shape) { log.parse_error = shape; dbg(`ИИ: анкета не по схеме: ${shape} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw Object.assign(new Error(`ответ ИИ не по схеме анкеты (${shape})`), { aiLog: log, parse: true }); }
+    if (call) call.stage("shape", shape ? "failed" : "completed", shape ? { path: shape.split(" ")[0], error: shape } : {});
+    if (shape) { log.parse_error = shape; dbg(`ИИ: анкета не по схеме: ${shape} — перехожу на запасной способ (переписать текст + правила)`, "warn"); throw fail(Object.assign(new Error(`ответ ИИ не по схеме анкеты (${shape})`), { aiLog: log, parse: true }), "fallback"); }
     log.data = data;
     // только текст (вставлен или из файла): он и есть этикетка. Расшифровка ИИ — пересказ, она не заменяет исходник:
     // цитаты, числа и разбор правилами сверяются с исходным текстом, а не с тем, как ИИ его переписал
@@ -591,7 +1002,17 @@
       data.transcript = source;
       if (rewritten.length) dbg(`ИИ: в расшифровке ИИ числа, которых нет в исходном тексте: ${rewritten.join(", ")} — проверка идёт по исходному тексту`, "warn");
     }
+    if (source && call) {
+      call.stage("source_authority", rewritten.length ? "warning" : "completed", { source: "user_text", rewritten_numbers: rewritten,
+        transcript_ai_sha256: BadAudit.sha256(data.transcript_ai || ""), source_sha256: BadAudit.sha256(source) });
+      if (rewritten.length && run) run.conflict({ type: "INPUT_TRANSCRIPT", stage: "ai_extract", left_ref: run.ref("sources/input-1.txt"),
+        right_ref: `${run.ref(call.dir + "/adoption.json")}#/data/transcript_ai`, expected_relation: "numbers_of_transcript ⊆ numbers_of_source",
+        observed: `в расшифровке ИИ числа, которых нет в исходном тексте: ${rewritten.join(", ")}`, status: "confirmed",
+        impact: { numeric: "possible", verdict: "unknown", readiness: "not_ready_until_checked", wording: "warning_shown" },
+        context: "проверка ведётся по исходному тексту пользователя; расшифровка ИИ сохранена отдельно", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+    }
     const checks = BadAIExtract.validate(data, cfg);
+    if (call) call.stage("validate", checks.some((c) => c.level === "warning") ? "warning" : "completed", { checks });
     if (rewritten.length) checks.unshift({ level: "warning", field: "transcript", message: `ИИ переписал текст с числами, которых нет в исходном тексте (${rewritten.slice(0, 6).map((x) => x.replace(".", ",")).join(", ")}) — состав и дозы ИИ сверены с исходным текстом; проверьте количества` });
     // ответ оборвался по пределу длины: часть веществ или текста могла не вернуться — видно в списке проверок, а не только в журнале
     if (log.response.finish_reason === "length") checks.unshift({ level: "warning", field: "response", message: "ответ ИИ оборвался по пределу длины модели — анкета может быть неполной (часть веществ или текста не вернулась); проверьте состав по фото" });
@@ -604,11 +1025,17 @@
     dbg(`  ИИ: приём — ${data.dosing?.units_per_intake ?? "?"} × ${data.dosing?.intakes_per_day ?? "?"} в день (${data.dosing?.unit_name || "?"}), для: ${data.dosing?.audience || "—"} ← «${data.dosing?.evidence || ""}»`);
     dbg(`  ИИ: количества указаны — ${data.amount_basis?.kind}${data.amount_basis?.units ? ` (${data.amount_basis.units} ед.)` : ""} ← «${data.amount_basis?.evidence || ""}»`);
     for (const c of checks) dbg(`  проверка ответа ИИ [${c.level}] ${c.field}: ${c.message}`, c.level === "warning" ? "warn" : "info");
-    return { data, checks, log, note: aiNote(log) };
+    const ex = { data, checks, log, note: aiNote(log) };
+    // для журнала аудита: запуск и вызов ИИ (не перечисляемые — не попадают в JSON журнала ИИ)
+    Object.defineProperty(ex, "run", { value: run, enumerable: false }); Object.defineProperty(ex, "call", { value: call, enumerable: false });
+    Object.defineProperty(ex, "source", { value: source, enumerable: false });
+    if (call) call.adoption({ data, checks, source_text: source ? "user_text" : "ai_transcript", note: "принятые поля — на шаге «Текст»: см. facts.jsonl (source_type=ai_structured) и edits.jsonl" });
+    return ex;
   }
   /** Анкета → продукт для движка (+ журнал сопоставления и сравнение с разбором правилами). */
   function productFromAI(ex) {
     const p = BadAIExtract.toProduct(ex.data, RULES.ai_extract, engine);
+    const run = ex.run || null;
     for (const l of p.log) dbg(`  → ${l}`);
     const text = ex.data.transcript || "", parsed = engine.productFromText(text);
     const cmp = BadAIExtract.compareWithParser(p, parsed, engine);
@@ -619,6 +1046,20 @@
     // другое количество, единица, колонка или приём в сутки, чем в разборе того же текста правилами
     for (const c of BadAIExtract.crossCheck(p, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text), ex.data)) push(c);
     dbg(`Сравнение с разбором текста правилами (= совпало, ≠ разное, + только ИИ, − только правила):\n${cmp.join("\n") || "  (нет веществ с количеством)"}`);
+    if (run && !ex.factsRecorded) {
+      Object.defineProperty(ex, "factsRecorded", { value: true, enumerable: false, writable: true });
+      if (ex.call) { ex.call.stage("map", "completed", { mapping: p.log }); ex.call.stage("compare_with_rules", "completed", { lines: cmp, independent: !!ex.source }); }
+      auditFactsAI(run, ex, ex.call, p, parsed, ex.source);
+      for (const m of BadAIExtract.mismatches(p, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text)))
+        run.conflict({ type: m.kind === "amount" ? "VALUE_BINDING" : "GROUP_POLICY", stage: "ai_extract", subject_id: m.id || null,
+          left_ref: run.ref(ex.source ? "sources/input-1.txt" : `${ex.call ? ex.call.dir : "ai"}/adoption.json`), right_ref: ex.call ? `${run.ref(ex.call.dir + "/adoption.json")}#/data` : null,
+          expected_relation: m.kind === "amount" ? "ai_amount == text_amount" : m.kind === "basis" ? "ai_basis == text_basis" : "ai_dose == text_dose",
+          observed: `ИИ: ${m.ai ?? m.aiText ?? "?"}; текст: ${m.text ?? "?"}`, status: ex.source ? "confirmed" : "suspected",
+          impact: { numeric: "confirmed_if_ai_value_used", verdict: "provisional", readiness: "not_ready_until_checked", wording: "ai_text_mismatch finding" },
+          context: ex.source ? "исходный текст пользователя независим от ИИ" : "разбор правилами — по расшифровке той же модели (общий источник, не независимое распознавание)",
+          evidence_refs: [run.ref("facts.jsonl")] });
+      if (ex.call) ex.call.end("applied", { reason_code: "FILLED_REVIEW_FORM" });
+    }
     ex.log.mapping = p.log; ex.log.compare_with_rules = cmp;
     ex.log.product = { name: p.name, units_per_day: p.units_per_day, amounts_per_unit: p.amounts_per_unit,
       ingredients: p.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) };
@@ -645,7 +1086,7 @@
       e.target.value = "";
       if (!f) return;
       showError("");
-      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) fromText(await f.text(), `Текст из файла «${f.name}».`);
+      if (/^text\//.test(f.type) || /\.txt$/i.test(f.name || "")) { const run = beginRun({ requested_mode: "rules" }); await auditFile(run, f, "text_file"); fromText(await f.text(), `Текст из файла «${f.name}».`, { keepRun: true, origin: "text_file" }); }
       else if (/\.(pdf|docx)$/i.test(f.name || "") || /pdf|officedocument\.wordprocessing/.test(f.type)) await fromLayout(f);
       else toTool(f, id === "camera" ? "камера" : "файл");
     });
@@ -654,8 +1095,11 @@
   /** Макет этикетки PDF / Word: текст берётся из файла точно (без распознавания); страницы-изображения — распознаются.
       Что из файла прочитано, а что нет (страницы сверх предела), — в пояснении к тексту. */
   async function fromLayout(f) {
+    const run = beginRun({ requested_mode: recogMode() });
+    await auditFile(run, f, "layout_file");
     try {
       const r = await BadIntake.fromFiles([f], window.BadBatch.libs, { preview: true });
+      auditIntake(run, f.name, r);
       const src = r.items.flatMap((i) => i.sources);
       const texts = src.filter((x) => x.kind === "text"), images = src.filter((x) => x.kind === "image");
       // видимый макет рядом с текстом из файла: текстовый слой PDF может расходиться с тем, что напечатано
@@ -675,7 +1119,8 @@
           try {
             const status = $("ocr-status");
             showStep(2);
-            const ex = await extractWithAI({ files: images.map((x) => x.file), texts: texts.map((x) => x.text) }, status);
+            const ex = await extractWithAI({ files: images.map((x) => x.file), texts: texts.map((x) => x.text), run }, status);
+            if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run.id, reason_code: "NEW_INPUT" }); return; }
             ex.note = `Макет «${f.name}»: текст взят из файла (стр. ${textPages.join(", ") || "—"}), страницы без текста распознаны ИИ (стр. ${pagesTxt(images)}).${skipped}${hidden ? " " + hidden : ""} ${ex.note}`;
             currentFile = images[0].file;
             if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -687,27 +1132,31 @@
         }
         await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из файла точно. ${pagesWord(images)} ` +
           "без текста: ничего не прочитано. Если там состав, дозы или сведения этикетки — включите распознавание ИИ (ключ в настройках) " +
-          `или загрузите их как фото.${skipped}${hidden ? " " + hidden : ""}`, { layout: true });
+          `или загрузите их как фото.${skipped}${hidden ? " " + hidden : ""}`, { layout: true, keepRun: true });
+        run.conflict({ type: "COVERAGE_GAP", stage: "intake", left_ref: run.ref("sources/page_map.json"), right_ref: null, expected_relation: "image_pages_recognized",
+          observed: `страницы без текста не распознаны: ${pagesTxt(images)}`, status: "confirmed", impact: { numeric: "unknown", verdict: "unknown", readiness: "unknown", wording: "note_shown" },
+          context: "распознавание ИИ выключено или не удалось", evidence_refs: [run.ref("sources/page_map.json")] });
         pagesShown();
       }
       else if (texts.length) {
         // в макете название обычно — первая строка (без кавычек): см. fieldsFromText({ layout })
         await fromText(texts.map((x) => x.text).join("\n\n"), `Текст из макета «${f.name}» — взят из текстового слоя файла, без распознавания. ` +
-          (hidden || "Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.") + skipped, { layout: true });
+          (hidden || "Сверьте числа с изображением страниц («Увеличить»): в макете бывают скрытые или устаревшие слои.") + skipped, { layout: true, keepRun: true });
         pagesShown();
       }
       else if (images.length) {
         // текст переведён в кривые (или это скан) — читать придётся с картинок: все страницы вместе
-        toTool(images[0].file, "макет (PDF без текстового слоя)", images.map((x) => x.file));
+        toTool(images[0].file, "макет (PDF без текстового слоя)", images.map((x) => x.file), true);
         layoutNote = `В макете «${f.name}» нет текста (переведён в кривые или это скан), поэтому он распознаётся как картинка` +
           (images.length > 1 ? ` — все страницы вместе (${images.length}: ${pagesTxt(images)})` : "") + ". " +
           `Для точной проверки попросите дизайнера экспортировать PDF с текстом — тогда текст возьмётся из файла без распознавания.${skipped}`;
         $("layout-note").textContent = layoutNote; $("layout-note").hidden = false;
         dbg(`Макет «${f.name}»: текстового слоя нет — распознаю страниц: ${images.length}`, "warn");
       }
-      else showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`);
+      else { run.finish("failed", { reason_code: "NO_TEXT" }); showError(`В файле «${f.name}» не найден текст этикетки${r.skipped.length ? ": " + r.skipped.join("; ") : ""}`); }
     } catch (e) {
       dbg(`Макет не прочитан: ${e.stack || e.message}`, "error");
+      run.error({ code: "LAYOUT_READ", stage: "intake", message: e.message });
       showError(`Не удалось прочитать «${f.name}»: ${e.message}`);
     }
   }
@@ -855,7 +1304,7 @@
   /** Состав, как его проверили (с правками на шаге «Текст» и разделом этикетки у каждой строки). */
   const compSnapshot = (product) => product.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct,
     raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
-  function saveHistory(product, rep = report, file = currentFile) {
+  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null) {
     const comp = compSnapshot(product);
     // основа дозы — часть проверки: «на единицу × 2 в сутки» и «на сутки» — разные результаты
     const c = rep.counts, list = history(), id = entryId(product.label_text, `${product.units_per_day}${product.amounts_per_unit ? "/ед" : ""}`, JSON.stringify(comp));
@@ -865,6 +1314,8 @@
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb,
       // проверенный состав и версия правил: открытие из истории показывает именно то, что проверялось
       comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
+      // журнал аудита: какой запуск дал эту запись; товар — по product_id, а не по названию
+      run_id: run ? run.id : prev.run_id || null, product_id: run ? run.meta.product_id : prev.product_id || null, revision_id: run ? run.meta.revision_id : null,
       findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]), snap: snapshotOf(rep) };
     const deleted = store.get(DELETED_KEY, {});
     const extra = [];
@@ -883,6 +1334,8 @@
     }
     if (rep === report) replaceHistory = id;
     setHistState(BadSync.merge({ entries: [entry, ...extra, ...list.filter((h) => h.id !== entry.id && !extra.some((x) => x.id === h.id))], deleted }, {}, HISTORY_MAX));
+    if (run) { run.set({ history_id: id }); run.add("history", { action: "save", history_id: id, at: AUD.iso(), prev: entry.prev || null, verdict: entry.verdict,
+      superseded: extra.map((x) => x.id), rules: entry.rules }); }
     if (file) storePhoto(file).then(({ fid, thumb }) => {
       const st = histState(), e = st.entries.find((h) => h.id === id);
       pendingPhotos.delete(fid);
@@ -1096,10 +1549,17 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun }) {
     location.hash = "#check";
-    if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
-    else await fromText(text, note);
+    // повторная проверка — новый запуск со ссылкой на прежний (из истории или позиции пакета)
+    const run = beginRun({ entry: entry ? "history" : parentRun ? "batch_reopen" : "reopen", parent_run_id: (entry && entry.run_id) || (parentRun && parentRun.id) || null,
+      product_id: (entry && entry.product_id) || (parentRun && parentRun.meta.product_id) || undefined, history_id: historyId || null,
+      batch_id: parentRun ? parentRun.meta.batch_id : null, item_id: parentRun ? parentRun.meta.item_id : null, requested_mode: ai ? "ai_saved" : "rules" });
+    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (до 2026-12-17): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
+    if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(run, ai.data && ai.data.transcript || "", "saved_ai_transcript");
+      if (!ai.run) { Object.defineProperty(ai, "run", { value: run, enumerable: false, configurable: true }); }
+      await toReviewAI(ai); }
+    else await fromText(text, note, { keepRun: true, origin: entry ? "history_entry" : "reopen_text" });
     if (comp && comp.length) {               // сохранённый проверенный состав — вместо повторного разбора текста
       $("comp-list").replaceChildren(...comp.filter((i) => i.amount != null).map(compRow));
       $("comp-list-2").replaceChildren(...comp.filter((i) => i.amount == null).map(compRow));
@@ -1123,6 +1583,7 @@
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
+    auditReviewBase(entry ? "history_restore" : "reopen_restore");
     await run();
   }
   const openHistory = (h) => {
@@ -1316,8 +1777,11 @@
     if (miss.length) { showError(`Добавьте фото: ${miss.join(", ")}`); return; }
     const status = $("ocr-status"), btn = $("recognize-btn");
     btn.disabled = true; btn.textContent = "Распознаю…"; showError("");
+    const run = beginRun({ requested_mode: "package_ai" });
+    for (const [k, x] of list.entries()) await auditFile(run, x.f, "package_photo", { side: x.title, side_index: k + 1 });
     try {
-      const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title) }, status);
+      const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title), run }, status);
+      if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run.id, reason_code: "NEW_INPUT" }); return; }
       const sides = [...new Set(list.map((x) => x.title.toLowerCase()))];
       ex.pkg = { sides, photos: list.length };
       ex.note = `Проверка упаковки: ${list.length} фото (${sides.join(", ")}). ${ex.note}`;
@@ -1335,7 +1799,7 @@
           const parts = [];
           for (const [k, x] of list.entries()) {
             status.textContent = `Анкета не получилась — читаю стороны по отдельности: ${k + 1} из ${list.length}…`;
-            const r = await ocrToText(x.f, "ai", { status: () => {}, progress: () => {} });
+            const r = await ocrToText(x.f, "ai", { run, status: () => {}, progress: () => {} });
             parts.push(`[${x.title}]\n${r.text}`);
           }
           pkgPhotos = list.map((x) => ({ url: pkgUrl(x.f), title: x.title }));
@@ -1370,7 +1834,9 @@
   /** Шаг 2: фото выбрано — показать его и выбор инструмента. Распознавание — только по кнопке. */
   let layoutNote = "";                         // макет PDF без текста — предупредить и на шаге «Текст»
   let currentPages = null;                      // все страницы многостраничного скана PDF — распознаются вместе
-  function toTool(file, source, pages = null) {
+  function toTool(file, source, pages = null, keepRun = false) {
+    if (!keepRun) { const run = beginRun({ requested_mode: recogMode() }); auditFile(run, file, source || "photo"); }
+    else if (curRun && pages) curRun.set({ pages_for_ai: pages.length });
     layoutNote = ""; $("layout-note").hidden = true;
     currentPages = pages && pages.length > 1 ? pages : null; layoutPhotos = [];
     setPkgMode(false);
@@ -1410,14 +1876,14 @@
           if (item.types.includes("text/plain")) {
             const text = await (await item.getType("text/plain")).text();
             dbg(`Из буфера: текст, ${text.length} символов`);
-            return fromText(text, "Текст из буфера обмена.");
+            return fromText(text, "Текст из буфера обмена.", { origin: "clipboard" });
           }
         }
         throw new Error("в буфере нет картинки или текста");
       }
       const text = await navigator.clipboard.readText();
       if (!text.trim()) throw new Error("буфер пуст");
-      fromText(text, "Текст из буфера обмена.");
+      fromText(text, "Текст из буфера обмена.", { origin: "clipboard" });
     } catch (e) {
       dbg(`Буфер обмена недоступен: ${e.message || e}`, "warn");
       showError("Браузер не дал прочитать буфер обмена. Нажмите и удерживайте поле ниже и выберите «Вставить».");
@@ -1437,13 +1903,13 @@
   $("text-next").addEventListener("click", () => {
     const t = $("paste-zone").value;
     if (!t.trim()) { showError("Вставьте или введите текст состава"); return; }
-    fromText(t, "Текст, введённый вручную.");
+    fromText(t, "Текст, введённый вручную.", { origin: "manual_input" });
   });
   $("example").addEventListener("click", () => {
     fromText(["Supplement Facts", "Serving Size: 1 Capsule",
       "Vitamin D3 (as cholecalciferol) 5,000 IU", "Vitamin B6 (as pyridoxine HCl) 25 mg",
       "Zinc (as zinc picolinate) 30 mg", "Ma Huang (Ephedra sinica) extract 100 mg", "Caffeine anhydrous 200 mg",
-      "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.");
+      "Suggested use: Take 1 capsule daily with food.", "Warning: This product cures fatigue."].join("\n"), "Пример иностранной этикетки.", { origin: "builtin_example", source_kind: "fixture" });
   });
 // ===== 50-review.js =====
   // ---------- шаг 3: распознанное в виде таблицы и разделов -------------------------------
@@ -1547,6 +2013,9 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note, opts = {}) {
+    // новый вход — новый запуск журнала аудита (макет, файл и история начинают запуск сами: keepRun)
+    if (!opts.keepRun) beginRun({ requested_mode: "rules", source_kind: opts.source_kind || "real" });
+    auditText(curRun, text, opts.origin || (opts.layout ? "layout_text_layer" : "text"));
     layoutNote = ""; $("layout-note").hidden = true; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null; restoredFacts = null;
@@ -1565,6 +2034,12 @@
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
     const prep = BadTextPrep.stripWebNoise(text);
     if (prep.removed.length) dbg(`Убраны блоки сайта: ${prep.removed.join(", ")}`);
+    if (curRun) {
+      const ref = curRun.put("sources/parser_text.txt", prep.text, { purpose: "parser_input", sensitivity: "label_content" });
+      curRun.add("transforms", { kind: "strip_web_noise", removed_blocks: prep.removed, reason: prep.removed.length ? "блоки сайта с составами чужих товаров" : null,
+        input_sha256: BadAudit.sha256(String(text)), output_sha256: BadAudit.sha256(prep.text), output_ref: ref });
+      curRun.ev("prepare_text", "completed", { output_refs: [ref], component: "textprep.js" });
+    }
     text = prep.text;
     const f = fieldsFromText($("raw-text").value, opts);
     if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = f.name;
@@ -1591,6 +2066,8 @@
     hasReview = true; dropReport();
     showStep(3);
     focusStep(3);
+    auditReviewBase("rules_parser");
+    if (curRun) { curRun.route("review_rules"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_RULES", component: "50-review" }); }
   }
   /** Анкета ИИ → поля шага «Текст» ровно в том виде, в каком их видит пользователь (без правок).
       Одна функция для проверки по одному и для пакета: результат позиции пакета = результат той же анкеты по одному. */
@@ -1680,8 +2157,14 @@
       ...(msgs.length ? [el("div", { class: "doubts" }, el("strong", {}, `Проверьте по фото (${msgs.length})`),
         el("ul", {}, ...msgs.slice(0, 8).map((m) => el("li", {}, m))))] : []));
     currentAI = ex;
+    auditReviewBase("ai_extract");
+    if (curRun) { curRun.route("review_ai"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_AI", component: "50-review", request_id: ex.call ? ex.call.id : null }); }
   }
-  $("reparse").addEventListener("click", () => { currentAI = null; toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ)."); });
+  $("reparse").addEventListener("click", () => {
+    currentAI = null;
+    if (curRun) { curRun.ev("reparse_rules", "completed", { actor: "user", reason_code: "USER_REPARSE" }); auditText(curRun, $("raw-text").value, "reparse_rules_text"); }
+    toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+  });
   // тот же путь, что пакетная проверка «Всё через ИИ» для текстовых позиций
   $("reparse-ai").addEventListener("click", async () => {
     const btn = $("reparse-ai"), text = $("raw-text").value.replace(/\r\n?/g, "\n").trim();
@@ -1689,8 +2172,12 @@
     btn.disabled = true; btn.textContent = "ИИ разбирает…"; showError("");
     const status = { set textContent(t) { btn.textContent = t ? "ИИ разбирает…" : "Разобрать через ИИ"; },
       onWait(s) { if (s != null) btn.textContent = `ИИ разбирает… ${fmtWait(s)}`; } };
+    const run = curRun;
+    if (run) { run.ev("reparse_ai", "running", { actor: "user", reason_code: "USER_REPARSE_AI" }); auditText(run, text, "reparse_ai_text"); }
     try {
-      await toReviewAI(await extractWithAI({ texts: [text] }, status));
+      const ex = await extractWithAI({ texts: [text], run }, status);
+      if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_INPUT" }); return; }
+      await toReviewAI(ex);
     } catch (e) {
       dbg(`Разбор через ИИ не удался: ${e && (e.stack || e.message) || e}`, "error");
       showError(`${e.message || String(e)} Поля оставлены как были.`);
@@ -1723,12 +2210,16 @@
   }
   /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
       замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
-  function analyzeAIProduct(product, ex) {
+  function analyzeAIProduct(product, ex, run = null) {
+    const sp = auditAnalyzeStart(run);
     const rep = engine.analyze(product);
-    if (!ex || !ex.data) return rep;
-    const text = String(ex.data.transcript || "");
-    const extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
-    if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    let extra = [];
+    if (ex && ex.data) {
+      const text = String(ex.data.transcript || "");
+      extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+      if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    }
+    auditAnalyzeEnd(run, sp, product, rep, ex, extra);
     return rep;
   }
 
@@ -1781,19 +2272,26 @@
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = analyzeAIProduct(product, currentAI); stale = false; labelTypos = []; aiText = null;
+    if (!curRun) beginRun({ requested_mode: "manual" });
+    // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
+    if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
+    auditEdits(curRun, product);
+    report = analyzeAIProduct(product, currentAI, curRun); stale = false; labelTypos = []; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    const base = recheckBaseFor(product), savedId = saveHistory(product);
-    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report) } : null;
+    const base = recheckBaseFor(product), viaHistory = !!(base && replaceHistory && base.id === replaceHistory), savedId = saveHistory(product);
+    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report), link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
+    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), pending: backend() ? ["registry"] : [],
+      registry: registryAxes(null), recheck: recheck ? auditRecheck(curRun, recheck, product) : null });
     if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
     if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();
+    auditUI(curRun);
     showStep(4);
     $("step-3").hidden = false;     // поля остаются доступны для правки и повторной проверки
     if (matchMedia("(max-width: 899px)").matches) scrollToEl($("result"));
@@ -1818,15 +2316,22 @@
   }
   async function checkRegistry(forReport, product) {
     const text = product.label_text, nums = BadEngine.findSgr(text);
+    const run = curRun;
+    if (run) run.add("registry_numbers", { found: nums.map((n) => ({ raw: n.raw, normalized: n.raw.replace(/\s+/g, "").toUpperCase() })), source: "label_text", at: AUD.iso() });
     if (!registryUrl()) {
       regState = { report: forReport, status: "manual", number: nums[0] && nums[0].raw };
+      if (run) { run.ev("registry", "unavailable", { reason_code: "NO_SERVER", message: "сервер программы не подключён — сверка с реестром вручную" });
+        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        run.finish("succeeded"); }
       if (nums.length) render(); return;
     }
     regState = { report: forReport, status: "loading", number: nums[0] && nums[0].raw };
     render();
+    const sp = run && run.span("registry", { component: "registry.js" });
+    if (run) run.checkpoint();
     try {
-      const r = await BadRegistry.check({ engine, text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr });
-      if (forReport !== report) return;                                     // пока ждали — новая проверка
+      const r = await BadRegistry.check({ engine, text, product, fetchJson: registryFetchFor(run), latinize: BadEngine.latinize, findSgr: BadEngine.findSgr });
+      if (forReport !== report) { if (sp) sp.end("discarded_stale", { reason_code: "NEW_CHECK" }); return; }   // пока ждали — новая проверка
       regState = { report: forReport, ...r };
       dbg(`Реестр ЕАЭС: ${r.status}${r.number ? " " + r.number : ""}, замечаний ${r.findings.length}`);
       // «сверьте в реестре» больше не нужно — реестр уже проверен
@@ -1834,6 +2339,15 @@
       // повторная проверка: замечания реестра теперь известны — пересчитать, что устранено
       if (recheck) recheck.diff = recheckDiff(recheck.base, report);
       saveHistory(product);
+      if (run) {
+        const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, { status: r.status, number: r.number || null, axes: registryAxes(r),
+          record: r.record || null, labelDiff: r.labelDiff || null, findings: r.findings }, { purpose: "registry_result", sensitivity: "public_registry" });
+        sp.end("completed", { output_refs: [ref], reason_code: r.status });
+        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
+          recheck: recheck ? auditRecheck(run, recheck, product) : null });
+        run.route("registry");
+        run.finish("succeeded");   // обязательные этапы пройдены; сверки ИИ и выгрузки — новыми ревизиями того же запуска
+      }
       if (runHook) runHook(report, product, regState);
     } catch (e) {
       if (forReport !== report) return;
@@ -1842,8 +2356,18 @@
       applyRegistry(report, registryError(e.message));
       if (recheck) recheck.diff = recheckDiff(recheck.base, report);
       saveHistory(product);
+      if (run) {
+        sp.end("failed", { reason_code: "REGISTRY_ERROR", message: e.message });
+        run.error({ code: "REGISTRY_ERROR", stage: "registry", message: e.message });
+        run.conflict({ type: "REGISTRY_STATE", stage: "registry", left_ref: run.ref("registry_numbers.jsonl"), right_ref: null, expected_relation: "registry_answered",
+          observed: `реестр не ответил: ${e.message}`, status: "insufficient_data", impact: { numeric: "none", verdict: "needs_review", readiness: "not_ready", wording: "sgr_registry_error" },
+          context: "сервис недоступен — найденность документа, его действие и соответствие этикетки неизвестны", evidence_refs: [run.ref("registry_requests.jsonl")] });
+        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        run.finish("partial", { reason_code: "REGISTRY_ERROR" });
+      }
     }
     render();
+    if (run === curRun) auditUI(run);
   }
   /** Реестр не ответил: номер СГР не проверен — предупреждение (итог «требует проверки», пока реестр не ответит). */
   function registryError(msg) {
@@ -2016,14 +2540,16 @@
     const args = { record: st.record, labelText: lastProduct ? lastProduct.label_text : "", diff: st.labelDiff, model };
     aiSgr = { st, busy: true }; refreshSgrCard();
     dbg(`=== ИИ: сверка с СГР ${st.record.data.NUMB_DOC} v${cfg.version}, модель ${model}, замечаний программы ${st.labelDiff.fixes.length} ===`);
+    const run = curRun, call = auditAI(run, "sgr_compare", { model, template: "ai_sgrcheck", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+      expected: "оценка каждого замечания программы, разделы, общий процент" });
     let next;
     try {
       // своего лимита длины ответа нет — только предел самой модели (postAINoLimit)
       const onWait = waitIn("sgr-ai-wait");
-      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model, onWait);
+      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model, onWait, call);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model, onWait);
+        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model, onWait, call, "strict_fallback_400");
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -2034,14 +2560,26 @@
       if (!parsed.data) throw new Error(parsed.error);
       if (parsed.truncated) dbg("Ответ ИИ оборвался — показана полученная часть", "warn");
       const data = BadSgrAI.normalize(parsed.data, { ...args, truncated: parsed.truncated });
+      if (call) {
+        call.stage("parse", parsed.truncated ? "repaired" : "completed", { truncated: !!parsed.truncated, finish_reason: ch.finish_reason || null });
+        call.stage("normalize", data.conflict ? "warning" : "completed", { overall_model: parsed.data.overall ?? null, overall_after_limits: data.overall ?? null, conflict: data.conflict || null });
+        call.adoption({ raw_data: parsed.data, normalized: data, overall_changed_by_limits: (parsed.data.overall ?? null) !== (data.overall ?? null),
+          verdict_changed_by_ai: false, note: "оценка ИИ — справочная: итог проверки и замечания от неё не меняются" });
+        if (data.conflict && run) run.conflict({ type: "AI_CONTRADICTION", stage: "ai_sgr", left_ref: `${run.ref(call.dir + "/adoption.json")}#/raw_data`, right_ref: `${run.ref(call.dir + "/adoption.json")}#/normalized`,
+          expected_relation: "overall_consistent_with_own_findings", observed: data.conflict, status: "confirmed", impact: { numeric: "none", verdict: "none", readiness: "none", wording: "percent_capped" },
+          context: "процент ИИ ограничен его же выводами", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+      }
       if (data.overall == null && !data.sections.length && !data.findings.length) throw new Error("ИИ не дал оценки — повторите");
       next = { st, data, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
       dbg(`Сверка с СГР (ИИ): ${e.message}`, "error");
       next = { st, error: e.message };
+      if (call) call.end("failed", { reason_code: "ERROR", message: e.message });
     }
-    if (!aiSgr || aiSgr.st !== st) return;     // пока ждали — новая проверка
+    if (!aiSgr || aiSgr.st !== st) { if (call && next.data) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }     // пока ждали — новая проверка
     aiSgr = next; refreshSgrCard(true);
+    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(st),
+      aiSgr: { overall: next.data.overall ?? null, conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
   }
   /** Перерисовать карточку «Этикетка и СГР» на месте: раскрытые блоки остаются раскрытыми. */
   function refreshSgrCard(done) {
@@ -2283,12 +2821,14 @@
       messages: [{ role: "user", content: cfg.prompt + (strict ? "" : "\n\nОтветь ТОЛЬКО JSON-объектом по схеме:\n" + JSON.stringify(cfg.schema)) + "\n\nТекст этикетки:\n" + text }],
       ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "label_text_check", strict: true, schema: cfg.schema } } } : {}) });
     dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
+    const run = curRun, call = auditAI(run, "text_corrector", { model, template: "ai_textcheck", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+      expected: "опечатки, перевод, неясные формулировки" });
     try {
       const onWait = waitIn("ai-text-wait");
-      let r = await postAINoLimit(key, () => body(true), model, onWait);
+      let r = await postAINoLimit(key, () => body(true), model, onWait, call);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => body(false), model, onWait);
+        r = await postAINoLimit(key, () => body(false), model, onWait, call, "strict_fallback_400");
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -2296,7 +2836,8 @@
       const parsed = BadAIExtract.parseReply(content);
       const cost = r.data.usage ? r.data.usage.cost : null;
       dbg(`Проверка текста: HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 2000)}`);
-      if (lastProduct !== forProduct) { dbg("Проверка текста: за время ожидания запущена новая проверка — ответ к ней не относится", "warn"); return; }
+      if (lastProduct !== forProduct) { dbg("Проверка текста: за время ожидания запущена новая проверка — ответ к ней не относится", "warn");
+        if (call) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }
       if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
       const d = parsed.data;
       d.translation = d.translation || []; d.unclear = d.unclear || [];
@@ -2309,7 +2850,24 @@
       const finish = r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason;
       if (finish === "length") { d.truncated = true; dbg("Проверка текста: ответ ИИ оборвался по пределу длины — замечания могут быть неполными", "warn"); }
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
+      if (call) {
+        // фильтр смысла: правка, меняющая число, единицу, «не», знак или слово, в текст не вносится
+        for (const t of d.typos) run.add("corrections", { call_id: call.id, kind: "typo", original: t.wrong, proposal: t.right, found_in_text: t.found,
+          detectors: { amount: t.amount || null, meaning: t.meaning || null }, decision: !t.found ? "rejected_not_found" : t.amount || t.meaning ? "manual_only" : "applied_to_draft",
+          draft_state: !t.found || t.amount || t.meaning ? "unchanged" : "suggested_in_fixed_text", confirmed_in_new_file: "not_applicable" });
+        for (const t of d.typos.filter((x) => x.found && (x.amount || x.meaning))) run.conflict({ type: "UNSAFE_EDIT", stage: "ai_text",
+          left_ref: run.ref("corrections.jsonl"), right_ref: null, expected_relation: "spelling_only", observed: `«${t.wrong}» → «${t.right}»: ${t.meaning || t.amount}`,
+          status: "confirmed", impact: { numeric: t.amount ? "would_change" : "none", verdict: "none", readiness: "none", wording: "blocked_from_fixed_text" },
+          context: "правка не внесена в исправленный текст, показана для ручной проверки", resolution: "blocked", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+        call.stage("parse", finish === "length" ? "repaired" : "completed", { truncated: !!d.truncated, finish_reason: finish || null });
+        call.adoption({ data: d, accepted_typos: labelTypos.length, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
+          rejected_not_found: d.typos.filter((t) => !t.found).length });
+        call.end("applied");
+        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
+          aiText: { typos: d.typos.length, accepted: labelTypos.length, truncated: !!d.truncated, call_id: call.id } });
+      }
     } catch (e) {
+      if (call) call.end(lastProduct !== forProduct ? "discarded_stale" : "failed", { reason_code: "ERROR", message: e.message });
       if (lastProduct !== forProduct) return;
       dbg(`Проверка текста ИИ: ${e.message}`, "error");
       aiText = { error: e.message };
@@ -2523,7 +3081,11 @@
       el("p", { class: "export-status hint", id: "export-status", role: "status", "aria-live": "polite" }),
       el("div", { class: "actions" },
         el("button", { type: "button", class: "btn ghost small", onclick: downloadReport }, "Текстом (.md)"),
-        el("button", { type: "button", class: "btn ghost small", onclick: () => $("restart").click() }, "Новая проверка"))));
+        el("button", { type: "button", class: "btn ghost small", onclick: () => auditDialog({ kind: "single", runs: curRun ? [curRun.id] : [], related: true,
+          title: `Проверка «${r.product || "Без названия"}» с прежними редакциями.` }) }, "Скачать для аудита (.zip)"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => $("restart").click() }, "Новая проверка")),
+      store.get("auditNoticeSeen", false) ? null : el("p", { class: "hint aud-notice" }, "Для аудита можно скачать журнал проверки: этапы, расчёты, проверки, обращения к ИИ и реестру, расхождения и ошибки. ",
+        AUD.config.capture === "full" ? "Полный журнал включён: сохраняются и оригиналы с ответами ИИ." : "Оригиналы фото и необработанные ответы ИИ сохраняются, только если включить «Полный журнал для аудита» в настройках.")));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
     document.body.classList.add("has-report");
@@ -2588,6 +3150,7 @@
       if (forReport !== report) throw new Error("Результат изменился — повторите");
       const file = new File([blob], name, { type: MIME[kind] });
       entry.out = { blob, name, file, url: URL.createObjectURL(file) };
+      auditOutput(curRun, kind, blob, name, { readiness: BadExport.printReadiness(forReport, { doubts: aiDoubts(), doseGuess }).status });
       dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
       return entry.out;
     }).catch((e) => { delete files[kind]; throw e; });
@@ -2709,8 +3272,9 @@
     } catch { downloadReport(); }
   }
   function downloadReport() {
-    const a = el("a", { href: URL.createObjectURL(new Blob([reportMarkdown()], { type: "text/markdown" })),
-      download: "анализ-бад.md" });
+    const blob = new Blob([reportMarkdown()], { type: "text/markdown" });
+    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess }).status });
+    const a = el("a", { href: URL.createObjectURL(blob), download: "анализ-бад.md" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -2940,22 +3504,365 @@
       showError(`Не удалось выйти: ${e.message}. Проверьте связь с сервером.`);
     }
   });
+// ===== 78-audit-ui.js =====
+  // ---------- выгрузка для аудита: окно, сборка архива, скачивание (js/auditexport.js) ----------
+  // Сборка не вызывает ИИ, не меняет историю и не пишет в журнал запуска: та же ревизия → тот же архив и SHA-256.
+  const AUDIT_EXPORTS = "auditExports";
+  let auditDlg = null;
+  const auditBatches = () => { try { return JSON.parse(localStorage.getItem("auditBatches") || "{}"); } catch { return {}; } };
+  /** Что ещё выполняется: запуск без результата или ревизия с ожидающими этапами (реестр). */
+  function auditPending(r) {
+    const revs = r.files.filter((f) => /^revisions\/V\d+(\.\d+)?\.json$/.test(f.path)).map((f) => f.data)
+      .sort((a, b) => Number(String(a.revision_id).slice(1)) - Number(String(b.revision_id).slice(1)));
+    const last = revs[revs.length - 1];
+    if (r.meta.run_status === "running" && !last) return [`${r.meta.run_id}: обработка`];
+    return last && last.provisional && r.meta.run_status === "running" ? (last.pending || []).map((p) => `${r.meta.run_id}: ${p === "registry" ? "реестр СГР" : p}`) : [];
+  }
+  /** Запуски, вложения, пакеты и старые записи истории для выбранного охвата. */
+  async function auditCollect(o) {
+    await AUD.flush();
+    const all = await AUD.list();
+    const byId = new Map(all.map((m) => [m.run_id, m]));
+    const ids = new Set((o.runs || []).filter((id) => byId.has(id)));
+    if (o.batch && o.batch.batch_id) for (const m of all) if (m.batch_id === o.batch.batch_id) ids.add(m.run_id);
+    if (o.period) for (const m of all) if (m.created_at >= o.period.from && m.created_at <= o.period.to) ids.add(m.run_id);
+    if (o.related) for (const id of [...ids]) {          // прежние редакции: цепочка parent_run_id
+      let m = byId.get(id), guard = 0;
+      while (m && m.parent_run_id && guard++ < 30) { if (byId.has(m.parent_run_id)) ids.add(m.parent_run_id); m = byId.get(m.parent_run_id); }
+    }
+    const runs = [];
+    for (const id of ids) { const r = await AUD.load(id); if (r) runs.push(r); }
+    const blobs = {};
+    for (const sha of new Set(runs.flatMap((r) => r.blobs))) { const b = await AUD.getBlob(sha); if (b) blobs[sha] = b; }
+    // свой пакет — целиком; контекст пакета у отдельной позиции — без имён и источников других позиций
+    const stored = auditBatches(), batches = [];
+    if (o.batch) batches.push(o.batch);
+    for (const bid of new Set(runs.map((r) => r.meta.batch_id).filter(Boolean))) {
+      if (o.batch && o.batch.batch_id === bid) continue;
+      const b = stored[bid];
+      if (!b) continue;
+      const mine = new Set(runs.filter((r) => r.meta.batch_id === bid).map((r) => r.meta.item_id));
+      batches.push({ ...b, items: b.items.map((it) => (mine.has(it.item_id) ? it : { item_id: it.item_id, index: it.index, state: it.state, context_only: true })) });
+    }
+    const missing = (o.runs || []).filter((id) => !byId.has(id));
+    return { runs, blobs, batches, legacy: o.legacy || [], missing, pending: runs.flatMap(auditPending) };
+  }
+  async function auditResources() {
+    const resources = [], errors = [];
+    for (const n of DATA_FILES) {
+      try { const r = await fetch(`data/${n}.json`); if (!r.ok) throw new Error(`HTTP ${r.status}`); resources.push({ name: n, text: await r.text() }); }
+      catch (e) { errors.push(`справочник ${n}: ${e.message}`); }
+    }
+    return { resources, errors };
+  }
+  /** Собрать архив: profile external|internal, snapshot — промежуточный снимок с перечнем ожидающего. */
+  async function auditBuild(o, profile, snapshot) {
+    const c = await auditCollect(o);
+    if (!c.runs.length && !c.legacy.length && !c.batches.length) throw Object.assign(new Error("для выбранного нет записей журнала"), { empty: true });
+    const { resources, errors } = await auditResources();
+    const srv = window.BAD.server || null, appInfo = srv && srv.app ? srv.app : null;
+    const key = [profile, "|", ...c.runs.map((r) => r.meta.run_id).sort(), "|", ...c.legacy.map((h) => h.id), "|", ...c.batches.map((b) => b.batch_id)].join(",");
+    const journal = store.get(AUDIT_EXPORTS, []);
+    const opts = { runs: c.runs, blobs: c.blobs, profile, legacy: c.legacy, batches: c.batches, resources, resourceErrors: errors, failures: AUD.failures,
+      app: { version: APP_VERSION, build: APP_BUILD, git_commit: appInfo && appInfo.commit || null,
+        git_commit_reason: appInfo ? (appInfo.commit ? null : "сервер не знает ревизию (установлен не из git)") : srv ? "сервер старой версии не сообщает ревизию" : "сервер программы недоступен" },
+      server: srv ? { version: srv.version || (appInfo && appInfo.version) || null, commit: appInfo && appInfo.commit || null, registry: srv.registry ? srv.registry.ok ?? null : null } : null,
+      client: (() => { const e = envSnapshot(); return { device_category: e.device_category, browser_engine: e.browser_engine, screen_class: e.screen_class, language: e.language,
+        time_zone: e.time_zone, pwa_standalone: e.pwa_standalone, online: e.online, storage: AUD.storageKind() }; })(),
+      // охват одиночной проверки и пакета — по ID (без подписи окна): кнопка «Скачать» и автокопирование дают один и тот же архив
+      scope: { kind: o.kind || "single", title: /^(single|batch)$/.test(o.kind || "single") ? null : o.title || null, period: o.period || null,
+        runs: (o.runs || []).slice() },
+      snapshot: snapshot ? { mode: "snapshot", at: new Date().toISOString(), pending: c.pending } : null };
+    let built = BadAuditExport.build(opts);
+    // предыдущая выгрузка того же охвата; повторная выгрузка той же ревизии — тот же архив (и та же ссылка)
+    const same = journal.find((x) => x.export_id === built.export_id);
+    const prev = same ? same.previous_export_id : (journal.find((x) => x.key === key) || {}).export_id || null;
+    if (prev) built = BadAuditExport.build({ ...opts, previous_export_id: prev });
+    const fflate = await loadFflate();
+    const zipBytes = BadAuditExport.zip(built, fflate.zipSync);
+    const chk = BadAuditExport.check(fflate.unzipSync(zipBytes));
+    const sha = await sha256Of(zipBytes);
+    return { built, zipBytes, chk, sha, key, collected: c, prev };
+  }
+  function auditJournalAdd(b) {
+    const list = store.get(AUDIT_EXPORTS, []).filter((x) => x.export_id !== b.built.export_id);
+    list.unshift({ export_id: b.built.export_id, previous_export_id: b.prev, key: b.key, sha256: b.sha, name: b.built.name, at: new Date().toISOString(),
+      profile: b.built.profile, completeness: b.built.completeness, runs: b.built.manifest.runs });
+    store.set(AUDIT_EXPORTS, list.slice(0, 200));
+  }
+  let fflateP = null;
+  const loadFflate = () => (window.fflate ? Promise.resolve(window.fflate) : (fflateP ||= new Promise((res, rej) => {
+    const sc = document.createElement("script"); sc.src = "js/vendor/fflate.min.js";
+    sc.onload = () => res(window.fflate); sc.onerror = () => { fflateP = null; rej(new Error("не загрузился модуль ZIP (js/vendor/fflate.min.js)")); };
+    document.head.append(sc);
+  })));
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`);
+
+  /** Окно «Скачать для аудита»: охват, профиль, снимок или ожидание, сводка до скачивания, проверка целостности. */
+  async function auditDialog(o = {}) {
+    if (!auditDlg) { auditDlg = el("dialog", { class: "aud-dlg", "aria-labelledby": "aud-h" }); document.body.append(auditDlg); }
+    const d = auditDlg;
+    store.set("auditNoticeSeen", true);
+    let profile = "external",   // полный внутренний — только явным выбором в этом окне (не запоминается)
+        snapshot = false, ready = null, waitTimer = 0, scope = { ...o };
+    const st = el("p", { class: "export-status hint", role: "status", "aria-live": "polite" });
+    const summary = el("div", { class: "aud-sum" });
+    const waitBox = el("div", { class: "aud-wait", hidden: "" });
+    const dl = el("button", { type: "button", class: "btn primary", disabled: "" }, icon("share"), "Скачать для аудита (.zip)");
+    const radio = (name, value, checked, text, note, on) => el("label", { class: "check" },
+      el("input", { type: "radio", name, value, checked: checked ? "" : null, onchange: on }), el("span", {}, el("b", {}, text), note ? el("small", { class: "hint" }, " " + note) : null));
+    const prof = el("fieldset", { class: "set-group" }, el("legend", {}, "Что включить"),
+      radio("aud-prof", "external", profile === "external", "Для внешнего аудита", "— без секретов; телефоны, ИНН, ФИО ИП, имена файлов заменены псевдонимами; без оригиналов и необработанных ответов ИИ",
+        () => { profile = "external"; rebuild(); }),
+      radio("aud-prof", "internal", profile === "internal", "Полный внутренний", "— с сохранёнными оригиналами и ответами ИИ (если включён полный журнал). Секреты не включаются никогда",
+        () => { profile = "internal"; rebuild(); }));
+    // история: выбранные записи или период
+    let histBox = null;
+    if (o.kind === "history") {
+      const hist = history(), sel = new Set();
+      const fmt = (x) => new Date(x).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      const periodOf = (v) => { const to = new Date(), from = new Date(to); if (v === "day") from.setHours(0, 0, 0, 0); else from.setDate(from.getDate() - Number(v)); return { from: from.toISOString(), to: to.toISOString() }; };
+      const apply = (v) => {
+        if (v === "sel") {
+          const picked = hist.filter((h) => sel.has(h.id));
+          scope = { ...o, period: null, runs: picked.filter((h) => h.run_id).map((h) => h.run_id), legacy: picked.filter((h) => !h.run_id), related: true,
+            title: `История: выбрано ${picked.length}` };
+        } else if (v === "all") scope = { ...o, period: { from: "0000", to: "9999" }, legacy: hist.filter((h) => !h.run_id), runs: [], title: "Весь сохранённый журнал" };
+        else { const p = periodOf(v); scope = { ...o, period: p, runs: [], legacy: hist.filter((h) => !h.run_id && h.date >= p.from && h.date <= p.to),
+          title: `За период: ${fmt(p.from)} — ${fmt(p.to)}` }; }
+        pick.hidden = v !== "sel"; rebuild();
+      };
+      let cur = "sel";
+      const pick = el("ul", { class: "aud-pick" }, ...hist.slice(0, 150).map((h) => el("li", {}, el("label", { class: "check" },
+        el("input", { type: "checkbox", onchange: (e) => { if (e.target.checked) sel.add(h.id); else sel.delete(h.id); if (cur === "sel") apply("sel"); } }),
+        el("span", {}, `${h.product} · ${fmt(h.date)}${h.run_id ? "" : " · без журнала (старая запись)"}`)))));
+      histBox = el("fieldset", { class: "set-group" }, el("legend", {}, "Охват"),
+        ...[["sel", "Выбранные записи"], ["day", "Сегодня"], ["7", "7 дней"], ["30", "30 дней"], ["all", "Всё сохранённое"]].map(([v, t]) =>
+          radio("aud-period", v, v === "sel", t, v === "sel" ? "— отметьте ниже; прежние редакции добавятся сами" : v === "all" ? "— включая неуспешные запуски" : "— все запуски периода, включая неуспешные",
+            () => { cur = v; apply(v); })), pick);
+      scope = { ...o, runs: [], legacy: [], title: "История: ничего не выбрано" };
+    }
+    async function rebuild() {
+      ready = null; dl.disabled = true; clearInterval(waitTimer);
+      summary.replaceChildren(el("p", { class: "hint" }, el("span", { class: "spinner", "aria-hidden": "true" }), " Собираю архив…"));
+      st.textContent = "";
+      try {
+        const b = await auditBuild(scope, profile, snapshot);
+        ready = b;
+        const m = b.built.manifest, c = b.collected;
+        const red = JSON.parse(new TextDecoder().decode(b.built.files.get("redactions.json").bytes)).items;
+        const excluded = red.filter((x) => x.kind !== "pseudonymized").length;
+        const origins = Object.values(c.blobs).filter((x) => x.bytes && /^original/.test(x.sensitivity || "")).length;
+        const dates = c.runs.map((r) => r.meta.created_at).concat(c.legacy.map((h) => h.date)).filter(Boolean).sort();
+        summary.replaceChildren(
+          el("ul", { class: "plain-list" },
+            el("li", {}, `Позиций: ${m.counts.rows} (запусков ${m.counts.runs}${m.counts.legacy ? `, старых записей истории ${m.counts.legacy}` : ""}${c.batches.length ? `, пакетов ${c.batches.length}` : ""})`),
+            el("li", {}, `Файлов в архиве: ${m.files.length + 1}, объём ${kb(b.zipBytes.length)} (без сжатия ${kb(b.built.size)})`),
+            el("li", {}, `Период: ${dates.length ? `${new Date(dates[0]).toLocaleString("ru-RU")} — ${new Date(dates[dates.length - 1]).toLocaleString("ru-RU")}` : "—"}`),
+            el("li", {}, `Режим: ${profile === "external" ? "для внешнего аудита (обезличено)" : "полный внутренний"}; оригиналов в архиве: ${profile === "external" ? 0 : origins}`),
+            el("li", {}, `Исключено или недоступно: ${excluded}; расхождений: ${m.counts.conflicts}; ошибок: ${m.counts.errors}`),
+            el("li", {}, `Полнота: ${{ complete: "полный", partial: "неполный", legacy_partial: "старые записи — неполный" }[m.completeness] || m.completeness}${m.completeness_reasons.length ? ` — ${m.completeness_reasons.slice(0, 3).join("; ")}${m.completeness_reasons.length > 3 ? "…" : ""}` : ""}`),
+            c.missing.length ? el("li", {}, `Журнал не найден для ${c.missing.length} запуск(ов) — удалён по сроку хранения или записан на другом устройстве`) : null,
+            el("li", {}, b.chk.ok ? `Целостность проверена: ${b.chk.files} файлов, SHA-256 и ссылки сходятся` : `Проверка целостности: ${b.chk.problems.length} проблем — ${b.chk.problems.slice(0, 2).map((p) => `${p.path}: ${p.reason}`).join("; ")}`)),
+          el("p", { class: "hint" }, `Архив ${b.built.name}. SHA-256: ${b.sha.slice(0, 16)}…`));
+        waitBox.hidden = !c.pending.length;
+        if (c.pending.length) waitBox.replaceChildren(el("p", {}, el("b", {}, "Проверка ещё выполняется: "), c.pending.join("; ")),
+          radio("aud-wait", "snap", true, "Сохранить текущий снимок", "— с точным моментом отсечения и перечнем ожидающего", () => { snapshot = true; rebuild(); }),
+          radio("aud-wait", "wait", false, "Дождаться завершения", "— не дольше 90 секунд, затем снимок", () => waitFinal()));
+        if (c.pending.length && !snapshot) { snapshot = true; return rebuild(); }
+        dl.disabled = false;
+      } catch (e) {
+        if (e.empty) { summary.replaceChildren(el("p", { class: "hint" }, "Нечего выгружать: отметьте записи выше или выберите период.")); return; }
+        summary.replaceChildren(el("p", { class: "hint" }, `Архив не собран: ${e.message}`));
+        dbg(`Выгрузка для аудита: ${e.stack || e.message}`, "error");
+      }
+    }
+    function waitFinal() {
+      const t0 = Date.now();
+      dl.disabled = true;
+      summary.replaceChildren(el("p", { class: "hint" }, el("span", { class: "spinner", "aria-hidden": "true" }), " Жду завершения проверки…"));
+      clearInterval(waitTimer);
+      waitTimer = setInterval(async () => {
+        const c = await auditCollect(scope);
+        if (!c.pending.length) { clearInterval(waitTimer); snapshot = false; return rebuild(); }
+        if (Date.now() - t0 > 90000) { clearInterval(waitTimer); snapshot = true; st.textContent = "Ожидание прекращено через 90 с — сохранён снимок с перечнем ожидающего."; return rebuild(); }
+      }, 1500);
+    }
+    dl.onclick = () => {
+      if (!ready) return;
+      const file = new File([ready.zipBytes], ready.built.name, { type: "application/zip" });
+      const out = { blob: file, name: ready.built.name, file, url: URL.createObjectURL(file) };
+      auditJournalAdd(ready);
+      dbg(`Выгрузка для аудита: ${ready.built.name}, ${ready.built.export_id}, SHA-256 ${ready.sha}`);
+      deliver("zip", out, false, st);
+    };
+    d.replaceChildren(
+      el("h2", { id: "aud-h" }, "Скачать для аудита"),
+      el("p", { class: "hint" }, o.title || "", " Архив читается без сервера и ключей: этапы, расчёты, проверки, обращения к ИИ, реестр, расхождения и ошибки."),
+      histBox, prof, waitBox, summary, st,
+      el("div", { class: "actions" }, dl, el("button", { type: "button", class: "btn ghost", onclick: () => { clearInterval(waitTimer); d.close(); } }, "Закрыть")));
+    d.addEventListener("close", () => clearInterval(waitTimer), { once: true });
+    if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
+    rebuild();
+  }
+
+  // ---------- настройки журнала ----------
+  {
+    const full = $("set-audit-full"), days = $("set-audit-days");
+    if (full) {
+      full.checked = AUD.config.capture === "full";
+      full.addEventListener("change", () => { const c = full.checked ? "full" : "basic"; store.set("auditCapture", c); AUD.setCapture(c);
+        dbg(`Журнал аудита: объём записи — ${c === "full" ? "полный (с оригиналами и ответами ИИ) для следующих проверок" : "основной"}`); });
+    }
+    if (days) {
+      days.value = String(AUD.config.retentionDays);
+      days.addEventListener("change", () => { const n = Number(days.value) || 30; store.set("auditDays", n); AUD.setRetention(n); });
+    }
+    const hb = $("hist-audit");
+    if (hb) hb.addEventListener("click", () => auditDialog({ kind: "history", title: "Выберите записи истории или период." }));
+  }
+// ===== 79-audit-delivery.js =====
+  // ---------- автокопирование для аудита (ТЗ §12): обезличенный архив — на сервер программы, оттуда — в закрытое хранилище ----------
+  // Без ручного скачивания: запуск регистрируется при старте; после завершения и после каждой новой ревизии (поздний реестр,
+  // сверка ИИ, правка) архив профиля «Для внешнего аудита» той же формы, что по кнопке «Скачать», уходит на сервер.
+  // Очередь на устройстве (localStorage) переживает перезагрузку и офлайн. Ключей хранилища у браузера нет.
+  // Отправка не меняет статусы проверки и печати и не запускает анализ.
+  const AUD_OUTBOX = "auditOutbox", AUD_SENT = "auditSent";
+  // undefined — сервер ещё не ответил; null — сервера программы нет (GitHub Pages) или он не знает об автокопировании
+  const auditSrv = () => (window.BAD.server ? window.BAD.server.audit_delivery || null : window.BAD.serverChecked ? null : undefined);
+  const deliveryOn = () => { const a = auditSrv(); return !!(a && a.enabled); };
+  const outbox = () => store.get(AUD_OUTBOX, []);
+  const saveOutbox = (l) => store.set(AUD_OUTBOX, l.filter((x) => Date.now() - x.at < 7 * 864e5).slice(-300));
+  let outboxTimer = 0, outboxBusy = false;
+  const scheduleOutbox = (ms) => { clearTimeout(outboxTimer); outboxTimer = setTimeout(processOutbox, Math.max(50, ms)); };
+  function auditQueue(kind, id, extra = {}, delay = 4000) {
+    if (auditSrv() === null || (auditSrv() && !auditSrv().enabled)) return;    // сервера нет или автокопирование выключено
+    const l = outbox().filter((x) => !(x.kind === kind && x.id === id));
+    l.push({ kind, id, at: Date.now(), attempts: 0, next_at: Date.now() + delay, ...extra });
+    saveOutbox(l);
+    scheduleOutbox(delay);
+  }
+  async function sendAudit(x) {
+    if (x.kind === "register") {
+      const r = await fetch("api/audit/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(x.meta || { run_id: x.id }) });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    }
+    const scope = x.kind === "batch" ? { kind: "batch", batch: auditBatches()[x.id] || null, runs: [] } : { kind: "single", runs: [x.id], related: true };
+    if (x.kind === "batch" && !scope.batch) return { status: 410, body: { error: "сводка пакета не сохранена" } };
+    let b;
+    try { b = await auditBuild(scope, "external", false); }
+    catch (e) { return { status: e.empty ? 410 : 500, body: { error: e.message } }; }
+    if (b.collected.pending.length) return { status: 425, body: { error: "проверка ещё выполняется — отправится окончательная ревизия" } };
+    if (!b.chk.ok) return { status: 422, body: { error: "архив не прошёл проверку целостности", problems: b.chk.problems.slice(0, 5) } };
+    const r = await fetch("api/audit/deliver", { method: "POST", headers: { "Content-Type": "application/zip", "X-Audit-Filename": b.built.name }, body: b.zipBytes });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 200 || r.status === 202) {
+      auditJournalAdd(b);              // кнопка «Скачать» той же ревизии вернёт этот же архив (та же ссылка на прежний)
+      const sent = store.get(AUD_SENT, {});
+      for (const id of b.built.manifest.runs) sent[id] = { export_id: b.built.export_id, sha256: b.sha, at: new Date().toISOString(), state: body.state || "queued" };
+      store.set(AUD_SENT, Object.fromEntries(Object.entries(sent).slice(-500)));
+    }
+    return { status: r.status, body, export_id: b.built.export_id };
+  }
+  async function processOutbox(force = false) {
+    if (outboxBusy) return;
+    if (auditSrv() === undefined) return scheduleOutbox(5000);            // ждём ответа сервера (/api/health)
+    if (!deliveryOn()) { if (outbox().length) saveOutbox([]); return; }
+    outboxBusy = true;
+    try {
+      for (const x of outbox()) {
+        if (!force && x.next_at > Date.now()) continue;
+        if (!navigator.onLine) break;
+        let res;
+        try { res = await sendAudit(x); } catch (e) { res = { status: 0, body: { error: e.message } }; }
+        const l = outbox(), cur = l.find((y) => y.kind === x.kind && y.id === x.id && y.at === x.at);
+        if (!cur) continue;                                               // за время отправки поставлена новая ревизия
+        const ok = res.status === 200 || res.status === 202, final = ok || [409, 410, 413, 422, 503].includes(res.status);
+        if (final) {
+          saveOutbox(l.filter((y) => y !== cur));
+          if (!ok) dbg(`Автокопирование для аудита: ${x.kind} ${x.id} не отправлен — ${res.body.error || res.status}`, res.status === 503 || res.status === 410 ? "info" : "warn");
+          else if (x.kind !== "register") dbg(`Автокопирование для аудита: ${x.kind === "batch" ? "пакет" : "запуск"} ${x.id} → ${res.export_id} (${res.body.state || "принят"})`);
+        } else {
+          cur.attempts++;
+          cur.next_at = Date.now() + (res.status === 425 ? 30000 : Math.min(30000 * 2 ** (cur.attempts - 1), 3600000));
+          cur.last_error = res.body.error || `HTTP ${res.status}`;
+          if (res.status === 425 && cur.attempts > 40) saveOutbox(l.filter((y) => y !== cur));    // так и не завершился — отправит восстановление
+          else saveOutbox(l);
+        }
+      }
+    } finally {
+      outboxBusy = false;
+      const l = outbox();
+      if (l.length) scheduleOutbox(Math.min(...l.map((x) => x.next_at)) - Date.now());
+      auditDeliveryView();
+    }
+  }
+  AUD.listen((type, id, meta) => {          // синтетические запуски тоже уходят — в индексе они отмечены source_kind и считаются отдельно
+    if (type === "start") auditQueue("register", id, { meta: { run_id: id, started_at: meta.created_at, entry: meta.entry, batch_id: meta.batch_id,
+      item_id: meta.item_id, source_kind: meta.source_kind, app_version: APP_VERSION } }, 300);
+    else if (type === "settle") auditQueue("run", id, {}, 8000);     // пауза: отчёты PDF/Word готовятся сразу после результата — уйдут одной выгрузкой
+  });
+  /** Пакет завершён: сводный архив пакета (все позиции) — после архивов позиций. */
+  const auditDeliverBatch = (batchId) => auditQueue("batch", batchId, {}, 12000);
+  addEventListener("online", () => { clearTimeout(outboxTimer); outboxTimer = setTimeout(() => processOutbox(true), 1000); });   // связь вернулась — не ждать паузы
+  window.BAD.auditHealth = () => scheduleOutbox(500);          // ответ /api/health пришёл — можно отправлять
+
+  /** Состояние автокопирования в настройках: последняя доставка, очередь сервера и устройства, ошибка, «Повторить отправку». */
+  async function auditDeliveryView() {
+    const box = $("set-audit-delivery");
+    if (!box) return;
+    const a = auditSrv();
+    if (!a) { box.hidden = true; return; }
+    box.hidden = false;
+    const txt = $("set-audit-delivery-text"), btn = $("set-audit-retry");
+    if (!a.enabled) { txt.textContent = a.problem ? `Не настроено: ${a.problem}.` : "Не настроено на сервере (нет закрытого хранилища) — архивы скачиваются вручную."; btn.hidden = true; return; }
+    let s = null;
+    try { const r = await fetch("api/audit/status", { cache: "no-store" }); if (r.ok) s = await r.json(); } catch { /* офлайн */ }
+    const local = outbox().filter((x) => x.kind !== "register").length;
+    const fmt = (x) => (x ? new Date(x).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "ещё не было");
+    if (!s) { txt.textContent = `Включено (${a.repo || "закрытое хранилище"}). Сервер не ответил${local ? `; ждут отправки с этого устройства: ${local}` : ""}.`; btn.hidden = !local; return; }
+    const acc = { untested: "не проверен", readable: "читается", partial_access: "частично", denied: "нет доступа" }[(s.auditor_access || {}).status] || "не проверен";
+    const parts = [`Включено → ${s.repo} (${s.branch}).`, `Последняя доставка: ${fmt(s.last_success_at)}.`,
+      `В очереди сервера: ${s.pending}${s.counts.blocked ? `, остановлено: ${s.counts.blocked}` : ""}${s.counts.failed ? `, не принято: ${s.counts.failed}` : ""}.`,
+      local ? `Ждут отправки с этого устройства: ${local}.` : "", s.last_error && (s.counts.blocked || s.counts.retry_wait || s.counts.failed) ? `Ошибка: ${s.last_error}` : "",
+      `Доступ аудитора (подключение GitHub в ChatGPT): ${acc}.`];
+    txt.textContent = parts.filter(Boolean).join(" ");
+    btn.hidden = !(local || s.counts.blocked || s.counts.retry_wait || s.counts.failed);
+  }
+  {
+    const btn = $("set-audit-retry");
+    if (btn) btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try { await fetch("api/audit/retry", { method: "POST" }); } catch { /* офлайн — останется в очереди устройства */ }
+      await processOutbox(true);
+      btn.disabled = false;
+      auditDeliveryView();
+    });
+    addEventListener("hashchange", () => { if (location.hash === "#settings") auditDeliveryView(); });
+  }
 // ===== 80-api.js =====
   // ---------- для пакетной проверки (js/batch.js) -----------------------------------------
   /** Текст этикетки → продукт и результат проверки — тем же путём, что «Ввести текст → Проверить состав» по одному. */
-  async function analyzeText(text, { name, layout = false } = {}) {
+  async function analyzeText(text, { name, layout = false, run = null } = {}) {
     await dataReady;
     if (!engine) throw new Error("справочники не загрузились");
     const prep = BadTextPrep.stripWebNoise(text);
     if (prep.removed.length) dbg(`«${name}»: убраны блоки сайта: ${prep.removed.join(", ")}`);
+    if (run) {
+      const ref = run.put("sources/parser_text.txt", prep.text, { purpose: "parser_input", sensitivity: "label_content" });
+      run.add("transforms", { kind: "strip_web_noise", removed_blocks: prep.removed, input_sha256: BadAudit.sha256(String(text)), output_sha256: BadAudit.sha256(prep.text), output_ref: ref });
+    }
     const f = fieldsFromText(text, { layout });
     const product = productFromFields(f);
-    return { product, report: engine.analyze(product), perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note,
+    if (run) run.add("facts", { semantic_type: "dosing", subject: "приём", raw_value: f.dose.from || null, normalized_value: { per_day: f.dose.perDay ?? null, per_unit: !!f.dose.perUnit,
+      found: f.dose.found !== false }, source_type: "rules_parser", note: f.dose.note || null, assumption: f.dose.found === false ? "принят 1 приём в сутки (doseGuess)" : null, adopted: true });
+    const report = analyzeAIProduct(product, null, run);
+    return { product, report, perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note,
       doseFound: f.dose.found !== false, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
-  const registryCheck = (product) => registryUrl()
-    ? BadRegistry.check({ engine, text: product.label_text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr })
+  const registryCheck = (product, run = null) => registryUrl()
+    ? BadRegistry.check({ engine, text: product.label_text, product, fetchJson: registryFetchFor(run), latinize: BadEngine.latinize, findSgr: BadEngine.findSgr })
     : Promise.resolve(null);
   /** Анкета ИИ → продукт — тем же путём, что «Распознать → Проверить состав» при проверке по одному (без правок). */
   async function productFromAIReview(ex) {
@@ -2967,7 +3874,8 @@
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
-    analyzeProduct: async (p, ex = null) => { await dataReady; return analyzeAIProduct(p, ex); },
+    analyzeProduct: async (p, ex = null, run = null) => { await dataReady; return analyzeAIProduct(p, ex, run); },
+    audit: AUD, newRun, auditFile, auditText, auditRevision, readinessOf, registryAxes, auditDialog: (o) => auditDialog(o), auditOutput, auditDeliverBatch,
     ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import os
 import json
 import math
 import logging
@@ -20,7 +21,7 @@ from pathlib import Path
 from ..analyzer import analyze
 from ..debuglog import capture_logs, setup_logging
 from ..ocr import OCRUnavailable, image_to_text
-from .. import registry, sync_store, updater, vision
+from .. import auditdelivery, registry, sync_store, updater, vision
 from . import aiproxy, auth
 from ..parser import product_from_text
 from ..report import to_dict, to_markdown
@@ -34,6 +35,20 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml",
          ".mjs": "text/javascript; charset=utf-8", ".wasm": "application/wasm", ".icc": "application/vnd.iccprofile"}
 MAX_BODY = 15 * 1024 * 1024  # 15 МБ — фото этикетки с запасом
+
+
+def app_info() -> dict:
+    """Версия сайта (version.json сборки) и ревизия кода (git), если сервер установлен из git."""
+    info = {"version": None, "build": None, "commit": None}
+    try:
+        v = json.loads((SITE / "version.json").read_text("utf-8"))
+        info.update(version=v.get("version"), build=v.get("build"))
+    except (OSError, ValueError):
+        pass
+    cur = updater.installed()
+    if cur:
+        info["commit"] = cur.get("commit")
+    return info
 
 
 def ocr_status() -> dict:
@@ -283,7 +298,10 @@ class Handler(BaseHTTPRequestHandler):
                                      "sync": {"available": sync_ok, "error": sync_err},
                                      "update": updater.health(),
                                      "auth": {"enabled": auth.enabled(), "logged_in": self._logged_in},
-                                     "openrouter": {"available": aiproxy.available(), "jobs": True}})
+                                     "openrouter": {"available": aiproxy.available(), "jobs": True},
+                                     "app": app_info(),
+                                     # без входа — только «включено/нет»: имя хранилища и очередь видны после входа
+                                     "audit_delivery": audit_health(self._logged_in)})
         if path.startswith("/api/openrouter/jobs/"):     # ответ модели на запрос-задачу (202 — ещё отвечает)
             job = path[len("/api/openrouter/jobs/"):]
             status, out = aiproxy.result(job)
@@ -307,6 +325,18 @@ class Handler(BaseHTTPRequestHandler):
             except sync_store.SyncError as e:
                 return self._json(400, {"error": str(e)})
             return self._json(200, cur) if cur else self._json(404, {"error": "нет данных"})
+        if path.startswith("/api/audit/") and not audit_allowed():
+            return self._json(403, {"error": AUDIT_NEEDS_AUTH})
+        if path == "/api/audit/status":
+            self._extra.append(("Cache-Control", "no-store"))
+            return self._json(200, auditdelivery.get().status())
+        if path == "/api/audit/export":               # тот же архив, что ушёл в хранилище для аудита (по run_id)
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            got = auditdelivery.get().export_for_run(q.get("run_id", [""])[0])
+            if not got:
+                return self._json(404, {"error": "архива с этим запуском на сервере нет"})
+            self._extra += [("Content-Disposition", f'attachment; filename="{got[1]}"'), ("Cache-Control", "no-store")]
+            return self._send(200, got[0], "application/zip")
         if path == "/api/registry":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             limit = q.get("limit", ["20"])[0]
@@ -397,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
             if self._send(status, out, "application/json; charset=utf-8") and job:
                 aiproxy.delivered(job)
             return None
+        if self.path.startswith("/api/audit/"):
+            return self._audit_post(self.path.split("?", 1)[0])
         if self.path == "/api/update":
             try:
                 # пароль в заголовке — в кодировке URL (в заголовках HTTP допустима только латиница)
@@ -422,8 +454,70 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("Ошибка анализа")
             self._json(500, {"error": f"Внутренняя ошибка анализа ({e.__class__.__name__}). Подробности — в журнале сервера"})
 
+    def _audit_post(self, path: str) -> None:
+        """Доставка для аудита: приём архива, регистрация запуска, повтор, сверка (ТЗ §12)."""
+        d = auditdelivery.get()
+        self._extra.append(("Cache-Control", "no-store"))
+        if not audit_allowed():
+            return self._json(403, {"error": AUDIT_NEEDS_AUTH})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if path == "/api/audit/deliver":
+            if not 0 < length <= d.cfg.max_zip:
+                return self._json(413 if length > 0 else 400, {"error": f"пустой запрос или архив больше {d.cfg.max_zip // 1048576} МБ"})
+            status, out = d.submit(self.rfile.read(length), self.headers.get("X-Audit-Filename"))
+            return self._json(status, out)
+        if path == "/api/audit/register":
+            if not 0 < length <= 4096:
+                return self._json(400, {"error": "пустой запрос или больше 4 КБ"})
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except ValueError:
+                return self._json(400, {"error": "ожидается JSON"})
+            if not isinstance(payload, dict):
+                return self._json(400, {"error": "ожидается JSON-объект"})
+            status, out = d.register(payload)
+            return self._json(status, out)
+        if path == "/api/audit/auditor-access":         # итог проверки чтения подключением аудитора (A38) — записывает владелец
+            if not 0 < length <= 4096:
+                return self._json(400, {"error": "пустой запрос или больше 4 КБ"})
+            try:
+                payload = json.loads(self.rfile.read(length))
+                return self._json(200, d.set_auditor_access(str(payload.get("status")), (str(payload["note"])[:300] if payload.get("note") else None)))
+            except (ValueError, AttributeError) as e:
+                return self._json(400, {"error": str(e)})
+        if length > 0:
+            self.rfile.read(min(length, 4096))
+        if path == "/api/audit/retry":
+            return self._json(200, d.retry())
+        if path == "/api/audit/reconcile":
+            if not d.cfg.enabled:
+                return self._json(503, {"error": d.cfg.problem or "автокопирование не настроено"})
+            try:
+                return self._json(200, d.reconcile()["summary"])
+            except auditdelivery.DeliveryError as e:
+                return self._json(502, {"error": str(e)})
+        return self._json(404, {"error": "Не найдено"})
+
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), fmt % args)
+
+
+AUDIT_NEEDS_AUTH = "автокопирование для аудита работает только со входом по паролю (иначе писать в хранилище и читать архивы мог бы любой посетитель)"
+
+
+def audit_allowed() -> bool:
+    """Приём и выдача архивов аудита — только со входом по паролю; сервер в своей сети — явно, BAD_AUDIT_PUBLIC=1."""
+    return auth.enabled() or os.environ.get("BAD_AUDIT_PUBLIC", "").strip() == "1"
+
+
+def audit_health(logged_in: bool) -> dict:
+    d = auditdelivery.get()
+    if not audit_allowed():
+        return {"enabled": False, "problem": AUDIT_NEEDS_AUTH if d.cfg.enabled else None}
+    return d.health() if logged_in or not auth.enabled() else {"enabled": d.cfg.enabled}
 
 
 def main(argv=None) -> None:
@@ -435,6 +529,7 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     setup_logging(logging.DEBUG if args.debug else logging.INFO, args.log_file)
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    auditdelivery.get().start()          # фоновая доставка выгрузок для аудита (если настроена: BAD_AUDIT_REPO)
     print(f"Анализатор БАД: http://{args.host}:{args.port}  (Ctrl+C — остановить)")
     try:
         srv.serve_forever()

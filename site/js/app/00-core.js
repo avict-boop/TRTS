@@ -12,7 +12,7 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.3";
+  const APP_VERSION = "2026-12-16.4";
   const APP_BUILD = "dev";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
@@ -42,14 +42,19 @@
     `${navigator.onLine ? "онлайн" : "ОФЛАЙН"}, адрес ${location.href}`);
 
   // ---------- справочники и движок --------------------------------------------
-  const dataReady = Promise.all(["prohibited", "nutrients", "additives", "rules", "special"].map((n) =>
-    fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.json(); })))
-    .then(([prohibited, nutrients, additives, rules, special]) => {
+  const DATA_FILES = ["prohibited", "nutrients", "additives", "rules", "special"];
+  const dataReady = Promise.all(DATA_FILES.map((n) =>
+    fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(n); return r.text(); })))
+    .then((texts) => {
+      const [prohibited, nutrients, additives, rules, special] = texts.map((t) => JSON.parse(t));
       window.BAD.data = { prohibited, nutrients, additives, rules, special };   // для справочника (ref.js)
+      // журнал аудита: какие именно справочники загружены (байты и SHA-256 — как получены)
+      window.BAD.dataFiles = Object.fromEntries(DATA_FILES.map((n, i) => [n, { bytes: new TextEncoder().encode(texts[i]).length,
+        sha256: window.BadAudit ? BadAudit.sha256(texts[i]) : null }]));
       // версия правил: контрольная сумма справочников — по ней видно, по каким правилам сделана проверка из истории
       let h = 2166136261; for (const ch of JSON.stringify(window.BAD.data)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
       window.BAD.rulesHash = h.toString(36);
-      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => dbg(m) });
+      engine = BadEngine.createEngine({ prohibited, nutrients, additives, rules, special }, { log: (m) => { dbg(m); if (engineLog) engineLog.push(m); } });
       dbg(`Справочники загружены: запрещённых ${prohibited.items.length}, нормируемых ${nutrients.items.length}, ` +
         `разрешённых добавок ${Object.keys(additives.permitted || {}).length}, форм веществ ${Object.keys(special.forms_adult || {}).length}, ` +
         `OCR-исправлений ${(rules.ocr_fixes || []).length}`);
@@ -76,5 +81,10 @@
   const scrollToEl = (node) => node && node.scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "start" });
   function showError(msg) {
     $("err").replaceChildren(msg ? el("div", { class: "error" }, msg) : "");
+    // карточка ошибки: журнал этого запуска можно выгрузить для аудита
+    let run = null;
+    try { run = curRun; } catch { /* журнал аудита ещё не подключён (ошибка при запуске страницы) */ }
+    if (msg && run) { run.error({ code: "UI_ERROR", stage: "ui", message: String(msg) });
+      $("err").firstElementChild.append(" ", el("button", { type: "button", class: "btn ghost small", onclick: () => auditDialog({ kind: "error", runs: [run.id], related: true, title: "Ошибка проверки: журнал до отказа." }) }, "Скачать для аудита (.zip)")); }
     if (msg) $("err").scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" });
   }

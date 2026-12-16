@@ -97,3 +97,90 @@ systemctl restart bad-checker
 - Без `BAD_UPDATE_DIR` (или без `bad-checker-update.path`) кнопка только проверяет и сообщает о новой версии.
 - Если на сервере файлы программы изменены вручную, обновление отказывается их перезаписывать. Оно отказывается
   и тогда, когда история в GitHub переписана. В обоих случаях нужно обновить вручную: `git -C /opt/bad-checker/app status`.
+
+## Автокопирование для аудита
+
+Каждая завершённая проверка (и каждая её новая ревизия — поздний ответ реестра, сверка ИИ, правка) сама уходит
+обезличенным архивом «Для внешнего аудита» в **закрытый** репозиторий GitHub. Скачивать вручную не нужно. Формат
+и структура хранилища — `docs/audit_format.md`, приёмка — `docs/audit_acceptance.md`.
+
+Пишет только сервер, ключом развёртывания одного репозитория. Браузер ключей не знает. Перед каждой записью
+(не реже раза в минуту) сервер проверяет три вещи:
+
+1. репозиторий закрыт: анонимный запрос к API GitHub получает 404;
+2. ключ даёт доступ;
+3. корневой коммит совпадает с закреплённым при первой записи.
+
+Если что-то не так, данные ждут в очереди (`blocked` или `retry_wait`) и не уходят. Репозиторий кода
+(`avict-boop/TRTS`) назначением быть не может.
+
+Автокопирование работает только вместе с паролем на вход (раздел выше). Без пароля писать в хранилище и скачивать
+архивы мог бы любой посетитель сайта. Сервер только в своей сети можно открыть явно: `BAD_AUDIT_PUBLIC=1`.
+
+### Настройка (один раз)
+
+1. Создать закрытый репозиторий (например `TRTS-audit-private`), пустой, без README.
+2. На сервере создать ключ (закрытая часть остаётся на сервере, права 0600):
+
+```bash
+ssh-keygen -t ed25519 -N "" -C trts-audit-delivery -f /etc/bad-checker/audit_deploy_key && chmod 0600 /etc/bad-checker/audit_deploy_key
+```
+
+3. Открытую часть (`/etc/bad-checker/audit_deploy_key.pub`) добавить в репозиторий: Settings → Deploy keys →
+   Add deploy key, отметить «Allow write access». Ключ действует только для этого репозитория.
+4. Назначение и включение службы:
+
+```bash
+printf 'BAD_AUDIT_REPO=%s\n' 'владелец/TRTS-audit-private' > /etc/bad-checker/audit.env
+```
+
+```bash
+install -d /etc/systemd/system/bad-checker.service.d && install -m 0644 /opt/bad-checker/app/deploy/server/bad-checker-audit.conf /etc/systemd/system/bad-checker.service.d/audit.conf
+```
+
+```bash
+systemctl daemon-reload && systemctl restart bad-checker
+```
+
+Ключ хоста github.com проверяется строго, по файлу `deploy/server/github_known_hosts`. Его отпечаток
+SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU совпадает с опубликованным GitHub.
+
+5. Проверка: в приложении «Настройки» → «Журнал для аудита» → «Автокопирование для аудита» показывает
+   назначение, время последней доставки, очереди сервера и устройства и ошибку, если она есть. Подробно —
+   `GET /api/audit/status` (нужен вход по паролю). В репозитории появятся `README.md`, затем `exports/…`,
+   `index/latest.json` и ежедневная сверка `reconciliation/…`.
+
+### Очередь и восстановление
+
+- Очередь хранится на диске сервера (`/var/lib/bad-checker/audit`). Она переживает перезапуск и обновление
+  программы. Архивы, которые ещё не дошли до сервера, ждут в браузере (7 дней) и уходят при появлении связи.
+- Сбой сети или лимит API GitHub: `retry_wait`, повтор с растущей паузой (30 с … 1 ч).
+- Закрытость не подтверждена, ключ отозван, репозиторий подменён или пересоздан: `blocked`, проверка
+  причины раз в 15 минут.
+- Архив не прошёл проверку: `failed`. В индекс попадает запись о пробеле с причиной (без содержимого).
+- Повторить всё сразу: кнопка «Повторить отправку» в настройках или `POST /api/audit/retry`.
+- Сверка за день: `POST /api/audit/reconcile`. Повреждённые в хранилище копии ставятся в очередь заново.
+- Тот же архив, что ушёл в хранилище (в том числе слишком большой для Git): `GET /api/audit/export?run_id=R…`.
+- Командная строка `python -m bad_checker.auditdelivery status|retry|process|reconcile|export|access-check|auditor-access`
+  предназначена для установки без `DynamicUser`. На этом сервере очередь принадлежит пользователю службы,
+  поэтому управлять ею нужно через API выше, а не командами от root.
+
+### Отзыв доступа
+
+- Остановить запись: удалить ключ в Settings → Deploy keys репозитория. Очередь сразу перейдёт в `blocked`.
+  Можно и иначе: записать `BAD_AUDIT_ENABLED=0` в `/etc/bad-checker/audit.env` и перезапустить службу.
+- Убрать ключ с сервера: удалить `/etc/bad-checker/audit_deploy_key*` и
+  `/etc/systemd/system/bad-checker.service.d/audit.conf`, затем `systemctl daemon-reload && systemctl restart bad-checker`.
+- Закрыть доступ аудитору (ChatGPT): GitHub → Settings → Applications → установленное приложение подключения →
+  убрать репозиторий из списка доступных.
+
+### Проверка чтения аудитором (A38, выполняет владелец)
+
+1. В ChatGPT подключить GitHub (Settings → Connectors → GitHub) и разрешить доступ только к закрытому репозиторию.
+2. В новом чате без вложений попросить открыть `index/latest.json`. Затем найти запуски за период по
+   `index/YYYY/MM/index.json`, открыть запись дня (`delivery_path`, `run_path`) и прочитать запрос и ответ ИИ
+   (`runs/R…/ai/Q1/A1/request.json`, `response.json`). Сопоставить их с расчётом (`calculations.jsonl`),
+   реестром СГР (`registry_requests.jsonl`) и итогом (`revisions/V*.json`). Получить `archive.zip` и сверить его
+   SHA-256 с `archive_sha256` в индексе.
+3. Записать результат: `POST /api/audit/auditor-access` с телом `{"status": "readable" | "partial_access" | "denied", "note": "…"}`.
+   Его видно в `index/latest.json` и в настройках приложения.

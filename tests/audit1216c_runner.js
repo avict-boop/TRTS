@@ -63,6 +63,8 @@ function appContext(reply, finish = "stop") {
   const c = vm.createContext({ engine, BadEngine: E, BadAIExtract: X, BadTextPrep: T, UNITS: ["мг", "мкг", "г", "МЕ", "КОЕ"], console,
     dataReady: Promise.resolve(), RULES: rules, aiKey: () => "TEST", APP_VERSION: "test", $: () => ({ value: "mock" }), dbg: () => {},
     aiTimer: () => () => {}, aiNote: () => "", aiErrorText: () => "ошибка", currentAI: null, window: { BAD: { data: { rules } } },
+    // журнал аудита выключен (запуска нет): проверяется сама логика ИИ
+    curRun: null, auditAI: () => null, auditAnalyzeStart: () => null, auditAnalyzeEnd: () => {}, auditFactsAI: () => {},
     postAINoLimit: async (key, make) => { sent.push(make()); return { res: { status: 200, ok: true }, data: { choices: [{ finish_reason: finish, message: { content: reply } }] }, text: "" }; } });
   vm.runInContext(range(rec, "async function extractWithAI(", "  /** Анкета →"), c);
   vm.runInContext(range(rec, "function productFromAI(", "  async function recognizeServer("), c);
@@ -166,7 +168,7 @@ const changed = orzax.transcript.replace("12,5 мкг", "125 мкг");
     ailogsOptIn: /\$\("batch-ailogs"\)\.checked\)[\s\S]{0,80}журналы ИИ\//.test(batch),
     finalAfterRegistry: range(batch, "async function finishItem(", "  async function start(").indexOf("log.final") > range(batch, "async function finishItem(", "  async function start(").indexOf("registryCheck"),
     noFinalBeforeFinish: !/ex\.log\.final =/.test(range(batch, "async function processItem(", "  /** Реестр СГР")),
-    batchAnalyzeAI: /analyzeProduct\(product, ex\)/.test(batch),
+    batchAnalyzeAI: /analyzeProduct\(product, ex(?:, run)?\)/.test(batch),
     xlsxNote: /BadExport\.PRINT_NOTE/.test(batch),
     textcheckLength: /finish === "length"/.test(res),
     promptMax: /НАИБОЛЬШИМ числом единиц в сутки/.test(cfg.prompt) && cfg.version === "5",

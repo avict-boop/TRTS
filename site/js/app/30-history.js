@@ -88,7 +88,7 @@
   /** Состав, как его проверили (с правками на шаге «Текст» и разделом этикетки у каждой строки). */
   const compSnapshot = (product) => product.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct,
     raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
-  function saveHistory(product, rep = report, file = currentFile) {
+  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null) {
     const comp = compSnapshot(product);
     // основа дозы — часть проверки: «на единицу × 2 в сутки» и «на сутки» — разные результаты
     const c = rep.counts, list = history(), id = entryId(product.label_text, `${product.units_per_day}${product.amounts_per_unit ? "/ед" : ""}`, JSON.stringify(comp));
@@ -98,6 +98,8 @@
       text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit, photo: prev.photo, thumb: prev.thumb,
       // проверенный состав и версия правил: открытие из истории показывает именно то, что проверялось
       comp, facts: product.facts || null, rules: window.BAD.rulesHash || null, app: APP_VERSION,
+      // журнал аудита: какой запуск дал эту запись; товар — по product_id, а не по названию
+      run_id: run ? run.id : prev.run_id || null, product_id: run ? run.meta.product_id : prev.product_id || null, revision_id: run ? run.meta.revision_id : null,
       findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code]), snap: snapshotOf(rep) };
     const deleted = store.get(DELETED_KEY, {});
     const extra = [];
@@ -116,6 +118,8 @@
     }
     if (rep === report) replaceHistory = id;
     setHistState(BadSync.merge({ entries: [entry, ...extra, ...list.filter((h) => h.id !== entry.id && !extra.some((x) => x.id === h.id))], deleted }, {}, HISTORY_MAX));
+    if (run) { run.set({ history_id: id }); run.add("history", { action: "save", history_id: id, at: AUD.iso(), prev: entry.prev || null, verdict: entry.verdict,
+      superseded: extra.map((x) => x.id), rules: entry.rules }); }
     if (file) storePhoto(file).then(({ fid, thumb }) => {
       const st = histState(), e = st.entries.find((h) => h.id === id);
       pendingPhotos.delete(fid);
@@ -329,10 +333,17 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun }) {
     location.hash = "#check";
-    if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; await toReviewAI(ai); }
-    else await fromText(text, note);
+    // повторная проверка — новый запуск со ссылкой на прежний (из истории или позиции пакета)
+    const run = beginRun({ entry: entry ? "history" : parentRun ? "batch_reopen" : "reopen", parent_run_id: (entry && entry.run_id) || (parentRun && parentRun.id) || null,
+      product_id: (entry && entry.product_id) || (parentRun && parentRun.meta.product_id) || undefined, history_id: historyId || null,
+      batch_id: parentRun ? parentRun.meta.batch_id : null, item_id: parentRun ? parentRun.meta.item_id : null, requested_mode: ai ? "ai_saved" : "rules" });
+    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (до 2026-12-17): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
+    if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(run, ai.data && ai.data.transcript || "", "saved_ai_transcript");
+      if (!ai.run) { Object.defineProperty(ai, "run", { value: run, enumerable: false, configurable: true }); }
+      await toReviewAI(ai); }
+    else await fromText(text, note, { keepRun: true, origin: entry ? "history_entry" : "reopen_text" });
     if (comp && comp.length) {               // сохранённый проверенный состав — вместо повторного разбора текста
       $("comp-list").replaceChildren(...comp.filter((i) => i.amount != null).map(compRow));
       $("comp-list-2").replaceChildren(...comp.filter((i) => i.amount == null).map(compRow));
@@ -356,6 +367,7 @@
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
+    auditReviewBase(entry ? "history_restore" : "reopen_restore");
     await run();
   }
   const openHistory = (h) => {

@@ -14,15 +14,22 @@
   }
   async function checkRegistry(forReport, product) {
     const text = product.label_text, nums = BadEngine.findSgr(text);
+    const run = curRun;
+    if (run) run.add("registry_numbers", { found: nums.map((n) => ({ raw: n.raw, normalized: n.raw.replace(/\s+/g, "").toUpperCase() })), source: "label_text", at: AUD.iso() });
     if (!registryUrl()) {
       regState = { report: forReport, status: "manual", number: nums[0] && nums[0].raw };
+      if (run) { run.ev("registry", "unavailable", { reason_code: "NO_SERVER", message: "сервер программы не подключён — сверка с реестром вручную" });
+        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        run.finish("succeeded"); }
       if (nums.length) render(); return;
     }
     regState = { report: forReport, status: "loading", number: nums[0] && nums[0].raw };
     render();
+    const sp = run && run.span("registry", { component: "registry.js" });
+    if (run) run.checkpoint();
     try {
-      const r = await BadRegistry.check({ engine, text, product, fetchJson: registryFetch, latinize: BadEngine.latinize, findSgr: BadEngine.findSgr });
-      if (forReport !== report) return;                                     // пока ждали — новая проверка
+      const r = await BadRegistry.check({ engine, text, product, fetchJson: registryFetchFor(run), latinize: BadEngine.latinize, findSgr: BadEngine.findSgr });
+      if (forReport !== report) { if (sp) sp.end("discarded_stale", { reason_code: "NEW_CHECK" }); return; }   // пока ждали — новая проверка
       regState = { report: forReport, ...r };
       dbg(`Реестр ЕАЭС: ${r.status}${r.number ? " " + r.number : ""}, замечаний ${r.findings.length}`);
       // «сверьте в реестре» больше не нужно — реестр уже проверен
@@ -30,6 +37,15 @@
       // повторная проверка: замечания реестра теперь известны — пересчитать, что устранено
       if (recheck) recheck.diff = recheckDiff(recheck.base, report);
       saveHistory(product);
+      if (run) {
+        const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, { status: r.status, number: r.number || null, axes: registryAxes(r),
+          record: r.record || null, labelDiff: r.labelDiff || null, findings: r.findings }, { purpose: "registry_result", sensitivity: "public_registry" });
+        sp.end("completed", { output_refs: [ref], reason_code: r.status });
+        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
+          recheck: recheck ? auditRecheck(run, recheck, product) : null });
+        run.route("registry");
+        run.finish("succeeded");   // обязательные этапы пройдены; сверки ИИ и выгрузки — новыми ревизиями того же запуска
+      }
       if (runHook) runHook(report, product, regState);
     } catch (e) {
       if (forReport !== report) return;
@@ -38,8 +54,18 @@
       applyRegistry(report, registryError(e.message));
       if (recheck) recheck.diff = recheckDiff(recheck.base, report);
       saveHistory(product);
+      if (run) {
+        sp.end("failed", { reason_code: "REGISTRY_ERROR", message: e.message });
+        run.error({ code: "REGISTRY_ERROR", stage: "registry", message: e.message });
+        run.conflict({ type: "REGISTRY_STATE", stage: "registry", left_ref: run.ref("registry_numbers.jsonl"), right_ref: null, expected_relation: "registry_answered",
+          observed: `реестр не ответил: ${e.message}`, status: "insufficient_data", impact: { numeric: "none", verdict: "needs_review", readiness: "not_ready", wording: "sgr_registry_error" },
+          context: "сервис недоступен — найденность документа, его действие и соответствие этикетки неизвестны", evidence_refs: [run.ref("registry_requests.jsonl")] });
+        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        run.finish("partial", { reason_code: "REGISTRY_ERROR" });
+      }
     }
     render();
+    if (run === curRun) auditUI(run);
   }
   /** Реестр не ответил: номер СГР не проверен — предупреждение (итог «требует проверки», пока реестр не ответит). */
   function registryError(msg) {
@@ -212,14 +238,16 @@
     const args = { record: st.record, labelText: lastProduct ? lastProduct.label_text : "", diff: st.labelDiff, model };
     aiSgr = { st, busy: true }; refreshSgrCard();
     dbg(`=== ИИ: сверка с СГР ${st.record.data.NUMB_DOC} v${cfg.version}, модель ${model}, замечаний программы ${st.labelDiff.fixes.length} ===`);
+    const run = curRun, call = auditAI(run, "sgr_compare", { model, template: "ai_sgrcheck", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+      expected: "оценка каждого замечания программы, разделы, общий процент" });
     let next;
     try {
       // своего лимита длины ответа нет — только предел самой модели (postAINoLimit)
       const onWait = waitIn("sgr-ai-wait");
-      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model, onWait);
+      let r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: true }), model, onWait, call);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model, onWait);
+        r = await postAINoLimit(key, () => BadSgrAI.buildRequest(cfg, { ...args, strict: false }), model, onWait, call, "strict_fallback_400");
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -230,14 +258,26 @@
       if (!parsed.data) throw new Error(parsed.error);
       if (parsed.truncated) dbg("Ответ ИИ оборвался — показана полученная часть", "warn");
       const data = BadSgrAI.normalize(parsed.data, { ...args, truncated: parsed.truncated });
+      if (call) {
+        call.stage("parse", parsed.truncated ? "repaired" : "completed", { truncated: !!parsed.truncated, finish_reason: ch.finish_reason || null });
+        call.stage("normalize", data.conflict ? "warning" : "completed", { overall_model: parsed.data.overall ?? null, overall_after_limits: data.overall ?? null, conflict: data.conflict || null });
+        call.adoption({ raw_data: parsed.data, normalized: data, overall_changed_by_limits: (parsed.data.overall ?? null) !== (data.overall ?? null),
+          verdict_changed_by_ai: false, note: "оценка ИИ — справочная: итог проверки и замечания от неё не меняются" });
+        if (data.conflict && run) run.conflict({ type: "AI_CONTRADICTION", stage: "ai_sgr", left_ref: `${run.ref(call.dir + "/adoption.json")}#/raw_data`, right_ref: `${run.ref(call.dir + "/adoption.json")}#/normalized`,
+          expected_relation: "overall_consistent_with_own_findings", observed: data.conflict, status: "confirmed", impact: { numeric: "none", verdict: "none", readiness: "none", wording: "percent_capped" },
+          context: "процент ИИ ограничен его же выводами", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+      }
       if (data.overall == null && !data.sections.length && !data.findings.length) throw new Error("ИИ не дал оценки — повторите");
       next = { st, data, cost, model: (r.data.model || model).split("/").pop() };
     } catch (e) {
       dbg(`Сверка с СГР (ИИ): ${e.message}`, "error");
       next = { st, error: e.message };
+      if (call) call.end("failed", { reason_code: "ERROR", message: e.message });
     }
-    if (!aiSgr || aiSgr.st !== st) return;     // пока ждали — новая проверка
+    if (!aiSgr || aiSgr.st !== st) { if (call && next.data) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }     // пока ждали — новая проверка
     aiSgr = next; refreshSgrCard(true);
+    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(st),
+      aiSgr: { overall: next.data.overall ?? null, conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
   }
   /** Перерисовать карточку «Этикетка и СГР» на месте: раскрытые блоки остаются раскрытыми. */
   function refreshSgrCard(done) {
@@ -479,12 +519,14 @@
       messages: [{ role: "user", content: cfg.prompt + (strict ? "" : "\n\nОтветь ТОЛЬКО JSON-объектом по схеме:\n" + JSON.stringify(cfg.schema)) + "\n\nТекст этикетки:\n" + text }],
       ...(strict ? { response_format: { type: "json_schema", json_schema: { name: "label_text_check", strict: true, schema: cfg.schema } } } : {}) });
     dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
+    const run = curRun, call = auditAI(run, "text_corrector", { model, template: "ai_textcheck", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+      expected: "опечатки, перевод, неясные формулировки" });
     try {
       const onWait = waitIn("ai-text-wait");
-      let r = await postAINoLimit(key, () => body(true), model, onWait);
+      let r = await postAINoLimit(key, () => body(true), model, onWait, call);
       if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) {
         dbg(`Строгая схема не поддерживается (${r.text.slice(0, 160)}) — повторяю без неё`, "warn");
-        r = await postAINoLimit(key, () => body(false), model, onWait);
+        r = await postAINoLimit(key, () => body(false), model, onWait, call, "strict_fallback_400");
       }
       if (!r.res.ok) throw new Error(r.res.status === 402 ? "на счёте OpenRouter недостаточно средств"
         : `OpenRouter: ошибка ${r.res.status} ${(r.data && r.data.error && r.data.error.message) || ""}`);
@@ -492,7 +534,8 @@
       const parsed = BadAIExtract.parseReply(content);
       const cost = r.data.usage ? r.data.usage.cost : null;
       dbg(`Проверка текста: HTTP ${r.res.status}, ${r.ms} мс, $${cost ?? "?"}; ответ: ${content.slice(0, 2000)}`);
-      if (lastProduct !== forProduct) { dbg("Проверка текста: за время ожидания запущена новая проверка — ответ к ней не относится", "warn"); return; }
+      if (lastProduct !== forProduct) { dbg("Проверка текста: за время ожидания запущена новая проверка — ответ к ней не относится", "warn");
+        if (call) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }
       if (!parsed.data) throw new Error("ИИ вернул ответ не в формате JSON: " + parsed.error);
       const d = parsed.data;
       d.translation = d.translation || []; d.unclear = d.unclear || [];
@@ -505,7 +548,24 @@
       const finish = r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason;
       if (finish === "length") { d.truncated = true; dbg("Проверка текста: ответ ИИ оборвался по пределу длины — замечания могут быть неполными", "warn"); }
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
+      if (call) {
+        // фильтр смысла: правка, меняющая число, единицу, «не», знак или слово, в текст не вносится
+        for (const t of d.typos) run.add("corrections", { call_id: call.id, kind: "typo", original: t.wrong, proposal: t.right, found_in_text: t.found,
+          detectors: { amount: t.amount || null, meaning: t.meaning || null }, decision: !t.found ? "rejected_not_found" : t.amount || t.meaning ? "manual_only" : "applied_to_draft",
+          draft_state: !t.found || t.amount || t.meaning ? "unchanged" : "suggested_in_fixed_text", confirmed_in_new_file: "not_applicable" });
+        for (const t of d.typos.filter((x) => x.found && (x.amount || x.meaning))) run.conflict({ type: "UNSAFE_EDIT", stage: "ai_text",
+          left_ref: run.ref("corrections.jsonl"), right_ref: null, expected_relation: "spelling_only", observed: `«${t.wrong}» → «${t.right}»: ${t.meaning || t.amount}`,
+          status: "confirmed", impact: { numeric: t.amount ? "would_change" : "none", verdict: "none", readiness: "none", wording: "blocked_from_fixed_text" },
+          context: "правка не внесена в исправленный текст, показана для ручной проверки", resolution: "blocked", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+        call.stage("parse", finish === "length" ? "repaired" : "completed", { truncated: !!d.truncated, finish_reason: finish || null });
+        call.adoption({ data: d, accepted_typos: labelTypos.length, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
+          rejected_not_found: d.typos.filter((t) => !t.found).length });
+        call.end("applied");
+        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
+          aiText: { typos: d.typos.length, accepted: labelTypos.length, truncated: !!d.truncated, call_id: call.id } });
+      }
     } catch (e) {
+      if (call) call.end(lastProduct !== forProduct ? "discarded_stale" : "failed", { reason_code: "ERROR", message: e.message });
       if (lastProduct !== forProduct) return;
       dbg(`Проверка текста ИИ: ${e.message}`, "error");
       aiText = { error: e.message };
@@ -719,7 +779,11 @@
       el("p", { class: "export-status hint", id: "export-status", role: "status", "aria-live": "polite" }),
       el("div", { class: "actions" },
         el("button", { type: "button", class: "btn ghost small", onclick: downloadReport }, "Текстом (.md)"),
-        el("button", { type: "button", class: "btn ghost small", onclick: () => $("restart").click() }, "Новая проверка"))));
+        el("button", { type: "button", class: "btn ghost small", onclick: () => auditDialog({ kind: "single", runs: curRun ? [curRun.id] : [], related: true,
+          title: `Проверка «${r.product || "Без названия"}» с прежними редакциями.` }) }, "Скачать для аудита (.zip)"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => $("restart").click() }, "Новая проверка")),
+      store.get("auditNoticeSeen", false) ? null : el("p", { class: "hint aud-notice" }, "Для аудита можно скачать журнал проверки: этапы, расчёты, проверки, обращения к ИИ и реестру, расхождения и ошибки. ",
+        AUD.config.capture === "full" ? "Полный журнал включён: сохраняются и оригиналы с ответами ИИ." : "Оригиналы фото и необработанные ответы ИИ сохраняются, только если включить «Полный журнал для аудита» в настройках.")));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
     $("result").replaceChildren(...nodes);
     document.body.classList.add("has-report");

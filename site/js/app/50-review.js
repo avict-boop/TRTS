@@ -99,6 +99,9 @@
 
   /** Текст без фото (буфер, ручной ввод, пример): прежнее фото к нему не относится. */
   function fromText(text, note, opts = {}) {
+    // новый вход — новый запуск журнала аудита (макет, файл и история начинают запуск сами: keepRun)
+    if (!opts.keepRun) beginRun({ requested_mode: "rules", source_kind: opts.source_kind || "real" });
+    auditText(curRun, text, opts.origin || (opts.layout ? "layout_text_layer" : "text"));
     layoutNote = ""; $("layout-note").hidden = true; layoutPhotos = [];
     setPkgMode(false);
     currentAI = null; restoredFacts = null;
@@ -117,6 +120,12 @@
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
     const prep = BadTextPrep.stripWebNoise(text);
     if (prep.removed.length) dbg(`Убраны блоки сайта: ${prep.removed.join(", ")}`);
+    if (curRun) {
+      const ref = curRun.put("sources/parser_text.txt", prep.text, { purpose: "parser_input", sensitivity: "label_content" });
+      curRun.add("transforms", { kind: "strip_web_noise", removed_blocks: prep.removed, reason: prep.removed.length ? "блоки сайта с составами чужих товаров" : null,
+        input_sha256: BadAudit.sha256(String(text)), output_sha256: BadAudit.sha256(prep.text), output_ref: ref });
+      curRun.ev("prepare_text", "completed", { output_refs: [ref], component: "textprep.js" });
+    }
     text = prep.text;
     const f = fieldsFromText($("raw-text").value, opts);
     if (!$("pname").value.trim() || toReview.autoName === $("pname").value) $("pname").value = toReview.autoName = f.name;
@@ -143,6 +152,8 @@
     hasReview = true; dropReport();
     showStep(3);
     focusStep(3);
+    auditReviewBase("rules_parser");
+    if (curRun) { curRun.route("review_rules"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_RULES", component: "50-review" }); }
   }
   /** Анкета ИИ → поля шага «Текст» ровно в том виде, в каком их видит пользователь (без правок).
       Одна функция для проверки по одному и для пакета: результат позиции пакета = результат той же анкеты по одному. */
@@ -232,8 +243,14 @@
       ...(msgs.length ? [el("div", { class: "doubts" }, el("strong", {}, `Проверьте по фото (${msgs.length})`),
         el("ul", {}, ...msgs.slice(0, 8).map((m) => el("li", {}, m))))] : []));
     currentAI = ex;
+    auditReviewBase("ai_extract");
+    if (curRun) { curRun.route("review_ai"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_AI", component: "50-review", request_id: ex.call ? ex.call.id : null }); }
   }
-  $("reparse").addEventListener("click", () => { currentAI = null; toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ)."); });
+  $("reparse").addEventListener("click", () => {
+    currentAI = null;
+    if (curRun) { curRun.ev("reparse_rules", "completed", { actor: "user", reason_code: "USER_REPARSE" }); auditText(curRun, $("raw-text").value, "reparse_rules_text"); }
+    toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+  });
   // тот же путь, что пакетная проверка «Всё через ИИ» для текстовых позиций
   $("reparse-ai").addEventListener("click", async () => {
     const btn = $("reparse-ai"), text = $("raw-text").value.replace(/\r\n?/g, "\n").trim();
@@ -241,8 +258,12 @@
     btn.disabled = true; btn.textContent = "ИИ разбирает…"; showError("");
     const status = { set textContent(t) { btn.textContent = t ? "ИИ разбирает…" : "Разобрать через ИИ"; },
       onWait(s) { if (s != null) btn.textContent = `ИИ разбирает… ${fmtWait(s)}`; } };
+    const run = curRun;
+    if (run) { run.ev("reparse_ai", "running", { actor: "user", reason_code: "USER_REPARSE_AI" }); auditText(run, text, "reparse_ai_text"); }
     try {
-      await toReviewAI(await extractWithAI({ texts: [text] }, status));
+      const ex = await extractWithAI({ texts: [text], run }, status);
+      if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_INPUT" }); return; }
+      await toReviewAI(ex);
     } catch (e) {
       dbg(`Разбор через ИИ не удался: ${e && (e.stack || e.message) || e}`, "error");
       showError(`${e.message || String(e)} Поля оставлены как были.`);
@@ -275,12 +296,16 @@
   }
   /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
       замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
-  function analyzeAIProduct(product, ex) {
+  function analyzeAIProduct(product, ex, run = null) {
+    const sp = auditAnalyzeStart(run);
     const rep = engine.analyze(product);
-    if (!ex || !ex.data) return rep;
-    const text = String(ex.data.transcript || "");
-    const extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
-    if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    let extra = [];
+    if (ex && ex.data) {
+      const text = String(ex.data.transcript || "");
+      extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+      if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
+    }
+    auditAnalyzeEnd(run, sp, product, rep, ex, extra);
     return rep;
   }
 
@@ -333,19 +358,26 @@
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
     const ta = performance.now();
-    report = analyzeAIProduct(product, currentAI); stale = false; labelTypos = []; aiText = null;
+    if (!curRun) beginRun({ requested_mode: "manual" });
+    // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
+    if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
+    auditEdits(curRun, product);
+    report = analyzeAIProduct(product, currentAI, curRun); stale = false; labelTypos = []; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    const base = recheckBaseFor(product), savedId = saveHistory(product);
-    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report) } : null;
+    const base = recheckBaseFor(product), viaHistory = !!(base && replaceHistory && base.id === replaceHistory), savedId = saveHistory(product);
+    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report), link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
+    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), pending: backend() ? ["registry"] : [],
+      registry: registryAxes(null), recheck: recheck ? auditRecheck(curRun, recheck, product) : null });
     if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
     if (runHook) runHook(report, product);
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();
+    auditUI(curRun);
     showStep(4);
     $("step-3").hidden = false;     // поля остаются доступны для правки и повторной проверки
     if (matchMedia("(max-width: 899px)").matches) scrollToEl($("result"));

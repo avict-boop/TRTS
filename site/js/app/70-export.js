@@ -20,6 +20,7 @@
       if (forReport !== report) throw new Error("Результат изменился — повторите");
       const file = new File([blob], name, { type: MIME[kind] });
       entry.out = { blob, name, file, url: URL.createObjectURL(file) };
+      auditOutput(curRun, kind, blob, name, { readiness: BadExport.printReadiness(forReport, { doubts: aiDoubts(), doseGuess }).status });
       dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
       return entry.out;
     }).catch((e) => { delete files[kind]; throw e; });
@@ -141,8 +142,9 @@
     } catch { downloadReport(); }
   }
   function downloadReport() {
-    const a = el("a", { href: URL.createObjectURL(new Blob([reportMarkdown()], { type: "text/markdown" })),
-      download: "анализ-бад.md" });
+    const blob = new Blob([reportMarkdown()], { type: "text/markdown" });
+    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess }).status });
+    const a = el("a", { href: URL.createObjectURL(blob), download: "анализ-бад.md" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }

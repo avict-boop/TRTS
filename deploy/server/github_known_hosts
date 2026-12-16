@@ -1,0 +1,3 @@
+# Ключ хоста github.com для доставки выгрузок аудита по SSH (StrictHostKeyChecking=yes, bad_checker/auditdelivery.py).
+# Отпечаток SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU — опубликован GitHub: docs.github.com → «GitHub's SSH key fingerprints».
+github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl

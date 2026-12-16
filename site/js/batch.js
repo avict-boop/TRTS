@@ -23,6 +23,27 @@
 
   /** Очередь: { id, name, sources, state: wait|work|done|error, status, pct, text, product, report, registry, photo } */
   let items = [], running = false, stopFlag = false, seq = 0;
+  // журнал аудита: очередь — один пакет (batch_id); позиция — свой запуск (run_id) со ссылкой на пакет
+  let batchId = null, batchAt = null;
+  const newBatchId = () => "B" + Date.now().toString(36) + Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, "0");
+  /** Манифест пакета: все позиции по исходному порядку, включая ожидающие, отменённые и ошибочные. */
+  function batchManifest() {
+    if (!batchId) return null;
+    return { batch_id: batchId, created_at: batchAt, updated_at: new Date().toISOString(), mode: $("batch-mode").value,
+      items: items.map((it, i) => ({ item_id: "I" + it.id, index: i + 1, name: it.name, state: it.state, run_id: it.run ? it.run.id : null,
+        sources: it.sources.map((s) => ({ kind: s.kind, name: s.name || null, page: s.page || null, layout: !!s.layout })),
+        verdict: it.report ? it.report.verdict : null, error: it.error || null, registry: it.registry ? it.registry.status : null, history_id: it.histId || null })) };
+  }
+  function saveBatchManifest() {
+    const m = batchManifest();
+    if (!m) return;
+    try {
+      const all = JSON.parse(localStorage.getItem("auditBatches") || "{}");
+      all[m.batch_id] = m;
+      const keep = Object.values(all).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 30);
+      localStorage.setItem("auditBatches", JSON.stringify(Object.fromEntries(keep.map((x) => [x.batch_id, x]))));
+    } catch { /* хранилище переполнено — манифест останется в памяти страницы */ }
+  }
   const KIND_TEXT = { critical: "Не соответствует", warning: "Требует проверки", ok: "Соответствует" };
   const kindOf = (r) => (r.counts.critical ? "critical" : r.counts.warning ? "warning" : "ok");
   const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((x) => String(x).padStart(2, "0")).join("-"); };
@@ -47,7 +68,9 @@
   }
   function setNote(t) { $("batch-skipped").textContent = t; $("batch-skipped").hidden = !t; }
   function addItems(list) {
+    if (!batchId && list.length) { batchId = newBatchId(); batchAt = new Date().toISOString(); }
     for (const it of list) items.push({ id: ++seq, name: it.name, sources: it.sources, state: "wait", status: describe(it.sources), pct: 0 });
+    saveBatchManifest();
     renderAll();
     if (list.length) $("batch-queue").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -60,6 +83,19 @@
   async function processItem(it, mode) {
     it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
     const images = it.sources.filter((s) => s.kind === "image"), textSrc = it.sources.filter((s) => s.kind === "text");
+    // новый запуск на каждую обработку позиции (повтор после ошибки — новый run_id со ссылкой на прежний)
+    let run = null;
+    try {
+      run = A().newRun({ entry: "batch", batch_id: batchId, item_id: "I" + it.id, item_index: items.indexOf(it) + 1, requested_mode: mode,
+        parent_run_id: it.run ? it.run.id : null });
+      if (it.run && it.run.meta.run_status === "running") it.run.finish("cancelled", { reason_code: "BATCH_RETRY" });
+      it.run = run;
+      for (const s of it.sources) {
+        if (s.kind === "image") await A().auditFile(run, s.file, s.page ? "batch_pdf_page" : "batch_file", { source_name: s.name || null, page: s.page || null });
+        else A().auditText(run, s.text, s.layout ? "batch_layout_text" : "batch_text");
+      }
+      saveBatchManifest();
+    } catch (e) { A().dbg(`Журнал аудита: позиция «${it.name}» не записана: ${e.message}`, "warn"); }
     // текст PDF из скрытого слоя (OCR скана, текст под картинкой) — предупреждение в строке пакета и в отчёте
     const hidden = BadIntake.hiddenNote(textSrc.flatMap((s) => s.hidden || []));
     const warn = () => { it.warn = hidden || null; if (hidden) it.note = [it.note, hidden].filter(Boolean).join(" "); };
@@ -71,20 +107,21 @@
         const ui = { set textContent(t) { it.status = t; renderItem(it); } };
         const texts = images.length ? textSrc.map((s) => s.text) : [textSrc.map((s) => s.text).join("\n\n").replace(/\r\n?/g, "\n").trim()];
         const ex = await A().extractWithAI({ files: images.map((s) => s.file), texts,
-          sides: images.length > 1 && !it.joined && !images.every((s) => s.page) ? images.map((s) => s.name) : null }, ui);   // фото из одной папки — стороны упаковки
+          sides: images.length > 1 && !it.joined && !images.every((s) => s.page) ? images.map((s) => s.name) : null, run }, ui);   // фото из одной папки — стороны упаковки
         if (images.length > 1 && !it.joined && !images.every((s) => s.page)) ex.pkg = { sides: images.map((s) => s.name), photos: images.length };
         // продукт — тем же путём, что «Распознать → Проверить состав» по одному: результат позиции = результат по одному
         const { product, fields } = await A().productFromAIReview(ex);
         if (!product.ingredients.length) throw Object.assign(new Error("ИИ не нашёл состав"), { aiLog: ex.log });
         const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
-        const report = await A().analyzeProduct(product, ex);
+        const report = await A().analyzeProduct(product, ex, run);
         Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: true,
           photo: images[0] ? images[0].file : null });
         warn();
-        return finishItem(it, product, report);
+        return finishItem(it, product, report, run);
       } catch (e) {
         if (e.needKey || !e.parse) throw e;
+        if (run) run.ev("ai_extract", "fallback", { reason_code: "AI_PARSE_FAILED", message: e.message, component: "batch.js" });
         A().dbg(`Пакет: «${it.name}» — ИИ не вернул анкету, распознаю старым способом`, "warn");
       }
     }
@@ -95,7 +132,7 @@
       k++;
       const label = images.length > 1 ? `Распознаю фото ${k} из ${images.length}` : "Распознаю фото";
       it.status = label + "…"; renderItem(it);
-      const r = await A().ocrToText(src.file, mode, {
+      const r = await A().ocrToText(src.file, mode, { run,
         status: (t) => { it.status = `${label}: ${String(t).replace(/…$/, "").toLowerCase()}…`; renderItem(it); },
         progress: (p) => { it.pct = p; renderItem(it); },
       });
@@ -107,35 +144,61 @@
     it.status = "Проверяю состав…"; renderItem(it);
     // макет PDF/Word без фото — как «Загрузить макет» по одному (название — первая строка)
     const layout = !images.length && it.sources.length > 0 && it.sources.every((x) => x.layout);
-    const { product, report, perDay, perUnit, doseNote, doseFound, removed } = await A().analyzeText(it.text, { name: it.name, layout });
+    const { product, report, perDay, perUnit, doseNote, doseFound, removed } = await A().analyzeText(it.text, { name: it.name, layout, run });
     it.perUnit = perUnit; it.doseNote = doseNote; it.doseFound = doseFound; it.removed = removed;
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
     warn();
-    return finishItem(it, product, report);
+    return finishItem(it, product, report, run);
   }
   /** Реестр СГР, история, готово — общее для ИИ и старого способа. */
-  async function finishItem(it, product, report) {
+  async function finishItem(it, product, report, run = null) {
+    const rd = () => A().readinessOf(report, aiDoubtsOf(it), it.doseFound === false);
+    // ревизия ядра — предварительная, пока ждём реестр; итог журнала ИИ — ниже, после реестра
+    if (run) A().auditRevision(run, "core", { report: JSON.parse(JSON.stringify(report)), readiness: rd(), pending: A().backend() ? ["registry"] : [], registry: A().registryAxes(null) });
     if (A().backend()) {
       it.status = "Проверяю СГР в реестре…"; renderItem(it);
+      const sp = run && run.span("registry", { component: "registry.js" });
+      if (run) for (const n of BadEngine.findSgr(product.label_text)) run.add("registry_numbers", { raw: n.raw, normalized: n.raw.replace(/\s+/g, "").toUpperCase(), origin: "label_text" });
       try {
-        const reg = await A().registryCheck(product);
+        const reg = await A().registryCheck(product, run);
         if (reg) { A().applyRegistry(report, reg); it.registry = { report, ...reg }; }
+        if (run) {
+          const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, reg ? { status: reg.status, number: reg.number || null, axes: A().registryAxes(reg), record: reg.record || null,
+            labelDiff: reg.labelDiff || null, findings: reg.findings } : { status: "not_requested" }, { purpose: "registry_result", sensitivity: "public_registry" });
+          sp.end("completed", { output_refs: [ref], reason_code: reg ? reg.status : "NO_RESULT" });
+          A().auditRevision(run, "registry", { report, readiness: rd(), registry: A().registryAxes(reg) });
+          run.route("registry");
+        }
       } catch (e) {
         // реестр не ответил — замечание в отчёт: итог «требует проверки», а не «соответствует»
         it.registry = { report, status: "error", error: e.message }; A().applyRegistry(report, A().registryError(e.message));
         A().dbg(`Пакет: реестр для «${it.name}»: ${e.message}`, "warn");
+        if (run) {
+          sp.end("failed", { reason_code: "REGISTRY_ERROR", message: e.message });
+          run.error({ code: "REGISTRY_ERROR", stage: "registry", message: e.message });
+          run.conflict({ type: "REGISTRY_STATE", stage: "registry", left_ref: run.ref("registry_numbers.jsonl"), right_ref: null, expected_relation: "registry_answered",
+            observed: `реестр не ответил: ${e.message}`, status: "insufficient_data", impact: { numeric: "none", verdict: "needs_review", readiness: "not_ready", wording: "sgr_registry_error" },
+            context: "сервис недоступен — найденность документа, его действие и соответствие этикетки неизвестны", evidence_refs: [run.ref("registry_requests.jsonl")] });
+          A().auditRevision(run, "registry_error", { report, readiness: rd(), registry: A().registryAxes(it.registry) });
+        }
       }
     } else {
       const n = BadEngine.findSgr(product.label_text)[0];
       it.registry = n ? { report, status: "manual", number: n.raw } : null;
+      if (run) run.ev("registry", "unavailable", { reason_code: "NO_SERVER", message: "сервер программы не подключён — реестр не запрашивался" });
     }
     // итог в журнале ИИ — после реестра: замечания реестра меняют итог, журнал должен совпадать с отчётом
     if (it.ai) it.ai.log.final = { verdict: report.verdict, counts: report.counts, registry: it.registry ? it.registry.status : null,
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo);
+    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run);
+    if (run) {
+      if (run.meta.revision_id) run.set({ final_verdict: report.verdict, final_counts: report.counts });
+      run.finish(it.registry && it.registry.status === "error" ? "partial" : "succeeded", it.registry && it.registry.status === "error" ? { reason_code: "REGISTRY_ERROR" } : {});
+    }
     it.state = "done"; it.status = ""; renderItem(it);
+    saveBatchManifest();
   }
 
   async function start() {
@@ -162,6 +225,11 @@
         try { await processItem(it, mode); }
         catch (e) {
           it.state = "error"; it.error = e.message || String(e); it.status = ""; renderItem(it);
+          if (it.run && it.run.meta.run_status === "running") {
+            it.run.error({ code: e.needKey ? "NEED_KEY" : "ITEM_FAILED", stage: "batch_item", message: it.error });
+            it.run.finish("failed", { reason_code: e.needKey ? "NEED_KEY" : "ITEM_FAILED" });
+          }
+          saveBatchManifest();
           A().dbg(`Пакет: «${it.name}» — ошибка: ${e.stack || e.message}`, "error");
           if (e.needKey) { stopFlag = true; A().showError(e.message); }
         }
@@ -170,6 +238,11 @@
     };
     await Promise.all(Array.from({ length: Math.min(pool, todo.length) }, worker));
     for (const it of queue) if (it.state === "work") { it.state = "wait"; renderItem(it); }
+    // остановлено: незавершённые позиции — «отменено», запуски закрываются со статусом cancelled
+    for (const it of items) if (it.run && it.run.meta.run_status === "running" && it.state !== "work") it.run.finish("cancelled", { reason_code: stopFlag ? "USER_STOP" : "NOT_FINISHED" });
+    saveBatchManifest();
+    // автокопирование для аудита (§12): манифест пакета уходит на сервер после завершения прогона
+    if (batchId && A().auditDeliverBatch) A().auditDeliverBatch(batchId);
     running = false; setRunning(false);
     A().dbg(`Пакет завершён за ${Math.round((performance.now() - t0) / 1000)} с`);
     renderAll();
@@ -276,7 +349,7 @@
       location.hash = "#check"; window.APP.openPhotoFile(photo.file, "пакет"); return;
     }
     A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.${it.warn ? " " + it.warn : ""}`,
-      photoFile: photo ? photo.file : null, historyId: it.histId,
+      photoFile: photo ? photo.file : null, historyId: it.histId, run: it.run || null,
       onRun: (report, product, reg) => {
         it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
         if (reg) it.registry = reg;
@@ -429,12 +502,19 @@
     $("batch-stop").addEventListener("click", () => { stopFlag = true; $("batch-stop").textContent = "Останавливаю…"; setTimeout(() => { $("batch-stop").textContent = "Остановить"; }, 4000); });
     $("batch-clear").addEventListener("click", () => {
       if (items.length && !confirm("Очистить очередь и результаты пакетной проверки? Сохранённое в истории останется.")) return;
-      items = []; renderAll();
+      saveBatchManifest();
+      items = []; batchId = null; batchAt = null; renderAll();
     });
     $("batch-mode").addEventListener("change", () => { try { localStorage.setItem("batchMode", $("batch-mode").value); } catch { /* приватный режим */ } syncKeyField(); renderStats(); });
     $("batch-key").addEventListener("change", () => A().setAiKey($("batch-key").value.trim()));
     $("batch-xlsx").addEventListener("click", () => exportBatch("xlsx"));
     $("batch-zip").addEventListener("click", () => exportBatch("zip"));
+    // весь пакет для аудита: все позиции по исходному порядку, включая ожидающие и ошибочные (даже без успешных)
+    const auditBatch = () => { saveBatchManifest(); const m = batchManifest();
+      if (!m) { A().showError("Очередь пуста — выгружать нечего."); return; }
+      A().auditDialog({ kind: "batch", batch: m, runs: [], title: `Пакетная проверка: ${A().plural(m.items.length, "позиция", "позиции", "позиций")}.` }); };
+    $("batch-audit").addEventListener("click", auditBatch);
+    $("batch-audit2").addEventListener("click", auditBatch);
   }
   function syncKeyField() { $("batch-key-wrap").hidden = !(/^ai/.test($("batch-mode").value) && !A().aiKey()); }
   /** Перетаскивание: файлы и папки целиком (с путями «папка/файл», как при выборе папки). */
