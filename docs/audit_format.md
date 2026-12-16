@@ -154,7 +154,16 @@ impact, context, status, resolution, evidence_refs`. Расхождение — 
 Закрытый репозиторий GitHub (не репозиторий кода). Пишет только сервер программы ключом развёртывания; браузер ключей
 не знает. Перед записью сервер проверяет: репозиторий закрыт (аноним получает 404 от API GitHub; не реже раза в минуту),
 ключ даёт доступ, корневой коммит совпадает с закреплённым (подменённый или пересозданный репозиторий не примет данные).
-Принимается только профиль `external` и только архив, прошедший `auditverify`.
+Принимается только архив, прошедший `auditverify`, и только разрешённого профиля (`BAD_AUDIT_PROFILES`):
+
+- по умолчанию — `external` («Для внешнего аудита», обезличенный, без оригиналов);
+- `BAD_AUDIT_CAPTURE=full` — максимально полная копия по решению владельца: все устройства ведут полный журнал новых
+  проверок (оригиналы фото и файлов, изображения для модели, необработанные ответы ИИ), в хранилище уходит `internal`
+  («Полный»: без обезличивания, секреты удалены всегда), оригиналы `blobs/…` раскладываются ещё и отдельными файлами;
+  архив больше лимита приёма (`BAD_AUDIT_MAX_ZIP`, 100 МБ) уходит запасным профилем `external`. Профиль каждой
+  выгрузки — `delivery.json` → `profile` и `manifest.json` → `export_profile`; действующая политика —
+  `index/latest.json` → `capture_policy`, `export_profiles`. Проверки, сделанные до включения, полными не станут
+  (`completeness`: `legacy_partial` или `partial`).
 
 ```
 README.md                         как читать (на русском)
@@ -164,7 +173,8 @@ index/YYYY/MM/DD/NNNN.jsonl       записи по дню начала запу
 index/YYYY/MM/updates.jsonl       изменения по времени доставки (поздние ревизии)
 exports/YYYY/MM/DD/{export_id}/   archive.zip (≤ порога), manifest.json, 00_README_RU.md, 01_SUMMARY_RU.md, index.csv,
                                   conflicts.jsonl, errors.jsonl, coverage.json, redactions.json, environment.json,
-                                  runs/{run_id}/… (текстовые файлы; JSONL > 1 МБ — частями .partNNN.jsonl), delivery.json
+                                  runs/{run_id}/… (текстовые файлы; JSONL > 1 МБ — частями .partNNN.jsonl), delivery.json;
+                                  профиль «Полный» — ещё blobs/… (оригиналы и изображения отдельными файлами)
 reconciliation/YYYY/MM/DD.json    сверка журнала запусков сервера с копиями, прочитанными заново
 ```
 

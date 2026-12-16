@@ -106,9 +106,14 @@ class Config:
         self.key = Path(key) if key else None
         kh = (e.get("BAD_AUDIT_KNOWN_HOSTS") or "").strip()
         self.known_hosts = Path(kh) if kh else Path(__file__).resolve().parent.parent / "deploy" / "server" / "github_known_hosts"
-        self.profiles = tuple(p.strip() for p in (e.get("BAD_AUDIT_PROFILES") or "external").split(",") if p.strip())
+        # BAD_AUDIT_CAPTURE=full — максимально полная копия: все устройства ведут полный журнал новых проверок (оригиналы,
+        # изображения для модели, необработанные ответы ИИ), в хранилище уходит профиль «Полный» (internal) без обезличивания;
+        # пакет больше лимита — запасным профилем «Для внешнего аудита». Хранение исходных материалов разрешает владелец.
+        self.capture = "full" if (e.get("BAD_AUDIT_CAPTURE") or "").strip().lower() == "full" else "basic"
+        self.profiles = tuple(p.strip() for p in (e.get("BAD_AUDIT_PROFILES") or ("internal,external" if self.capture == "full" else "external")).split(",")
+                              if p.strip())
         self.api = (e.get("BAD_AUDIT_API") or "https://api.github.com").rstrip("/")
-        self.max_zip = int(e.get("BAD_AUDIT_MAX_ZIP") or 50 * 1024 * 1024)
+        self.max_zip = int(e.get("BAD_AUDIT_MAX_ZIP") or 100 * 1024 * 1024)
         self.git_max = int(e.get("BAD_AUDIT_GIT_MAX") or 20 * 1024 * 1024)     # больше — архив не кладётся в Git
         self.retention_days = int(e.get("BAD_AUDIT_RETENTION_DAYS") or 90)       # локальные копии архивов на сервере
         self.code_repo = (e.get("BAD_AUDIT_CODE_REPO") or "avict-boop/TRTS").strip()
@@ -118,6 +123,8 @@ class Config:
                 self.problem = "BAD_AUDIT_REPO — нужно «владелец/имя»"
             elif self.repo.lower() in FORBIDDEN_REPOS or self.repo.lower() == self.code_repo.lower():
                 self.problem = f"{self.repo} — публичный репозиторий кода: материалы проверок туда отправлять нельзя"
+            elif not self.profiles or any(p not in ("internal", "external") for p in self.profiles):
+                self.problem = "BAD_AUDIT_PROFILES — допустимы internal и external"
         self.enabled = bool(self.repo) and not self.problem and (e.get("BAD_AUDIT_ENABLED") or "1").strip() != "0"
 
     def ssh_command(self) -> str | None:
@@ -529,7 +536,7 @@ class Delivery:
         problems = [{"export_id": it["export_id"], "state": it["state"], "error": it.get("error"), "attempts": it.get("attempts", 0),
                      "next_at": now_iso(it["next_at"]) if it.get("next_at") else None} for it in items if it["state"] in ("retry_wait", "blocked", "failed")][-20:]
         return {"enabled": self.cfg.enabled, "configured": bool(self.cfg.repo), "problem": self.cfg.problem, "repo": self.cfg.repo or None,
-                "branch": self.cfg.branch, "profiles": list(self.cfg.profiles), "counts": by, "pending": len(pending), "oldest_pending_at": oldest,
+                "branch": self.cfg.branch, "profiles": list(self.cfg.profiles), "capture": self.cfg.capture, "counts": by, "pending": len(pending), "oldest_pending_at": oldest,
                 "last_success_at": st.get("last_success_at"), "last_error": st.get("last_error"), "last_error_at": st.get("last_error_at"),
                 "last_reconcile_at": st.get("last_reconcile_at"), "destination": st.get("destination"),
                 "auditor_access": st.get("auditor_access") or {"status": "untested"}, "problems": problems,
@@ -538,7 +545,8 @@ class Delivery:
     def health(self) -> dict:
         s = self.status()
         return {"enabled": s["enabled"], "repo": s["repo"], "pending": s["pending"], "blocked": s["counts"]["blocked"],
-                "failed": s["counts"]["failed"], "last_success_at": s["last_success_at"], "problem": s["problem"]}
+                "failed": s["counts"]["failed"], "last_success_at": s["last_success_at"], "problem": s["problem"],
+                "capture": self.cfg.capture, "profiles": list(self.cfg.profiles), "max_zip": self.cfg.max_zip}
 
     def retry(self) -> dict:
         n = 0
@@ -663,7 +671,10 @@ class Delivery:
             finally:
                 self._finalizing = None
             self._set(it, "verified", data_commit=data_commit, delivered_at=now_iso(), base=base, archive_in_git=in_git)
-            self.store.update_state(last_success_at=now_iso())
+            upd = {"last_success_at": now_iso()}
+            if not any(x["state"] in ("blocked", "retry_wait", "failed") for x in self.store.items()):
+                upd.update(last_error=None, last_error_at=None)      # нерешённых проблем нет — прежняя ошибка не актуальна
+            self.store.update_state(**upd)
             log.info("Аудит: выгрузка %s доставлена и проверена (%s)", eid, base)
             return {"export_id": eid, "state": "verified", "error": None}
         except DeliveryError as e:
@@ -730,6 +741,11 @@ class Delivery:
         for name in TOP_COPY:
             if name in entries:
                 put(name, entries[name])
+        full = it.get("profile") == "internal"
+        if full:                                            # оригиналы фото и файлов, изображения для модели — открываются по отдельности
+            for name, b in sorted(entries.items()):
+                if name.startswith("blobs/"):
+                    put(name, b)
         parts_map = {}
         for name, b in sorted(entries.items()):
             if not name.startswith("runs/") or not name.endswith(TEXT_EXT):
@@ -744,7 +760,8 @@ class Delivery:
                                 "path": f"{base}/archive.zip" if in_git else None,
                                 "note": None if in_git else "архив больше порога для Git: хранится на сервере программы, скачивание по run_id (GET /api/audit/export)"},
                     "run_ids": it.get("run_ids") or [], "files": [{"path": p, "sha256": h, "bytes": n} for p, h, n in files],
-                    "parts": parts_map, "excluded": "blobs/ (оригиналы) — только внутри archive.zip; в обезличенном профиле не выгружаются",
+                    "parts": parts_map,
+                    "excluded": None if full else "оригиналы (blobs/) в профиле «Для внешнего аудита» не выгружаются — см. redactions.json",
                     "code_repository": self.cfg.code_repo}
         put("delivery.json", (json.dumps(delivery, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode())
         return files, base, in_git
@@ -888,7 +905,9 @@ class Delivery:
                      for r in live if r.get("delivery_status") != "verified"],
             "queue": {s: sum(1 for it in items if it["state"] == s) for s in STATES},
             "oldest_pending_at": min((it["received_at"] for it in items if it["state"] in ("queued", "retry_wait", "uploading", "verifying")), default=None),
-            "last_success_at": st.get("last_success_at"), "last_reconcile_at": st.get("last_reconcile_at"),
+            "last_success_at": max([st.get("last_success_at") or ""] + [r.get("delivered_at") or "" for r in verified]) or None,
+            "last_reconcile_at": st.get("last_reconcile_at"),
+            "capture_policy": self.cfg.capture, "export_profiles": list(self.cfg.profiles),
             "auditor_access": st.get("auditor_access") or {"status": "untested", "note": "доступ подключения ChatGPT проверяет владелец (A38)"},
             "freshness_note": "индекс обновляется после каждой проверенной доставки; устаревший индекс не означает отсутствия запусков — см. last_success_at и queue",
         }
@@ -1014,9 +1033,20 @@ class Delivery:
 
 
 def readme(cfg: Config) -> str:
+    full = cfg.profiles[:1] == ("internal",)
+    kind = "полных выгрузок" if full else "обезличенных выгрузок"
+    profile_text = ("Профиль данных: «Полный» — максимально полная копия по решению владельца. Каждая новая проверка записывается\n"
+                    "полностью: оригиналы фото и файлов и изображения, отправленные модели (`blobs/`, отдельными файлами и в `archive.zip`),\n"
+                    "необработанные ответы ИИ, тексты без обезличивания. Ключи, пароли, токены и cookies удаляются всегда.\n"
+                    "Пакет больше лимита приёма уходит запасным профилем «Для внешнего аудита» — профиль каждой выгрузки указан\n"
+                    "в `delivery.json` (`profile`) и в `manifest.json` (`export_profile`); что исключено и почему — `redactions.json`.\n"
+                    "Проверки, сделанные до включения полного журнала, полными быть не могут (`completeness`: `legacy_partial` или `partial`)."
+                    if full else
+                    "Профиль данных: «Для внешнего аудита» — секреты удалены, телефоны, e-mail, ИНН/ОГРН, ФИО ИП, IP и имена файлов\n"
+                    "заменены псевдонимами, оригиналы и необработанные ответы моделей не включаются (`redactions.json` в каждом пакете).")
     return f"""# Материалы проверок TRTS для независимого аудита
 
-Закрытое хранилище обезличенных выгрузок программы проверки БАД (TRTS). Код программы — `{cfg.code_repo}`
+Закрытое хранилище {kind} программы проверки БАД (TRTS). Код программы — `{cfg.code_repo}`
 (версия каждой проверки — поля `app_version`, `build`, `git_commit` в записи индекса).
 
 ## Как читать (без поиска по репозиторию)
@@ -1039,8 +1069,7 @@ def readme(cfg: Config) -> str:
 Проверка архива: `python3 tools/verify_audit.py archive.zip` из репозитория кода; повторный прогон без сети:
 `node tools/audit_replay.js archive.zip`. Формат — `docs/audit_format.md` в репозитории кода.
 
-Профиль данных: «Для внешнего аудита» — секреты удалены, телефоны, e-mail, ИНН/ОГРН, ФИО ИП, IP и имена файлов
-заменены псевдонимами, оригиналы и необработанные ответы моделей не включаются (`redactions.json` в каждом пакете).
+{profile_text}
 """
 
 

@@ -53,6 +53,7 @@
         (m, head, rest) => { const p = get("phone", rest.replace(/\D/g, ""), (k) => String(k).padStart(10, "0")); let i = 0; return head + rest.replace(/\d/g, () => p[i++]); }],
       [/(ИНН|КПП|ОГРНИП|ОГРН|ОКПО|INN|OGRN)(\s*[:№]?\s*)(\d{8,15})(?!\d)/gi, (m, label, sep, num) => label + sep + digitsLike(num, get("requisite", num, (k) => k))],
       [/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, (m) => get("ip", m, (k) => `192.0.2.${k % 255}`)],
+      [/(?<!\d)(?:\d{1,3}-){3}\d{1,3}(?=\.[A-Za-z])/g, (m) => get("ip", m.replace(/-/g, "."), (k) => `192.0.2.${k % 255}`).replace(/\./g, "-")],
       [/(?<![А-Яа-яЁё])(ИП|Индивидуальный предприниматель)(\s+)([А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ]\.\s?[А-ЯЁ]\.|(?:\s+[А-ЯЁ][а-яё-]+){1,2})?)/g,
         (m, label, sp, name) => `${label}${sp}${get("person", name.replace(/\s+/g, " "), (k) => `Фамилия${k} И.О.`)}`],
     ];
@@ -112,7 +113,7 @@
     "coverage.schema.json": S("coverage", ["runs"], { runs: arr }),
   };
   const COMPAT = { format: "trts-audit-export", schema_version: SCHEMA_VERSION, readers: "валидатор tools/verify_audit.py ≥ 1.0 читает 1.x; неизвестные поля допускаются",
-    changes: [{ version: "1.0", date: "2026-12-17", note: "первая версия формата" }],
+    changes: [{ version: "1.0", date: "2026-12-16", note: "первая версия формата (программа 2026-12-16.4)" }],
     volatile_fields: ["created_at", "started_at", "ended_at", "at", "sent_at", "received_at", "updated_at", "duration_ms", "export_id", "event_id", "trace_id", "provider_request_id"],
     note: "при повторном запуске сравниваются нормализованные факты, результаты и статусы; поля volatile_fields не сравниваются" };
 

@@ -52,6 +52,10 @@ def test_external_profile_hides_personal_data(out):
     assert f["internal_raw"] and f["external_raw"] is None and f["check_e"] and f["check_i"]
 
 
+def test_ip_in_site_address_pseudonymized(out):
+    assert out[0]["pseudo_ip"] == "https://192-0-2-1.sslip.io/ и 192.0.2.1; партия 12-34-56-78, дата 2026-12-16"
+
+
 def test_statuses_conflicts_errors(out):
     o = out[0]
     assert o["single"]["conflict_types"] == ["REGISTRY_STATE"]

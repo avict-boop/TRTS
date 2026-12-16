@@ -339,7 +339,7 @@
     const run = beginRun({ entry: entry ? "history" : parentRun ? "batch_reopen" : "reopen", parent_run_id: (entry && entry.run_id) || (parentRun && parentRun.id) || null,
       product_id: (entry && entry.product_id) || (parentRun && parentRun.meta.product_id) || undefined, history_id: historyId || null,
       batch_id: parentRun ? parentRun.meta.batch_id : null, item_id: parentRun ? parentRun.meta.item_id : null, requested_mode: ai ? "ai_saved" : "rules" });
-    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (до 2026-12-17): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
+    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (сделана до версии 2026-12-16.4): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(run, ai.data && ai.data.transcript || "", "saved_ai_transcript");
       if (!ai.run) { Object.defineProperty(ai, "run", { value: run, enumerable: false, configurable: true }); }
       await toReviewAI(ai); }

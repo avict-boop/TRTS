@@ -5,6 +5,7 @@
 (tests/audit_export_runner.js, сценарии 1–10). Сеть наружу не нужна, ключей и денег не тратит.
 A38 (чтение хранилища подключением ChatGPT владельца) проверяется вручную — docs/audit_acceptance.md."""
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -311,6 +312,35 @@ def test_failed_destination_not_polled_every_minute(env, monkeypatch):
     assert "README.md" in env.files()
 
 
+def test_full_capture_policy_delivers_originals(zips, env):
+    """BAD_AUDIT_CAPTURE=full — максимально полная копия: профиль «Полный» (оригиналы и ответы ИИ), оригиналы ещё и отдельными
+    файлами (те же байты, что в archive.zip); политика видна клиентам и аудитору; запасной профиль тоже принимается."""
+    out, z = zips
+    d = env.delivery(BAD_AUDIT_CAPTURE="full")
+    h = d.health()
+    assert h["capture"] == "full" and h["profiles"] == ["internal", "external"] and h["max_zip"] == 100 * 1024 * 1024
+    assert env.delivery().health()["capture"] == "basic" and env.delivery().health()["profiles"] == ["external"]
+    assert [s for s, _ in submit(d, z, "full_internal.zip")] == [202]
+    assert d.process_once()[0]["state"] == "verified"
+    files = env.files()
+    latest = env.json("index/latest.json")                      # уже после первой доставки — время проверенной доставки
+    assert latest["last_success_at"] and latest["capture_policy"] == "full" and latest["export_profiles"] == ["internal", "external"]
+    rec = env.records()[0]
+    dj = json.loads(files[rec["delivery_path"]])
+    assert dj["profile"] == "internal" and dj["excluded"] is None
+    base = rec["delivery_path"].rsplit("/", 1)[0]
+    zf = zipfile.ZipFile(io.BytesIO(files[rec["archive_path"]]))
+    blobs = [f["path"] for f in dj["files"] if f["path"].startswith(base + "/blobs/")]
+    assert len(blobs) == len(out["full"]["blobs_internal"]) == 2
+    for p in blobs:
+        assert files[p] == zf.read(p[len(base) + 1:])
+    assert json.loads(files[rec["manifest_path"]])["export_profile"] == "internal"
+    readme = files["README.md"].decode()
+    assert "полных выгрузок" in readme and "«Полный»" in readme and "обезличенных выгрузок" not in readme
+    assert submit(d, z, "dl_failed.zip")[0][0] == 202 and d.process_once()[0]["state"] == "verified"
+    assert AD.Config({"BAD_AUDIT_REPO": "o/r", "BAD_AUDIT_PROFILES": "internal,all"}).problem
+
+
 def test_a34_public_wrong_id_revoked_block_before_send(zips, env, tmp_path):
     out, z = zips
     E = out["delivery"]["exports"]
@@ -358,6 +388,7 @@ def test_a34_public_wrong_id_revoked_block_before_send(zips, env, tmp_path):
     d.retry()
     assert d.process_once()[0]["state"] == "verified"
     assert {r["export_id"] for r in env.records()} == {E["failed"], E["cancelled"]}
+    assert d.status()["last_error"] is None                     # нерешённых проблем нет — прежняя ошибка не висит
     # публичный репозиторий кода и неверное имя — автокопирование не включается
     for repo in ("avict-boop/TRTS", "Avict-Boop/trts", "нет-слэша"):
         c = AD.Config({"BAD_AUDIT_REPO": repo, "BAD_AUDIT_DIR": str(tmp_path / "x")})

@@ -199,12 +199,23 @@
     rebuild();
   }
 
+  /** Переключатель «Полный журнал»: при полном журнале на сервере — отмечен, заблокирован, с пояснением. */
+  function auditFullView() {
+    const full = $("set-audit-full"), note = $("set-audit-full-srv");
+    if (!full) return;
+    const pol = store.get("auditCapturePolicy", null) === "full";
+    full.checked = AUD.config.capture === "full";
+    full.disabled = pol;
+    if (note) note.hidden = !pol;
+  }
   // ---------- настройки журнала ----------
   {
     const full = $("set-audit-full"), days = $("set-audit-days");
     if (full) {
-      full.checked = AUD.config.capture === "full";
-      full.addEventListener("change", () => { const c = full.checked ? "full" : "basic"; store.set("auditCapture", c); AUD.setCapture(c);
+      auditFullView();
+      full.addEventListener("change", () => {
+        if (store.get("auditCapturePolicy", null) === "full") return auditFullView();      // решение сервера — не меняется на устройстве
+        const c = full.checked ? "full" : "basic"; store.set("auditCapture", c); AUD.setCapture(c);
         dbg(`Журнал аудита: объём записи — ${c === "full" ? "полный (с оригиналами и ответами ИИ) для следующих проверок" : "основной"}`); });
     }
     if (days) {

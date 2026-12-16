@@ -1,7 +1,7 @@
   // ---------- журнал аудита: запись запуска проверки (js/audit.js), выгрузка — js/auditexport.js ----------
   // Запуск (run) начинается с принятия входа (фото, текст, макет, запись истории, позиция пакета) и продолжается
   // до результата, реестра, сверок ИИ и выгрузок. Новый вход — новый запуск; повторная проверка — новый run_id со ссылкой.
-  const AUD = BadAudit.create({ app: { version: APP_VERSION, build: APP_BUILD }, capture: store.get("auditCapture", "basic"),
+  const AUD = BadAudit.create({ app: { version: APP_VERSION, build: APP_BUILD }, capture: store.get("auditCapturePolicy", null) === "full" ? "full" : store.get("auditCapture", "basic"),
     retentionDays: store.get("auditDays", 30), fullRetentionDays: store.get("auditFullDays", 7) });
   let curRun = null;
   AUD.recover().then((ids) => { if (ids.length) dbg(`Журнал аудита: незавершённых запусков после закрытия страницы — ${ids.length}, помечены «прерван»`, "warn"); })

@@ -1,6 +1,8 @@
-  // ---------- автокопирование для аудита (ТЗ §12): обезличенный архив — на сервер программы, оттуда — в закрытое хранилище ----------
+  // ---------- автокопирование для аудита (ТЗ §12): архив — на сервер программы, оттуда — в закрытое хранилище ----------
   // Без ручного скачивания: запуск регистрируется при старте; после завершения и после каждой новой ревизии (поздний реестр,
-  // сверка ИИ, правка) архив профиля «Для внешнего аудита» той же формы, что по кнопке «Скачать», уходит на сервер.
+  // сверка ИИ, правка) архив той же формы, что по кнопке «Скачать», уходит на сервер. Профиль задаёт сервер: при полном
+  // журнале (BAD_AUDIT_CAPTURE=full) — «Полный» с оригиналами и ответами ИИ, и все устройства ведут полный журнал;
+  // архив больше лимита сервера — запасным профилем «Для внешнего аудита».
   // Очередь на устройстве (localStorage) переживает перезагрузку и офлайн. Ключей хранилища у браузера нет.
   // Отправка не меняет статусы проверки и печати и не запускает анализ.
   const AUD_OUTBOX = "auditOutbox", AUD_SENT = "auditSent";
@@ -25,9 +27,17 @@
     }
     const scope = x.kind === "batch" ? { kind: "batch", batch: auditBatches()[x.id] || null, runs: [] } : { kind: "single", runs: [x.id], related: true };
     if (x.kind === "batch" && !scope.batch) return { status: 410, body: { error: "сводка пакета не сохранена" } };
+    const a = auditSrv() || {}, lim = a.max_zip || 50 * 1048576;
+    const profs = (Array.isArray(a.profiles) && a.profiles.length ? a.profiles : ["external"]).filter((p) => p === "internal" || p === "external");
+    if (!profs.length) profs.push("external");
     let b;
-    try { b = await auditBuild(scope, "external", false); }
-    catch (e) { return { status: e.empty ? 410 : 500, body: { error: e.message } }; }
+    for (let i = 0; i < profs.length; i++) {
+      try { b = await auditBuild(scope, profs[i], false); }
+      catch (e) { return { status: e.empty ? 410 : 500, body: { error: e.message } }; }
+      if (b.zipBytes.length <= lim || i === profs.length - 1) break;
+      dbg(`Автокопирование для аудита: архив профиля «${profs[i]}» ${(b.zipBytes.length / 1048576).toFixed(1)} МБ больше лимита сервера ` +
+        `(${Math.round(lim / 1048576)} МБ) — отправляется профилем «${profs[i + 1]}»`, "warn");
+    }
     if (b.collected.pending.length) return { status: 425, body: { error: "проверка ещё выполняется — отправится окончательная ревизия" } };
     if (!b.chk.ok) return { status: 422, body: { error: "архив не прошёл проверку целостности", problems: b.chk.problems.slice(0, 5) } };
     const r = await fetch("api/audit/deliver", { method: "POST", headers: { "Content-Type": "application/zip", "X-Audit-Filename": b.built.name }, body: b.zipBytes });
@@ -81,7 +91,22 @@
   /** Пакет завершён: сводный архив пакета (все позиции) — после архивов позиций. */
   const auditDeliverBatch = (batchId) => auditQueue("batch", batchId, {}, 12000);
   addEventListener("online", () => { clearTimeout(outboxTimer); outboxTimer = setTimeout(() => processOutbox(true), 1000); });   // связь вернулась — не ждать паузы
-  window.BAD.auditHealth = () => scheduleOutbox(500);          // ответ /api/health пришёл — можно отправлять
+  /** Полный журнал по решению сервера — на всех устройствах. Без ответа сервера (офлайн) действует последняя известная политика. */
+  function applyAuditPolicy() {
+    if (!window.BAD.server) return auditFullView();
+    const a = window.BAD.server.audit_delivery || null, full = !!(a && a.enabled && a.capture === "full");
+    const was = store.get("auditCapturePolicy", null) === "full";
+    if (full) {
+      if (!was) store.set("auditCapturePolicy", "full");
+      if (AUD.config.capture !== "full") { AUD.setCapture("full"); dbg("Журнал аудита: сервер включил полный журнал — оригиналы и ответы ИИ записываются для всех новых проверок"); }
+    } else if (was) {
+      store.set("auditCapturePolicy", null);
+      AUD.setCapture(store.get("auditCapture", "basic"));
+      dbg(`Журнал аудита: полный журнал на сервере выключен — объём записи по настройке устройства (${AUD.config.capture === "full" ? "полный" : "основной"})`);
+    }
+    auditFullView();
+  }
+  window.BAD.auditHealth = () => { applyAuditPolicy(); scheduleOutbox(500); };   // ответ /api/health пришёл — можно отправлять
 
   /** Состояние автокопирования в настройках: последняя доставка, очередь сервера и устройства, ошибка, «Повторить отправку». */
   async function auditDeliveryView() {

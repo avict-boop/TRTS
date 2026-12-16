@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.4";
-  const APP_BUILD = "cc7d75188596";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.5";
+  const APP_BUILD = "dd258d4211f2";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -94,7 +94,7 @@
   // ---------- журнал аудита: запись запуска проверки (js/audit.js), выгрузка — js/auditexport.js ----------
   // Запуск (run) начинается с принятия входа (фото, текст, макет, запись истории, позиция пакета) и продолжается
   // до результата, реестра, сверок ИИ и выгрузок. Новый вход — новый запуск; повторная проверка — новый run_id со ссылкой.
-  const AUD = BadAudit.create({ app: { version: APP_VERSION, build: APP_BUILD }, capture: store.get("auditCapture", "basic"),
+  const AUD = BadAudit.create({ app: { version: APP_VERSION, build: APP_BUILD }, capture: store.get("auditCapturePolicy", null) === "full" ? "full" : store.get("auditCapture", "basic"),
     retentionDays: store.get("auditDays", 30), fullRetentionDays: store.get("auditFullDays", 7) });
   let curRun = null;
   AUD.recover().then((ids) => { if (ids.length) dbg(`Журнал аудита: незавершённых запусков после закрытия страницы — ${ids.length}, помечены «прерван»`, "warn"); })
@@ -1555,7 +1555,7 @@
     const run = beginRun({ entry: entry ? "history" : parentRun ? "batch_reopen" : "reopen", parent_run_id: (entry && entry.run_id) || (parentRun && parentRun.id) || null,
       product_id: (entry && entry.product_id) || (parentRun && parentRun.meta.product_id) || undefined, history_id: historyId || null,
       batch_id: parentRun ? parentRun.meta.batch_id : null, item_id: parentRun ? parentRun.meta.item_id : null, requested_mode: ai ? "ai_saved" : "rules" });
-    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (до 2026-12-17): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
+    if (entry && !entry.run_id) run.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (сделана до версии 2026-12-16.4): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(run, ai.data && ai.data.transcript || "", "saved_ai_transcript");
       if (!ai.run) { Object.defineProperty(ai, "run", { value: run, enumerable: false, configurable: true }); }
       await toReviewAI(ai); }
@@ -3706,12 +3706,23 @@
     rebuild();
   }
 
+  /** Переключатель «Полный журнал»: при полном журнале на сервере — отмечен, заблокирован, с пояснением. */
+  function auditFullView() {
+    const full = $("set-audit-full"), note = $("set-audit-full-srv");
+    if (!full) return;
+    const pol = store.get("auditCapturePolicy", null) === "full";
+    full.checked = AUD.config.capture === "full";
+    full.disabled = pol;
+    if (note) note.hidden = !pol;
+  }
   // ---------- настройки журнала ----------
   {
     const full = $("set-audit-full"), days = $("set-audit-days");
     if (full) {
-      full.checked = AUD.config.capture === "full";
-      full.addEventListener("change", () => { const c = full.checked ? "full" : "basic"; store.set("auditCapture", c); AUD.setCapture(c);
+      auditFullView();
+      full.addEventListener("change", () => {
+        if (store.get("auditCapturePolicy", null) === "full") return auditFullView();      // решение сервера — не меняется на устройстве
+        const c = full.checked ? "full" : "basic"; store.set("auditCapture", c); AUD.setCapture(c);
         dbg(`Журнал аудита: объём записи — ${c === "full" ? "полный (с оригиналами и ответами ИИ) для следующих проверок" : "основной"}`); });
     }
     if (days) {
@@ -3722,9 +3733,11 @@
     if (hb) hb.addEventListener("click", () => auditDialog({ kind: "history", title: "Выберите записи истории или период." }));
   }
 // ===== 79-audit-delivery.js =====
-  // ---------- автокопирование для аудита (ТЗ §12): обезличенный архив — на сервер программы, оттуда — в закрытое хранилище ----------
+  // ---------- автокопирование для аудита (ТЗ §12): архив — на сервер программы, оттуда — в закрытое хранилище ----------
   // Без ручного скачивания: запуск регистрируется при старте; после завершения и после каждой новой ревизии (поздний реестр,
-  // сверка ИИ, правка) архив профиля «Для внешнего аудита» той же формы, что по кнопке «Скачать», уходит на сервер.
+  // сверка ИИ, правка) архив той же формы, что по кнопке «Скачать», уходит на сервер. Профиль задаёт сервер: при полном
+  // журнале (BAD_AUDIT_CAPTURE=full) — «Полный» с оригиналами и ответами ИИ, и все устройства ведут полный журнал;
+  // архив больше лимита сервера — запасным профилем «Для внешнего аудита».
   // Очередь на устройстве (localStorage) переживает перезагрузку и офлайн. Ключей хранилища у браузера нет.
   // Отправка не меняет статусы проверки и печати и не запускает анализ.
   const AUD_OUTBOX = "auditOutbox", AUD_SENT = "auditSent";
@@ -3749,9 +3762,17 @@
     }
     const scope = x.kind === "batch" ? { kind: "batch", batch: auditBatches()[x.id] || null, runs: [] } : { kind: "single", runs: [x.id], related: true };
     if (x.kind === "batch" && !scope.batch) return { status: 410, body: { error: "сводка пакета не сохранена" } };
+    const a = auditSrv() || {}, lim = a.max_zip || 50 * 1048576;
+    const profs = (Array.isArray(a.profiles) && a.profiles.length ? a.profiles : ["external"]).filter((p) => p === "internal" || p === "external");
+    if (!profs.length) profs.push("external");
     let b;
-    try { b = await auditBuild(scope, "external", false); }
-    catch (e) { return { status: e.empty ? 410 : 500, body: { error: e.message } }; }
+    for (let i = 0; i < profs.length; i++) {
+      try { b = await auditBuild(scope, profs[i], false); }
+      catch (e) { return { status: e.empty ? 410 : 500, body: { error: e.message } }; }
+      if (b.zipBytes.length <= lim || i === profs.length - 1) break;
+      dbg(`Автокопирование для аудита: архив профиля «${profs[i]}» ${(b.zipBytes.length / 1048576).toFixed(1)} МБ больше лимита сервера ` +
+        `(${Math.round(lim / 1048576)} МБ) — отправляется профилем «${profs[i + 1]}»`, "warn");
+    }
     if (b.collected.pending.length) return { status: 425, body: { error: "проверка ещё выполняется — отправится окончательная ревизия" } };
     if (!b.chk.ok) return { status: 422, body: { error: "архив не прошёл проверку целостности", problems: b.chk.problems.slice(0, 5) } };
     const r = await fetch("api/audit/deliver", { method: "POST", headers: { "Content-Type": "application/zip", "X-Audit-Filename": b.built.name }, body: b.zipBytes });
@@ -3805,7 +3826,22 @@
   /** Пакет завершён: сводный архив пакета (все позиции) — после архивов позиций. */
   const auditDeliverBatch = (batchId) => auditQueue("batch", batchId, {}, 12000);
   addEventListener("online", () => { clearTimeout(outboxTimer); outboxTimer = setTimeout(() => processOutbox(true), 1000); });   // связь вернулась — не ждать паузы
-  window.BAD.auditHealth = () => scheduleOutbox(500);          // ответ /api/health пришёл — можно отправлять
+  /** Полный журнал по решению сервера — на всех устройствах. Без ответа сервера (офлайн) действует последняя известная политика. */
+  function applyAuditPolicy() {
+    if (!window.BAD.server) return auditFullView();
+    const a = window.BAD.server.audit_delivery || null, full = !!(a && a.enabled && a.capture === "full");
+    const was = store.get("auditCapturePolicy", null) === "full";
+    if (full) {
+      if (!was) store.set("auditCapturePolicy", "full");
+      if (AUD.config.capture !== "full") { AUD.setCapture("full"); dbg("Журнал аудита: сервер включил полный журнал — оригиналы и ответы ИИ записываются для всех новых проверок"); }
+    } else if (was) {
+      store.set("auditCapturePolicy", null);
+      AUD.setCapture(store.get("auditCapture", "basic"));
+      dbg(`Журнал аудита: полный журнал на сервере выключен — объём записи по настройке устройства (${AUD.config.capture === "full" ? "полный" : "основной"})`);
+    }
+    auditFullView();
+  }
+  window.BAD.auditHealth = () => { applyAuditPolicy(); scheduleOutbox(500); };   // ответ /api/health пришёл — можно отправлять
 
   /** Состояние автокопирования в настройках: последняя доставка, очередь сервера и устройства, ошибка, «Повторить отправку». */
   async function auditDeliveryView() {

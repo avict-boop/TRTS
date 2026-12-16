@@ -285,5 +285,7 @@ const text = (entries) => Object.entries(entries).map(([p, b]) => p + "\n" + dec
     const sm = dec.decode(z.entries["01_SUMMARY_RU.md"]);
     OUT.period = { check: X.check(z.entries).ok, section: sm.slice(sm.indexOf("## Отчёт за период"), sm.indexOf("## Запуск ")) };
   }
+  // IP, записанный через дефисы в адресе сайта (заголовок HTTP-Referer в запросе к ИИ), — тем же псевдонимом, что и с точками
+  OUT.pseudo_ip = X.pseudonymizer().text("https://77-216-195-115.sslip.io/ и 77.216.195.115; партия 12-34-56-78, дата 2026-12-16");
   process.stdout.write(JSON.stringify(OUT, null, 1));
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });
