@@ -9,10 +9,15 @@
 POST /api/openrouter/jobs → {job}; GET /api/openrouter/jobs/<job> → 202, пока модель отвечает, затем ответ OpenRouter.
 Готовый ответ хранится JOB_TTL; такой же запрос, пока его ответ не забран (или ещё выполняется), не оплачивается
 второй раз — получает тот же ответ. Прежний адрес /api/openrouter/chat/completions работает так же, но ждёт ответа сам.
+
+Из OpenRouter ответ берётся потоком (stream): пока модель думает, OpenRouter присылает отметки «идёт обработка»,
+поэтому зависшее соединение видно за STALL секунд, а не через 15 минут. Обрыв или тишина — запрос повторяется
+(до RETRIES раз). Браузер получает обычный цельный ответ, как без потока.
 """
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -29,6 +34,9 @@ log = logging.getLogger("bad_checker.aiproxy")
 UPSTREAM = "https://openrouter.ai/api/v1"
 MAX_BODY = 40 * 1024 * 1024       # несколько фото сторон упаковки в одном запросе
 TIMEOUT = 900                     # длинный ответ модели без лимита длины
+STALL = 120                       # тишина в потоке дольше — соединение зависло (отметки обработки идут каждые секунды)
+RETRIES = 2                       # повторов после обрыва или зависания соединения с OpenRouter
+RETRY_PAUSE = 3
 JOB_TTL = 15 * 60                 # сколько хранится готовый ответ: телефон заберёт его и после обрыва связи
 MAX_RUNNING = 8                   # одновременных запросов к модели
 JOB_ID = re.compile(r"[0-9a-f]{32}")
@@ -62,21 +70,102 @@ def _parse(body: bytes) -> tuple[dict | None, tuple[int, bytes] | None]:
     return req, None
 
 
-def _forward(req: dict, body: bytes, referer: str) -> tuple[int, bytes]:
-    """Отправить проверенный запрос в OpenRouter с ключом сервера → (HTTP-код, тело ответа)."""
-    upstream = (os.environ.get("OPENROUTER_BASE_URL", "").strip() or UPSTREAM).rstrip("/")   # как в vision.py
-    r = urllib.request.Request(f"{upstream}/chat/completions", data=body, method="POST", headers={
-        "Authorization": f"Bearer {_key()}", "Content-Type": "application/json",
+class _Broken(Exception):
+    """Соединение с OpenRouter оборвалось или зависло — запрос можно повторить."""
+
+
+def _assemble(res) -> tuple[int, bytes]:
+    """Поток OpenRouter (SSE) → (HTTP-код, цельный ответ в формате без потока)."""
+    content, reasoning = [], []
+    meta: dict = {}
+    finish = native = usage = None
+    got = False                                   # пришла хотя бы одна порция ответа
+    for raw in res:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line or line.startswith(":"):      # «: OPENROUTER PROCESSING» — отметка, что модель работает
+            continue
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            continue
+        if chunk.get("error"):                    # ошибка посреди ответа: отдать как ошибку OpenRouter
+            err = chunk["error"]
+            code = err.get("code") if isinstance(err.get("code"), int) and 400 <= err.get("code") < 600 else 502
+            return code, json.dumps({"error": err}, ensure_ascii=False).encode()
+        got = True
+        for k in ("id", "model", "provider", "created", "system_fingerprint"):
+            if chunk.get(k) is not None:
+                meta.setdefault(k, chunk[k])
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        ch = (chunk.get("choices") or [{}])[0] or {}
+        delta = ch.get("delta") or {}
+        if isinstance(delta.get("content"), str):
+            content.append(delta["content"])
+        if isinstance(delta.get("reasoning"), str):
+            reasoning.append(delta["reasoning"])
+        finish = ch.get("finish_reason") or finish
+        native = ch.get("native_finish_reason") or native
+    else:
+        raise _Broken("поток оборвался без завершения ответа")
+    if not got:
+        raise _Broken("пустой ответ")
+    msg = {"role": "assistant", "content": "".join(content)}
+    if reasoning:
+        msg["reasoning"] = "".join(reasoning)
+    choice = {"index": 0, "message": msg, "finish_reason": finish}
+    if native:
+        choice["native_finish_reason"] = native
+    out = {**meta, "object": "chat.completion", "choices": [choice]}
+    if usage is not None:
+        out["usage"] = usage
+    return 200, json.dumps(out, ensure_ascii=False).encode()
+
+
+def _once(upstream: str, payload: bytes, referer: str) -> tuple[int, bytes]:
+    r = urllib.request.Request(f"{upstream}/chat/completions", data=payload, method="POST", headers={
+        "Authorization": f"Bearer {_key()}", "Content-Type": "application/json", "Accept": "text/event-stream",
         "HTTP-Referer": referer or "https://github.com/avict-boop/TRTS", "X-Title": "BAD Checker (TRTS)"})
-    t0 = time.time()
     try:
-        with urllib.request.urlopen(r, timeout=TIMEOUT) as res:
-            status, out = res.status, res.read()
+        with urllib.request.urlopen(r, timeout=STALL) as res:
+            if "text/event-stream" not in (res.headers.get("Content-Type") or ""):
+                return res.status, res.read()     # ответ без потока (так отвечают и на ошибки) — как есть
+            return _assemble(res)
     except urllib.error.HTTPError as e:
-        status, out = e.code, e.read()
-    except (urllib.error.URLError, OSError) as e:
-        log.warning("OpenRouter недоступен: %s", e)
-        return _error(502, f"OpenRouter недоступен с сервера: {getattr(e, 'reason', e)}")
+        return e.code, e.read()
+    except (TimeoutError, ConnectionError, http.client.HTTPException) as e:
+        raise _Broken(str(e) or e.__class__.__name__) from e
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, (TimeoutError, ConnectionError)):
+            raise _Broken(str(e.reason) or e.reason.__class__.__name__) from e
+        raise
+
+
+def _forward(req: dict, body: bytes, referer: str) -> tuple[int, bytes]:
+    """Отправить проверенный запрос в OpenRouter с ключом сервера → (HTTP-код, тело ответа без потока)."""
+    upstream = (os.environ.get("OPENROUTER_BASE_URL", "").strip() or UPSTREAM).rstrip("/")   # как в vision.py
+    payload = json.dumps({**req, "stream": True}, ensure_ascii=False).encode()
+    t0 = time.time()
+    attempt = 0
+    while True:
+        try:
+            status, out = _once(upstream, payload, referer)
+            break
+        except _Broken as e:
+            attempt += 1
+            if attempt > RETRIES or time.time() - t0 > TIMEOUT:
+                log.warning("OpenRouter недоступен: %s (попыток: %d)", e, attempt)
+                return _error(502, f"OpenRouter недоступен с сервера: {e} (попыток: {attempt})")
+            log.warning("OpenRouter: %s — повтор %d из %d", e, attempt, RETRIES)
+            time.sleep(RETRY_PAUSE)
+        except (urllib.error.URLError, OSError) as e:
+            log.warning("OpenRouter недоступен: %s", e)
+            return _error(502, f"OpenRouter недоступен с сервера: {getattr(e, 'reason', e)}")
     cost = tokens = finish = None
     try:
         data = json.loads(out)
@@ -86,9 +175,10 @@ def _forward(req: dict, body: bytes, referer: str) -> tuple[int, bytes]:
     except (ValueError, AttributeError, TypeError, IndexError):
         pass
     # ответ, обрезанный по max_tokens (finish_reason «length»), — частая причина «ответ не в формате JSON»
-    log.info("ИИ через сервер: модель %s, запрос %d КБ, HTTP %d за %.1f с, стоимость $%s, ответ %s ток. из %s, завершение: %s",
+    log.info("ИИ через сервер: модель %s, запрос %d КБ, HTTP %d за %.1f с, стоимость $%s, ответ %s ток. из %s, завершение: %s%s",
              req.get("model"), len(body) // 1024, status, time.time() - t0, cost if cost is not None else "?",
-             tokens if tokens is not None else "?", req.get("max_tokens") or "предела модели", finish or "?")
+             tokens if tokens is not None else "?", req.get("max_tokens") or "предела модели", finish or "?",
+             f", повторов после обрыва: {attempt}" if attempt else "")
     return status, out
 
 

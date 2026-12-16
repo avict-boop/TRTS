@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -249,7 +250,7 @@ def test_openrouter_proxy(site):
     assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "Состав: витамин C"
     assert h["cache-control"] == "no-store" and b"sk-or-v1-test-key" not in body
     sent = FakeOpenRouter.seen[-1]
-    assert sent["path"] == "/api/v1/chat/completions" and sent["auth"] == "Bearer sk-or-v1-test-key" and sent["body"] == req
+    assert sent["path"] == "/api/v1/chat/completions" and sent["auth"] == "Bearer sk-or-v1-test-key" and sent["body"] == {**req, "stream": True}
     for bad, code in ((b"not json", 400), (json.dumps({"model": "m"}).encode(), 400),
                       (json.dumps({**req, "stream": True}).encode(), 400)):
         assert call(site, "/api/openrouter/chat/completions", "POST", bad, {"Cookie": cookie})[0] == code
@@ -385,3 +386,85 @@ def test_site_open_without_password(monkeypatch):
         assert call(port, "/login")[0] == 303
     finally:
         srv.shutdown()
+
+
+# ---------- поток из OpenRouter: зависание и обрыв соединения повторяются ----------
+class FakeStream(BaseHTTPRequestHandler):
+    plan = []                                        # что делать на каждую попытку: ok | stall | reset | error
+    seen = []
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeStream.seen.append(body)
+        mode = FakeStream.plan.pop(0) if FakeStream.plan else "ok"
+        if mode == "reset":
+            self.close_connection = True
+            self.connection.shutdown(2)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        w = self.wfile.write
+        w(b": OPENROUTER PROCESSING\n\n")
+        if mode == "stall":
+            time.sleep(1.5)                          # тишина дольше STALL — соединение «зависло»
+            return
+        if mode == "error":
+            w(b'data: {"error": {"code": 429, "message": "rate limited"}}\n\n')
+            return
+        for part in ({"id": "gen-1", "model": "test/model", "provider": "P", "choices": [{"delta": {"role": "assistant", "content": "Состав: "}}]},
+                     {"id": "gen-1", "choices": [{"delta": {"content": "витамин C"}, "finish_reason": "stop"}]},
+                     {"id": "gen-1", "choices": [], "usage": {"cost": 0.002, "completion_tokens": 5}}):
+            w(b"data: " + json.dumps(part, ensure_ascii=False).encode() + b"\n\n")
+        w(b"data: [DONE]\n\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def stream_or(monkeypatch):
+    monkeypatch.setenv("BAD_PASSWORD_HASH", auth.hash_password(PASSWORD))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test-key")
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeStream)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OPENROUTER_BASE_URL", f"http://127.0.0.1:{fake.server_address[1]}/api/v1")
+    monkeypatch.setattr(aiproxy, "_jobs", {})
+    monkeypatch.setattr(aiproxy, "STALL", 0.5)
+    monkeypatch.setattr(aiproxy, "RETRY_PAUSE", 0)
+    FakeStream.plan, FakeStream.seen = [], []
+    yield
+    fake.shutdown()
+
+
+def test_openrouter_stream_assembled(stream_or):
+    """Ответ берётся потоком, браузер получает обычный цельный ответ: текст, завершение, стоимость, модель."""
+    status, out = aiproxy.chat(_ai_req("S1"))
+    data = json.loads(out)
+    assert status == 200 and data["choices"][0]["message"]["content"] == "Состав: витамин C"
+    assert data["choices"][0]["finish_reason"] == "stop" and data["usage"]["cost"] == 0.002
+    assert data["model"] == "test/model" and data["provider"] == "P" and data["id"] == "gen-1"
+    assert FakeStream.seen[0]["stream"] is True and len(FakeStream.seen) == 1
+
+
+@pytest.mark.parametrize("plan", [["stall"], ["reset"], ["stall", "reset"]])
+def test_openrouter_stream_retry(stream_or, plan):
+    """Зависшее (тишина дольше STALL) или оборванное соединение — запрос повторяется и получает ответ."""
+    FakeStream.plan = list(plan)
+    status, out = aiproxy.chat(_ai_req("S2" + "".join(plan)))
+    assert status == 200 and json.loads(out)["choices"][0]["message"]["content"] == "Состав: витамин C"
+    assert len(FakeStream.seen) == len(plan) + 1
+
+
+def test_openrouter_stream_gives_up(stream_or):
+    FakeStream.plan = ["stall"] * (aiproxy.RETRIES + 1)
+    status, out = aiproxy.chat(_ai_req("S3"))
+    assert status == 502 and "попыток: 3" in json.loads(out)["error"]["message"]
+    assert len(FakeStream.seen) == aiproxy.RETRIES + 1
+
+
+def test_openrouter_stream_error_midway(stream_or):
+    """Ошибка OpenRouter посреди потока — ошибка с её кодом, без повтора (это не обрыв связи)."""
+    FakeStream.plan = ["error"]
+    status, out = aiproxy.chat(_ai_req("S4"))
+    assert status == 429 and json.loads(out)["error"]["message"] == "rate limited" and len(FakeStream.seen) == 1
