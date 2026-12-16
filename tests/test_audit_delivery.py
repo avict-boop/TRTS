@@ -282,6 +282,35 @@ def test_a33_network_loss_restart_no_loss_no_duplicates(zips, env):
 
 
 # ---------------------------------------------------------------- A34
+def test_failed_destination_not_polled_every_minute(env, monkeypatch):
+    """Ключ ещё не добавлен, очередь пуста: обработчик не дёргает GitHub каждую минуту (лимит API — 60 в час),
+    повторная проверка — раз в 15 минут или сразу по «Повторить отправку»; устранённая причина не висит в статусе."""
+    calls = []
+    real = AD.check_destination
+    monkeypatch.setattr(AD, "check_destination", lambda *a, **k: calls.append(1) or real(*a, **k))
+    good = env.tmp / "good.git"
+    shutil.move(str(env.bare), str(good))                       # репозитория нет / ключ не добавлен
+    d = env.delivery()
+    clock = [1_000_000.0]
+    monkeypatch.setattr(AD.time, "time", lambda: clock[0])
+    assert d.process_once() == [] and len(calls) == 1           # сверка за день ждёт — одна проверка, без отправки
+    st = d.status()
+    assert "ключ развёртывания" in st["last_error"] and st["destination"]["ok"] is False
+    for _ in range(10):                                         # десять проходов «раз в минуту»
+        clock[0] += 60
+        d.process_once()
+    assert len(calls) == 1
+    clock[0] += AD.BLOCKED_RECHECK                              # через 15 минут — проверить снова
+    d.process_once()
+    assert len(calls) == 2
+    shutil.move(str(good), str(env.bare))                       # ключ добавлен
+    d.retry()                                                   # «Повторить отправку» — проверка сразу
+    d.process_once()
+    st = d.status()
+    assert len(calls) == 3 and st["destination"]["ok"] is True and st["last_error"] is None and st["last_reconcile_at"]
+    assert "README.md" in env.files()
+
+
 def test_a34_public_wrong_id_revoked_block_before_send(zips, env, tmp_path):
     out, z = zips
     E = out["delivery"]["exports"]

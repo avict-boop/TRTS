@@ -574,7 +574,11 @@ class Delivery:
         if force or not self._access or time.time() - self._access["_t"] > ACCESS_TTL or not self._access["ok"]:
             res = check_destination(self.cfg, self.git, self.store)
             self._access = {**res, "_t": time.time()}
-            self.store.update_state(destination=res)
+            st = self.store.state()
+            upd = {"destination": res}
+            if res["ok"] and st.get("last_error") and st.get("last_error") == (st.get("destination") or {}).get("reason"):
+                upd.update(last_error=None, last_error_at=None)     # причина устранена — прежняя ошибка назначения больше не актуальна
+            self.store.update_state(**upd)
             if not res["ok"]:
                 log.warning("Аудит: назначение не прошло проверку — %s", res["reason"])
         return self._access
@@ -598,6 +602,9 @@ class Delivery:
             items = self.due()
             if not items and not self._reconcile_due():
                 return []
+            if (not items and self._access and not self._access["ok"]
+                    and time.time() - self._access["_t"] < BLOCKED_RECHECK):
+                return []          # ждёт только сверка, а назначение недавно не прошло проверку: не опрашивать GitHub каждую минуту
             acc = self.access(force=any(it["state"] == "blocked" for it in items))
             if not acc["ok"]:          # закрытые данные не уходят, пока назначение не подтверждено
                 for it in items:
