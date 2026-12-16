@@ -5,6 +5,7 @@ import dataclasses
 import datetime
 import json
 import logging
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -815,10 +816,16 @@ class Analyzer:
             # посчитано от другого основания (обычно АУП Решения № 299) — одно замечание на все вещества, см. _report_pct_basis
             self._pct_basis.setdefault((used[1], key), []).append(f"{nutrient['name']} — {_fmt(p)}% → {round_half_up(real):g}%")
             return
+        # оба основания рядом: от чего посчитан % на этикетке и от чего считает программа (и почему) — прежде чем предлагать исправление
+        names = {"basis": "прил. 2 ТР ТС 022", "basis_aup": "АУП по прил. 5 Решения № 299", "basis_child": "потребность детей этого возраста"}
+        why = {"basis": ", для БАД это основание по ТР ТС 022, ст. 4.9, п. 9–10", "basis_aup": "", "basis_child": ", ТР ТС 022, ст. 4.9, п. 9, абз. 2"}
+        others = f" (в справочниках есть: {'; '.join(f'{names[k]} — {_fmt(a)} {unit}' for a, k in other)})" if other else ""
+        on_label = (f"на этикетке {_fmt(p)}% — это расчёт от ≈{_fmt(math.floor(1000 * amount / p + 0.5) / 10)} {unit}, "
+                    f"такого основания в справочниках программы нет{others}") if p > 0 else f"на этикетке {_fmt(p)}% при ненулевом количестве"
         report.findings.append(Finding(
             Level.WARNING, f"label_pct_mismatch:{nutrient['id']}",
-            f"{nutrient['name']}: на этикетке {_fmt(p)}%, а {_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}% "
-            f"{what} ({_fmt(ref)} {unit}). % нужно пересчитать",
+            f"{nutrient['name']}: {on_label}. Программа считает от {_fmt(ref)} {unit} — {what}{why[key]}: "
+            f"{_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}%. % нужно пересчитать или подтвердить документом другое основание",
             ingredient=ing.name, basis=mm[key]))
 
     def _report_pct_basis(self, report) -> None:

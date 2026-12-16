@@ -130,23 +130,27 @@ out.applyRegistry = { counts: rep.counts, codes: rep.findings.map((f) => f.code)
 // ---- проверка текста ИИ: ответ по прежней этикетке не попадает в новую
 (async () => {
   let resolve;
-  const state = { lastProduct: { label_text: "Продукт А: витамин D3 100 мкг." }, RULES: rules, aiText: null, labelTypos: [], aiKey: () => "sk-or-v1-proxy",
+  const state = { lastProduct: { label_text: "Продукт А: витамин D3 100 мкг." }, RULES: rules, aiText: null, aiKey: () => "sk-or-v1-proxy",
     $: () => ({ value: "mock/model" }), refreshFixedBox: () => {}, dbg: () => {}, showError: () => {}, waitIn: () => () => {},
     BadAIExtract: X, BadLabelFix: F, postAINoLimit: () => new Promise((r) => { resolve = r; }),
     curRun: null, auditAI: () => null };   // журнал аудита выключен: эта проверка — о гонке ответов
   const tc = vm.createContext(state);
   vm.runInContext(range(res, "async function runAITextCheck(", "  function refreshFixedBox("), tc);
+  // решение по правке — общая функция приложения (без сверки с СГР: regState нет)
+  Object.assign(state, { regState: null, report: null, aiSgrFor: () => null, AI_VERDICT: {} });
+  vm.runInContext(range(res, "  function typoDecision(", "  /** Сводка решений по правкам корректора"), tc);
+  const accepted = () => vm.runInContext("acceptedTypos().map((t) => t.wrong)", tc);
   const reply = { res: { ok: true, status: 200 }, ms: 1, data: { model: "mock/model", choices: [{ message: { content: JSON.stringify({ typos: [{ wrong: "Продукт", right: "Продукты" }], translation: [], unclear: [] }) } }] } };
   const p = tc.runAITextCheck();
   const newer = { label_text: "Продукт Б: витамин D3 100 мкг." };
-  tc.lastProduct = newer; tc.aiText = null; tc.labelTypos = [];
+  tc.lastProduct = newer; tc.aiText = null;
   resolve(reply); await p;
-  const raced = { aiText: tc.aiText, typos: tc.labelTypos.length };
+  const raced = { aiText: tc.aiText, typos: accepted().length };
   // без смены этикетки ответ применяется; правка числа помечается и в исправленный текст не идёт
   tc.lastProduct = { label_text: "Продукт А: витамин D3 100 мкг." }; tc.aiText = null;
   const amountReply = { ...reply, data: { ...reply.data, choices: [{ message: { content: JSON.stringify({ typos: [{ wrong: "100 мкг", right: "10 мкг" }, { wrong: "Продукт", right: "Продукты" }], translation: [], unclear: [] }) } }] } };
   const p2 = tc.runAITextCheck(); resolve(amountReply); await p2;
-  out.textRace = { raced, applied: { typos: tc.aiText && tc.aiText.data.typos.map((t) => [t.wrong, t.found, t.amount]), labelTypos: tc.labelTypos.map((t) => t.wrong) } };
+  out.textRace = { raced, applied: { typos: tc.aiText && tc.aiText.data.typos.map((t) => [t.wrong, t.found, t.amount]), labelTypos: accepted() } };
 
   // ---- офлайн: ответы сервера (api/…) и version.json — только из сети
   const listeners = {};

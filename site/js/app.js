@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.6";
-  const APP_BUILD = "d7c8c1285116";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.7";
+  const APP_BUILD = "a4dca01cb24f";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -368,6 +368,7 @@
       report: { product: rep.product, verdict: rep.verdict, counts: rep.counts, findings: rep.findings, label_checks: rep.label_checks, nutrients: rep.nutrients,
         ingredients: rep.ingredients, registry_checked: rep.registry_checked ?? null, sgr_label: rep.sgr_label ?? null },
       readiness: o.readiness || null, registry: o.registry || null, ...carried,
+      corrections: typeof correctionSummary === "function" ? correctionSummary() : null,
       permission: { approval: "not_implemented", print_submission: "not_implemented" } });
     auditChecks(run, rep, revId);
     return revId;
@@ -421,7 +422,11 @@
     const ref = run.put(`outputs/ui-${run.meta.revision_id}.json`, { revision_id: run.meta.revision_id, channel: "ui", at: AUD.iso(), template_version: APP_VERSION,
       verdict_title: t(".verdict-title")[0] || null, summary: t(".verdict p")[0] || null, print_status: t(".print-status")[0] || null,
       print_note: t(".print-note .hint")[0] || null, fix_rows: t(".fix-sum li"), label_chips: t(".lc-chip"), doses: t(".doses .dose").slice(0, 60).map((x) => x.replace(/\s+/g, " ")),
-      registry: t(".reg-box").slice(0, 3).map((x) => x.replace(/\s+/g, " ").slice(0, 300)), stale: !!R.querySelector(".stale-note") }, { purpose: "ui_view" });
+      registry: t(".reg-box").slice(0, 3).map((x) => x.replace(/\s+/g, " ").slice(0, 300)), stale: !!R.querySelector(".stale-note"),
+      // что пользователь видел в блоках ИИ: процент/категория, предупреждения и причины снижения, решения по правкам
+      ai_sgr: R.querySelector(".sgr-ai") ? { head: t(".sgr-ai .sgr-head").map((x) => x.replace(/\s+/g, " "))[0] || null,
+        notes: t(".sgr-ai > .sgr-unv").map((x) => x.replace(/\s+/g, " ").slice(0, 400)), cap_reasons: t(".sgr-ai .sgr-unv li") } : null,
+      ai_text: R.querySelector(".lf-ai") ? t(".lf-ai li").slice(0, 60).map((x) => x.replace(/\s+/g, " ").slice(0, 300)) : null }, { purpose: "ui_view" });
     run.add("outputs", { channel: "ui", revision_id: run.meta.revision_id, ref, at: AUD.iso(), regenerated: false });
   }
   /** Выгрузка отчёта (PDF, Word, .md, XLSX, ZIP): байты и SHA-256 — как отданы. */
@@ -2305,7 +2310,7 @@
     // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
     if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
     auditEdits(curRun, product);
-    report = analyzeAIProduct(product, currentAI, curRun); stale = false; labelTypos = []; aiText = null;
+    report = analyzeAIProduct(product, currentAI, curRun); stale = false; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
@@ -2591,12 +2596,13 @@
       const data = BadSgrAI.normalize(parsed.data, { ...args, truncated: parsed.truncated });
       if (call) {
         call.stage("parse", parsed.truncated ? "repaired" : "completed", { truncated: !!parsed.truncated, finish_reason: ch.finish_reason || null });
-        call.stage("normalize", data.conflict ? "warning" : "completed", { overall_model: parsed.data.overall ?? null, overall_after_limits: data.overall ?? null, conflict: data.conflict || null });
-        call.adoption({ raw_data: parsed.data, normalized: data, overall_changed_by_limits: (parsed.data.overall ?? null) !== (data.overall ?? null),
+        call.stage("normalize", data.conflict || data.scoreNote ? "warning" : "completed", { score_model: parsed.data.overall ?? null, score_used: data.overall ?? null,
+          score_note: data.scoreNote || null, level_by_score: data.levelByScore, level_final: data.level, level_capped: data.capped, cap_reasons: data.capReasons, conflict: data.conflict || null });
+        call.adoption({ raw_data: parsed.data, normalized: data, score_rejected: data.overall == null && parsed.data.overall != null, level_capped: data.capped,
           verdict_changed_by_ai: false, note: "оценка ИИ — справочная: итог проверки и замечания от неё не меняются" });
         if (data.conflict && run) run.conflict({ type: "AI_CONTRADICTION", stage: "ai_sgr", left_ref: `${run.ref(call.dir + "/adoption.json")}#/raw_data`, right_ref: `${run.ref(call.dir + "/adoption.json")}#/normalized`,
-          expected_relation: "overall_consistent_with_own_findings", observed: data.conflict, status: "confirmed", impact: { numeric: "none", verdict: "none", readiness: "none", wording: "percent_capped" },
-          context: "процент ИИ ограничен его же выводами", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
+          expected_relation: "overall_consistent_with_own_findings", observed: data.conflict, status: "confirmed", impact: { numeric: "none", verdict: "none", readiness: "none", wording: "category_capped" },
+          context: "категория соответствия снижена по деталям ответа ИИ; процент ИИ записан как есть", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
       }
       if (data.overall == null && !data.sections.length && !data.findings.length) throw new Error("ИИ не дал оценки — повторите");
       next = { st, data, cost, model: (r.data.model || model).split("/").pop() };
@@ -2608,7 +2614,8 @@
     if (!aiSgr || aiSgr.st !== st) { if (call && next.data) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }     // пока ждали — новая проверка
     aiSgr = next; refreshSgrCard(true);
     if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(st),
-      aiSgr: { overall: next.data.overall ?? null, conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
+      aiSgr: { overall: next.data.overall ?? null, score_note: next.data.scoreNote || null, level: next.data.level || null, level_by_score: next.data.levelByScore || null,
+        capped: !!next.data.capped, cap_reasons: next.data.capReasons || [], conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
   }
   /** Перерисовать карточку «Этикетка и СГР» на месте: раскрытые блоки остаются раскрытыми. */
   function refreshSgrCard(done) {
@@ -2650,15 +2657,16 @@
       comp.comment ? el("small", {}, comp.comment) : null].filter(Boolean);
     return el("div", { class: "sgr-ai" }, head,
       el("div", { class: "sgr-head sgr-" + tone },
-        el("div", { class: "sgr-pct" }, x.overall == null ? "—" : `${x.overall}%`),
-        el("div", {}, el("b", {}, x.levelText ? x.levelText.charAt(0).toUpperCase() + x.levelText.slice(1) + " по смыслу" : "Оценка не дана"),
-          el("p", { class: "hint" }, `${ai.model}${ai.cost != null ? `, $${(+ai.cost).toFixed(3)}` : ""}`))),
+        el("div", { class: "sgr-pct", title: "оценка ИИ" }, x.overall == null ? "—" : `${x.overall}%`),
+        el("div", {}, el("b", {}, x.levelText ? x.levelText.charAt(0).toUpperCase() + x.levelText.slice(1) + " по смыслу" : "Не оценено"),
+          el("p", { class: "hint" }, `${x.overall == null ? (x.scoreNote || "ИИ не дал оценку") + " · " : x.capped ? `оценка ИИ ${x.overall}%, категория ограничена · ` : "оценка ИИ · "}${ai.model}${ai.cost != null ? `, $${(+ai.cost).toFixed(3)}` : ""}`))),
       x.summary ? el("p", { class: "sgr-quote" }, x.summary) : null,
       ag.total ? el("p", { class: "hint" }, `Замечания программы (${ag.total}): ИИ подтверждает ${ag.confirmed}, по смыслу не отличие — ${ag.falseAlarm}` +
         (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + ". Отметки — у каждого замечания выше.") : null,
       x.truncated ? el("p", { class: "sgr-unv" }, "Ответ ИИ оборвался — показана только полученная часть. Повторите сверку, чтобы получить полный ответ.") : null,
       x.incomplete && !x.truncated ? el("p", { class: "sgr-unv" }, "ИИ не разобрал разделы или не оценил состав — «полное соответствие» по такому ответу не ставится. Повторите сверку.") : null,
-      x.conflict ? el("p", { class: "sgr-unv" }, `Процент не совпадает с выводами ИИ — ${x.conflict}.`) : null,
+      x.capped ? el("div", { class: "sgr-unv" }, el("p", {}, `ИИ поставил ${x.overall}%, но категория снижена до «${x.levelText}» — процент и категория здесь разные показатели. Причины:`),
+        el("ul", {}, ...x.capReasons.map((r) => el("li", {}, r)))) : null,
       x.unverifiedQuotes ? el("p", { class: "sgr-unv" }, `В ${plural(x.unverifiedQuotes, "разделе", "разделах", "разделах")} ИИ привёл цитату, которой нет в тексте, — эти выводы проверьте особенно внимательно.`) : null,
       fa.length ? el("div", {}, el("p", { class: "reg-sub" }, `Не отличие по смыслу, по мнению ИИ (${fa.length})`),
         list(fa, (f) => li("info", `${f.id}. ${f.text}`, f.comment ? el("small", {}, "ИИ: ", f.comment) : null))) : null,
@@ -2669,7 +2677,10 @@
       opt.length ? el("details", { class: "sgr-minor", "data-k": "ai-opt" }, el("summary", {}, `По желанию — формулировки (${opt.length})`), list(opt, (f) => li("info", f.text))) : null,
       x.sections.length ? el("details", { class: "sgr-det", "data-k": "ai-sec" }, el("summary", {}, `Разделы по мнению ИИ (${x.sections.length})`),
         el("ul", { class: "sgr-rows" }, ...x.sections.map((s) => el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, s.title),
-          ...(s.status === "same" ? [] : [quote("СГР", s.sgr, s.sgrFound), quote("Этикетка", s.label, s.labelFound)]),
+          ...(s.status === "same" && !s.noQuote && !s.numbers && s.sgrFound !== false && s.labelFound !== false ? []
+            : [quote("СГР", s.sgr, s.sgrFound), quote("Этикетка", s.label, s.labelFound)]),
+          s.numbers ? el("small", { class: "sgr-unv" }, `Числа отличаются: СГР «${s.numbers.sgr}», этикетка «${s.numbers.label}» — проверено программой`) : null,
+          s.noQuote ? el("small", { class: "sgr-unv" }, "Нет цитаты из обоих текстов — совпадение не подтверждено") : null,
           s.comment ? el("small", {}, s.comment) : null), el("span", { class: "sgr-chip sgr-" + AI_SEC[s.status][1] }, AI_SEC[s.status][0]))))) : null,
       compRows.length || comp.status !== "differs" ? el("details", { class: "sgr-det", "data-k": "ai-comp" }, el("summary", {}, "Состав по мнению ИИ"),
         el("ul", { class: "sgr-rows" }, el("li", {}, el("div", {}, el("span", { class: "sgr-nm" }, "Состав"), ...compRows),
@@ -2681,11 +2692,14 @@
   function sgrAIFact(st) {
     const ai = aiSgrFor(st), x = ai && ai.data;
     if (!x) return null;
-    return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "оценка не дана", tone: x.level ? SGR_TONE[x.level] : "info",
+    return { overall: x.overall == null ? "—" : `${x.overall}%`, levelText: x.levelText || "не оценено", tone: x.level ? SGR_TONE[x.level] : "info",
+      scoreNote: x.scoreNote || "", capped: !!x.capped, capReasons: x.capReasons || [],
       model: ai.model, summary: x.summary, agreement: x.agreement, unverified: x.unverifiedQuotes, truncated: x.truncated, incomplete: !!x.incomplete, conflict: x.conflict || "",
       falseAlarms: x.findings.filter((f) => f.verdict === "false_alarm"), unsure: x.findings.filter((f) => f.verdict === "unsure"),
       missed: x.missed, must: x.fixes.filter((f) => f.priority === "must").map((f) => f.text), optional: x.fixes.filter((f) => f.priority !== "must").map((f) => f.text),
-      sections: x.sections.filter((s) => s.status !== "same").map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label, comment: s.comment })) };
+      sections: x.sections.filter((s) => s.status !== "same" || s.noQuote || s.numbers).map((s) => ({ title: s.title, status: AI_SEC[s.status][0], sgr: s.sgr, label: s.label,
+        comment: [s.numbers ? `числа отличаются: СГР «${s.numbers.sgr}», этикетка «${s.numbers.label}» (проверено программой)` : "",
+          s.noQuote ? "нет цитаты из обоих текстов — совпадение не подтверждено" : "", s.comment].filter(Boolean).join("; ") })) };
   }
   /** Карточка «Этикетка и СГР»: насколько этикетка совпадает с утверждённой, где расхождения и что поправить. */
   function sgrLabelCard() {
@@ -2791,7 +2805,37 @@
   }
 
   // ---------- проверка этикетки: ✓ / ✗ / ? по каждому требованию, как исправить, исправленный текст ----------
-  let labelTypos = [];                       // опечатки, найденные ИИ (проверка текста)
+  // ---------- правки корректора: решение по каждой ----------
+  /** Решение по правке корректора (проверка текста ИИ) — с учётом текущей сверки с СГР:
+      applied — внесена в черновик (в новом макете не подтверждена); blocked — не внесена: меняет число, единицу или смысл,
+      либо по этому месту сверка с СГР предлагает другое написание (тогда в черновике исходный текст до решения
+      специалиста); not_found — фрагмента нет в тексте. → { code, journal, text, sgr? } */
+  function typoDecision(t) {
+    if (!t.found) return { code: "not_found", journal: "rejected_not_found", text: "фрагмент не найден в тексте — в черновик не внесено, исправьте вручную" };
+    if (t.amount) return { code: "blocked", journal: "manual_only", text: "не внесено: меняется число или единица — сверьте с рецептурой" };
+    if (t.meaning) return { code: "blocked", journal: "manual_only", text: `не внесено: ${t.meaning} — это не опечатка, решает специалист` };
+    const st = regState && regState.report === report && regState.status === "found" ? regState : null, d = st && st.labelDiff;
+    const c = d && d.composition && BadLabelFix.sgrConflict(t, d.composition.rows);
+    if (c) {
+      // то же место в замечаниях сверки с СГР и мнение ИИ о нём — все предложения по месту рядом
+      const k = d.fixes.findIndex((f) => f.text.includes(`«${c.sgr}»`) && f.text.includes(`«${c.label}»`));
+      const ai = k >= 0 && aiSgrFor(st) && aiSgrFor(st).data ? aiSgrFor(st).data.findings.find((x) => x.id === k + 1) : null;
+      return { code: "blocked", journal: "blocked_sgr_conflict", sgr: { ...c, program_fix_id: k >= 0 ? k + 1 : null, ai_verdict: ai ? ai.verdict : null },
+        text: `не внесено: по сверке с СГР здесь «${c.sgr}»${k >= 0 ? ` (замечание программы № ${k + 1}${ai ? `; ${AI_VERDICT[ai.verdict]}` : ""})` : ""}` +
+          " — предложения расходятся, в черновике исходный текст до решения специалиста" };
+    }
+    return { code: "applied", journal: "applied_to_draft", text: "внесено в черновик (в новом макете не проверено)" };
+  }
+  /** Правки корректора, внесённые в черновик. */
+  const acceptedTypos = () => (aiText && aiText.data ? aiText.data.typos.filter((t) => typoDecision(t).code === "applied") : []);
+  /** Сводка решений по правкам корректора — для ревизии журнала (решения зависят и от сверки с СГР). */
+  function correctionSummary() {
+    if (!aiText || !aiText.data) return null;
+    const ds = aiText.data.typos.map((t) => ({ original: t.wrong, proposal: t.right, ...typoDecision(t) }));
+    return { proposed: ds.length, applied: ds.filter((x) => x.code === "applied").length, blocked: ds.filter((x) => x.code === "blocked").length,
+      not_found: ds.filter((x) => x.code === "not_found").length,
+      items: ds.map((x) => ({ original: x.original, proposal: x.proposal, decision: x.journal, reason: x.code === "applied" ? null : x.text, sgr: x.sgr || null })) };
+  }
   const LC_MARK = { fail: "✗", advice: "!", manual: "?", info: "i", ok: "✓" };
   // невыполненное требование к этикетке в итоге — «замечание» (уровень warning), поэтому и здесь «Замечание», а не «Нарушение»
   const LC_LABEL = { fail: "Замечание", advice: "Рекомендация", manual: "Нужно уточнить", info: "Справочно", ok: "Проверено без замечаний" };
@@ -2852,6 +2896,7 @@
     dbg(`=== ИИ: проверка текста v${cfg.version}, модель ${model}, текст ${text.length} символов ===`);
     const run = curRun, call = auditAI(run, "text_corrector", { model, template: "ai_textcheck", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
       expected: "опечатки, перевод, неясные формулировки" });
+    let uiAfter = null;
     try {
       const onWait = waitIn("ai-text-wait");
       let r = await postAINoLimit(key, () => body(true), model, onWait, call);
@@ -2873,27 +2918,29 @@
       // опечатку можно исправить в тексте, только если её фрагмент действительно есть в тексте
       d.typos = (d.typos || []).filter((t) => t && typeof t.wrong === "string" && typeof t.right === "string" && t.wrong && t.right && t.wrong !== t.right)
         .map((t) => ({ ...t, found: text.includes(t.wrong), amount: BadLabelFix.changesAmount(t.wrong, t.right), meaning: BadLabelFix.changesMeaning(t.wrong, t.right) }));
-      // правка, меняющая число, единицу или смысл («не», знак, другое слово), в исправленный текст сама не попадает
-      labelTypos = d.typos.filter((t) => t.found && !t.amount && !t.meaning);
+      // правка, меняющая число, единицу или смысл («не», знак, другое слово), или расходящаяся со сверкой с СГР,
+      // в исправленный текст сама не попадает (typoDecision)
       // ответ оборвался по пределу длины — список замечаний может быть неполным
       const finish = r.data.choices && r.data.choices[0] && r.data.choices[0].finish_reason;
       if (finish === "length") { d.truncated = true; dbg("Проверка текста: ответ ИИ оборвался по пределу длины — замечания могут быть неполными", "warn"); }
       aiText = { data: d, cost, model: (r.data.model || model).split("/").pop() };
       if (call) {
         // фильтр смысла: правка, меняющая число, единицу, «не», знак или слово, в текст не вносится
-        for (const t of d.typos) run.add("corrections", { call_id: call.id, kind: "typo", original: t.wrong, proposal: t.right, found_in_text: t.found,
-          detectors: { amount: t.amount || null, meaning: t.meaning || null }, decision: !t.found ? "rejected_not_found" : t.amount || t.meaning ? "manual_only" : "applied_to_draft",
-          draft_state: !t.found || t.amount || t.meaning ? "unchanged" : "suggested_in_fixed_text", confirmed_in_new_file: "not_applicable" });
+        for (const t of d.typos) { const dec = typoDecision(t); run.add("corrections", { call_id: call.id, kind: "typo", original: t.wrong, proposal: t.right, found_in_text: t.found,
+          detectors: { amount: t.amount || null, meaning: t.meaning || null, sgr_conflict: dec.sgr || null }, decision: dec.journal, reason: dec.code === "applied" ? null : dec.text,
+          draft_state: dec.code === "applied" ? "suggested_in_fixed_text" : "unchanged", confirmed_in_new_file: "not_applicable" }); }
         for (const t of d.typos.filter((x) => x.found && (x.amount || x.meaning))) run.conflict({ type: "UNSAFE_EDIT", stage: "ai_text",
           left_ref: run.ref("corrections.jsonl"), right_ref: null, expected_relation: "spelling_only", observed: `«${t.wrong}» → «${t.right}»: ${t.meaning || t.amount}`,
           status: "confirmed", impact: { numeric: t.amount ? "would_change" : "none", verdict: "none", readiness: "none", wording: "blocked_from_fixed_text" },
           context: "правка не внесена в исправленный текст, показана для ручной проверки", resolution: "blocked", evidence_refs: [run.ref(call.dir + "/A1/request.json")] });
         call.stage("parse", finish === "length" ? "repaired" : "completed", { truncated: !!d.truncated, finish_reason: finish || null });
-        call.adoption({ data: d, accepted_typos: labelTypos.length, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
-          rejected_not_found: d.typos.filter((t) => !t.found).length });
+        const cs = correctionSummary();
+        call.adoption({ data: d, accepted_typos: cs.applied, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
+          blocked_sgr_conflict: cs.items.filter((x) => x.decision === "blocked_sgr_conflict").length, rejected_not_found: cs.not_found });
         call.end("applied");
         auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
-          aiText: { typos: d.typos.length, accepted: labelTypos.length, truncated: !!d.truncated, call_id: call.id } });
+          aiText: { typos: d.typos.length, accepted: cs.applied, truncated: !!d.truncated, call_id: call.id } });
+        uiAfter = run;          // снимок экрана — после перерисовки черновика (ниже)
       }
     } catch (e) {
       if (call) call.end(lastProduct !== forProduct ? "discarded_stale" : "failed", { reason_code: "ERROR", message: e.message });
@@ -2902,6 +2949,7 @@
       aiText = { error: e.message };
     }
     refreshFixedBox();
+    if (uiAfter && uiAfter === curRun) auditUI(uiAfter);   // что увидел пользователь в окончательной ревизии
   }
   function refreshFixedBox() {
     const old = document.querySelector(".lf-box");
@@ -2923,10 +2971,9 @@
     return el("div", { class: "lf-ai" },
       el("p", { class: "lc-title" }, `ИИ: проверка текста — ${n ? `замечаний ${n}` : "замечаний нет"}`,
         el("small", {}, ` (${aiText.model}${aiText.cost != null ? `, $${(+aiText.cost).toFixed(3)}` : ""})`)),
-      d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => el("li", {}, el("del", {}, t.wrong), " → ", el("ins", {}, t.right),
-        t.reason ? ` — ${t.reason}` : "", !t.found ? " (фрагмент не найден в тексте — исправьте вручную)"
-          : t.amount ? " (меняется число или единица — сверьте с рецептурой; в исправленный текст не внесено)"
-          : t.meaning ? ` (${t.meaning} — это не опечатка; в исправленный текст не внесено)` : "")))) : null,
+      d.typos.length ? el("div", {}, el("b", {}, "Опечатки"), el("ul", {}, ...d.typos.map((t) => { const dec = typoDecision(t);
+        return el("li", { class: "typo-" + dec.code }, el("del", {}, t.wrong), " → ", el("ins", {}, t.right), t.reason ? ` — ${t.reason}` : "",
+          el("small", { class: "typo-dec" }, ` (${dec.text})`)); }))) : null,
       d.translation.length ? el("div", {}, el("b", {}, "Перевод"), el("ul", {}, ...d.translation.map((x) => el("li", {}, x))),
         el("p", { class: "lc-basis" }, "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2)")) : null,
       d.unclear.length ? el("div", {}, el("b", {}, "Неясные формулировки"), el("ul", {}, ...d.unclear.map((x) => el("li", {}, x)))) : null,
@@ -2937,7 +2984,7 @@
   /** «Исправленный текст этикетки»: вставки подсвечены, удалённое зачёркнуто; копирование и файл .txt. */
   function fixedLabelBox(r) {
     const src = lastProduct ? lastProduct.label_text : "";
-    const fx = BadLabelFix.build(src, r.label_checks, { ingredients: lastProduct ? lastProduct.ingredients : [], typos: labelTypos });
+    const fx = BadLabelFix.build(src, r.label_checks, { ingredients: lastProduct ? lastProduct.ingredients : [], typos: acceptedTypos() });
     const text = el("div", { class: "lf-text", tabindex: "0", "aria-label": "Черновик исправлений этикетки" },
       ...fx.segments.map((g) => g.t === "ins" ? el("ins", {}, g.s) : g.t === "del" ? el("del", {}, g.s) : document.createTextNode(g.s)));
     // первая правка сразу видна: текст этикетки длинный, вставка может быть внизу
@@ -3138,8 +3185,8 @@
     return null;
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
-    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, labelTypos),
-    textCheck: aiText && aiText.data ? { ...aiText.data, model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
+    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, acceptedTypos()),
+    textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
     if (!currentAI || !currentAI.checks) return [];
@@ -3265,7 +3312,8 @@
           (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
         if (a.truncated) out.push("", "**Внимание:** ответ ИИ оборвался — показана только полученная часть.");
         if (a.incomplete && !a.truncated) out.push("", "**Внимание:** ИИ не разобрал разделы или не оценил состав — полное соответствие по такому ответу не ставится.");
-        if (a.conflict) out.push("", `**Внимание:** процент не совпадает с выводами ИИ — ${a.conflict}.`);
+        if (a.scoreNote) out.push("", `**Не оценено:** ${a.scoreNote}.`);
+        if (a.conflict) out.push("", `**Внимание:** категория ограничена программой — ${a.conflict}.`);
         if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
         if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
         if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
@@ -3276,14 +3324,14 @@
         out.push("", "_Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист._");
       }
     }
-    const fx = fixedFor(report, lastProduct, labelTypos);
+    const fx = fixedFor(report, lastProduct, acceptedTypos());
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
     if (fx && fx.manual.length) out.push("", "### Нужны данные или решение специалиста", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
     if (aiText && aiText.data) {
       const d = aiText.data;
       out.push("", "## Проверка текста ИИ", "");
-      if (d.typos.length) out.push("**Опечатки:**", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""}`), "");
+      if (d.typos.length) out.push("**Опечатки** (источник — корректор ИИ; решение по каждой):", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""} — _${typoDecision(t).text}_`), "");
       if (d.translation.length) out.push("**Перевод:**", ...d.translation.map((x) => `- ${x}`), "");
       if (d.unclear.length) out.push("**Неясные формулировки:**", ...d.unclear.map((x) => `- ${x}`), "");
       if (!d.typos.length && !d.translation.length && !d.unclear.length) out.push("Замечаний нет.");

@@ -106,7 +106,8 @@
           (ag.unsure ? `, не уверен — ${ag.unsure}` : "") + (ag.unrated ? `, без ответа — ${ag.unrated}` : "") + "._");
         if (a.truncated) out.push("", "**Внимание:** ответ ИИ оборвался — показана только полученная часть.");
         if (a.incomplete && !a.truncated) out.push("", "**Внимание:** ИИ не разобрал разделы или не оценил состав — полное соответствие по такому ответу не ставится.");
-        if (a.conflict) out.push("", `**Внимание:** процент не совпадает с выводами ИИ — ${a.conflict}.`);
+        if (a.scoreNote) out.push("", `**Не оценено:** ${a.scoreNote}.`);
+        if (a.conflict) out.push("", `**Внимание:** категория ограничена программой — ${a.conflict}.`);
         if (a.unverified) out.push("", `**Внимание:** в части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`);
         if (a.falseAlarms.length) out.push("", "**Не отличие по смыслу, по мнению ИИ:**", "", ...num(a.falseAlarms.map((f) => `${f.text}${f.comment ? `  \n   _ИИ: ${f.comment}_` : ""}`)));
         if (a.missed.length) out.push("", "**Отличия, которых нет в замечаниях программы:**", "", ...num(a.missed));
@@ -117,14 +118,14 @@
         out.push("", "_Мнение ИИ — подсказка: модель может ошибаться. Решение о расхождениях принимает специалист._");
       }
     }
-    const fx = fixedFor(report, lastProduct, labelTypos);
+    const fx = fixedFor(report, lastProduct, acceptedTypos());
     if (fx && fx.edits) out.push("", "## Черновик исправлений этикетки", "", "_**жирным** — добавить на этикетку, ~~зачёркнуто~~ — убрать_", "",
       fx.segments.map((g) => g.t === "ins" ? g.s.split("\n").map((x) => (x ? `**${x}**` : x)).join("\n") : g.t === "del" ? `~~${g.s}~~` : g.s).join(""));
     if (fx && fx.manual.length) out.push("", "### Нужны данные или решение специалиста", "", ...fx.manual.map((x) => `- **${x.title}:** ${x.message}${x.fix ? ` _Исправление: ${x.fix}_` : ""}`));
     if (aiText && aiText.data) {
       const d = aiText.data;
       out.push("", "## Проверка текста ИИ", "");
-      if (d.typos.length) out.push("**Опечатки:**", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""}`), "");
+      if (d.typos.length) out.push("**Опечатки** (источник — корректор ИИ; решение по каждой):", ...d.typos.map((t) => `- ~~${t.wrong}~~ → **${t.right}**${t.reason ? ` — ${t.reason}` : ""} — _${typoDecision(t).text}_`), "");
       if (d.translation.length) out.push("**Перевод:**", ...d.translation.map((x) => `- ${x}`), "");
       if (d.unclear.length) out.push("**Неясные формулировки:**", ...d.unclear.map((x) => `- ${x}`), "");
       if (!d.typos.length && !d.translation.length && !d.unclear.length) out.push("Замечаний нет.");

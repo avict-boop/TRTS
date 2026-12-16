@@ -362,7 +362,7 @@
     // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
     if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
     auditEdits(curRun, product);
-    report = analyzeAIProduct(product, currentAI, curRun); stale = false; labelTypos = []; aiText = null;
+    report = analyzeAIProduct(product, currentAI, curRun); stale = false; aiText = null;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,

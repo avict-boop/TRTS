@@ -468,6 +468,7 @@ class Delivery:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._finalizing: str | None = None           # выгрузка, чей индекс публикуется сейчас (в очереди — уже как проверенная)
+        self._fresh = False                           # в этом проходе в хранилище записаны новые данные
 
     # ----- приём -----
     def submit(self, data: bytes, filename: str | None = None) -> tuple[int, dict]:
@@ -624,11 +625,18 @@ class Delivery:
                     done.append({"export_id": it["export_id"], "state": it["state"], "error": acc["reason"]})
                 self.store.update_state(last_error=acc["reason"], last_error_at=now_iso())
                 return done
+            self._fresh = False
             for it in items:
                 done.append(self._deliver(it))
             if self._reconcile_due():
                 with contextlib.suppress(DeliveryError):
-                    self._reconcile(datetime.now(timezone.utc).date() - timedelta(days=1))
+                    self._reconcile(datetime.now(timezone.utc).date() - timedelta(days=1), closed=True)
+            if self._fresh:
+                # сверка журнала запусков за сегодня — после новой доставки; сверка и индекс одним коммитом:
+                # время сверки в индексе не раньше последней доставки
+                with contextlib.suppress(DeliveryError):
+                    self._reconcile(datetime.now(timezone.utc).date(), publish=False)
+                    self._write_index(self.store.records(), extra=("reconciliation",))
         return done
 
     def _deliver(self, it: dict) -> dict:
@@ -644,6 +652,7 @@ class Delivery:
             entries = _entries(data)
             files, base, in_git = self._write_export(it, data, entries)
             data_commit = self._publish(f"Аудит: выгрузка {eid} (запусков: {len(it.get('run_ids') or [])})", [base], init=True)
+            new_data = data_commit is not None          # новые данные в хранилище (не повторное подтверждение уже записанного)
             self._set(it, "verifying")
             head = self.git.readback()
             bad = []
@@ -676,6 +685,7 @@ class Delivery:
                 upd.update(last_error=None, last_error_at=None)      # нерешённых проблем нет — прежняя ошибка не актуальна
             self.store.update_state(**upd)
             log.info("Аудит: выгрузка %s доставлена и проверена (%s)", eid, base)
+            self._fresh = self._fresh or bool(new_data)
             return {"export_id": eid, "state": "verified", "error": None}
         except DeliveryError as e:
             msg = str(e)
@@ -837,7 +847,14 @@ class Delivery:
 
     @staticmethod
     def _flags(recs: dict) -> None:
-        """Признаки последней и окончательной ревизии запуска (по доставленным записям)."""
+        """Признаки записи (по доставленным записям) — раздельно, чтобы повторы одной ревизии в нескольких выгрузках
+        не считались несколько раз:
+        • is_latest_revision — старшая ревизия запуска (у всех её копий);
+        • process_state — terminal (запуск завершён: succeeded/partial/failed/cancelled/interrupted) или in_progress;
+        • is_final_revision — старшая ревизия завершённого запуска, не снимок пакета (у всех её копий);
+        • has_conclusion — в ревизии есть итог программы, и запуск не отменён и не сорван;
+        • is_canonical — одна копия на запуск: старшая ревизия, основная роль, затем последняя доставка;
+        • is_final — окончательная ревизия в канонической копии: ровно одна запись на завершённый запуск."""
         rn = lambda r: int(str(r.get("revision_id") or "V0")[1:].split(".")[0] or 0)
         by: dict[str, list] = {}
         for r in recs.values():
@@ -845,11 +862,18 @@ class Delivery:
                 by.setdefault(r["run_id"], []).append(r)
         for lst in by.values():
             top = max(rn(r) for r in lst)
+            canon = max((r for r in lst if rn(r) == top),
+                        key=lambda r: (r.get("snapshot_mode") != "snapshot", r.get("role") == "primary", r.get("delivered_at") or "", r.get("export_id") or ""))
             for r in lst:
+                st = r.get("run_status")
                 r["is_latest_revision"] = rn(r) == top
-                r["is_final"] = r["is_latest_revision"] and r.get("run_status") not in ("running", "queued") and r.get("snapshot_mode") != "snapshot"
+                r["process_state"] = "in_progress" if st in ("running", "queued") else "terminal"
+                r["is_final_revision"] = r["is_latest_revision"] and r["process_state"] == "terminal" and r.get("snapshot_mode") != "snapshot"
+                r["has_conclusion"] = bool(r.get("verdict")) and st not in ("cancelled", "failed", "interrupted")
+                r["is_canonical"] = r is canon
+                r["is_final"] = r["is_final_revision"] and r["is_canonical"]
 
-    def _write_index(self, recs: dict) -> None:
+    def _write_index(self, recs: dict, extra: tuple = ()) -> None:
         w = self.git.work
         live = [r for r in recs.values() if r.get("started_at")]
         days: dict[str, list] = {}
@@ -900,13 +924,22 @@ class Delivery:
             "months": [{"month": k, "path": f"index/{k[:4]}/{k[5:]}/index.json", "unique_runs": len(v["runs"]), "unique_revisions": len(v["revisions"])}
                        for k, v in sorted(months.items())],
             "recent": [{k: r.get(k) for k in ("run_id", "revision_id", "export_id", "started_at", "run_status", "verdict", "delivery_status", "delivery_path",
-                                               "is_final")} for r in sorted(live, key=lambda r: r.get("delivered_at") or r.get("updated_at") or "")[-50:]],
+                                               "is_final", "is_final_revision", "is_canonical", "has_conclusion", "process_state")}
+                       for r in sorted(live, key=lambda r: r.get("delivered_at") or r.get("updated_at") or "")[-50:]],
+            "runs_summary": {
+                "unique_runs": len({r["run_id"] for r in verified if r.get("run_id")}),
+                "final": sum(1 for r in verified if r.get("is_final")),
+                "with_conclusion": sum(1 for r in verified if r.get("is_final") and r.get("has_conclusion")),
+                "in_progress": len({r["run_id"] for r in verified if r.get("is_canonical") and r.get("process_state") == "in_progress"}),
+                "note": "по одной канонической записи на запуск (is_canonical); повторы ревизии в нескольких выгрузках не считаются",
+            },
             "gaps": [{"run_id": r.get("run_id"), "export_id": r.get("export_id"), "delivery_status": r.get("delivery_status"), "reason": r.get("delivery_error")}
                      for r in live if r.get("delivery_status") != "verified"],
             "queue": {s: sum(1 for it in items if it["state"] == s) for s in STATES},
             "oldest_pending_at": min((it["received_at"] for it in items if it["state"] in ("queued", "retry_wait", "uploading", "verifying")), default=None),
             "last_success_at": max([st.get("last_success_at") or ""] + [r.get("delivered_at") or "" for r in verified]) or None,
             "last_reconcile_at": st.get("last_reconcile_at"),
+            "last_reconcile_day": st.get("last_reconcile_day"),
             "capture_policy": self.cfg.capture, "export_profiles": list(self.cfg.profiles),
             "auditor_access": st.get("auditor_access") or {"status": "untested", "note": "доступ подключения ChatGPT проверяет владелец (A38)"},
             "freshness_note": "индекс обновляется после каждой проверенной доставки; устаревший индекс не означает отсутствия запусков — см. last_success_at и queue",
@@ -916,7 +949,7 @@ class Delivery:
         if not (w / "README.md").exists() or (w / "README.md").read_text("utf-8") != readme(self.cfg):
             (w / "README.md").write_text(readme(self.cfg), "utf-8")
         written += ["index/latest.json", "README.md"]
-        self._publish("Аудит: индекс", ["index", "README.md"])
+        self._publish("Аудит: индекс", ["index", "README.md", *extra])
         self.git.readback()
         for rel in ("index/latest.json",):
             if self.git.read_remote(rel) != (w / rel).read_bytes():
@@ -924,8 +957,14 @@ class Delivery:
 
     # ----- сверка -----
     def _reconcile_due(self) -> bool:
-        last = self.store.state().get("last_reconcile_at")
-        return not last or last[:10] < now_iso()[:10]
+        """Пора окончательно сверить вчерашний день (закрытый день сверяется один раз, после его окончания; сверки за
+        сегодня после доставок его не заменяют)."""
+        st = self.store.state()
+        closed = st.get("last_closed_day")
+        if not closed and st.get("last_reconcile_at"):     # прежнее состояние: сверка в день T закрывала день T−1
+            closed = (datetime.strptime(st["last_reconcile_at"][:10], "%Y-%m-%d").date() - timedelta(days=1)).isoformat()
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        return not closed or closed < yesterday
 
     def reconcile(self, day=None) -> dict:
         with self.store.git_lock():
@@ -933,9 +972,10 @@ class Delivery:
             if not acc["ok"]:
                 raise DeliveryError(acc["reason"], "blocked")
             self._prepare()
-            return self._reconcile(day or datetime.now(timezone.utc).date())
+            today = datetime.now(timezone.utc).date()
+            return self._reconcile(day or today, closed=bool(day) and day < today)
 
-    def _reconcile(self, day) -> dict:
+    def _reconcile(self, day, closed: bool = False, publish: bool = True) -> dict:
         """Журнал запусков ↔ доставленные копии (прочитанные из хранилища заново). Повреждённая копия — в очередь на восстановление."""
         dstr = day.isoformat() if hasattr(day, "isoformat") else str(day)
         self._prepare()
@@ -989,8 +1029,9 @@ class Delivery:
         p = self.git.work / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8")
-        self._publish(f"Аудит: сверка за {dstr}", ["reconciliation"])
-        self.store.update_state(last_reconcile_at=now_iso())
+        if publish:
+            self._publish(f"Аудит: сверка за {dstr}", ["reconciliation"])
+        self.store.update_state(last_reconcile_at=now_iso(), last_reconcile_day=dstr, **({"last_closed_day": dstr} if closed else {}))
         if damaged:
             self.store.wake.set()
         return doc
@@ -1012,6 +1053,19 @@ class Delivery:
                 log.exception("Аудит: сбой обработчика очереди")
             self.store.wake.wait(60)
             self.store.wake.clear()
+
+    def reindex(self) -> dict:
+        """Пересчитать признаки записей и переписать индекс (после смены правил индекса), без новых доставок."""
+        with self.store.git_lock():
+            acc = self.access(force=True)
+            if not acc["ok"]:
+                raise DeliveryError(acc["reason"], "blocked")
+            self._prepare()
+            recs = self.store.records()
+            self._flags(recs)
+            self.store.save_records(recs)
+            self._write_index(recs)
+            return {"records": len(recs), "final": sum(1 for r in recs.values() if r.get("is_final"))}
 
     def set_auditor_access(self, status: str, note: str | None = None) -> dict:
         if status not in AUDITOR_ACCESS:
@@ -1057,7 +1111,10 @@ def readme(cfg: Config) -> str:
 3. `index/YYYY/MM/DD/NNNN.jsonl` — записи по дате начала проверки (UTC): одна строка — один запуск в одной ревизии одной выгрузки.
    Поля: run_id, revision_id, export_id, статусы (run_status, assessment, print_status, registry_state), счётчики,
    полнота, `delivery_path`, `manifest_path`, `summary_path`, `run_path`, `archive_path`, `archive_sha256`;
-   пустые значения объяснены в `null_reasons`. `is_latest_revision` / `is_final` — последняя и окончательная ревизия.
+   пустые значения объяснены в `null_reasons`. Признаки раздельно: `is_latest_revision` — старшая ревизия запуска
+   (у всех её копий); `process_state` — terminal / in_progress; `is_final_revision` — старшая ревизия завершённого запуска;
+   `has_conclusion` — есть итог программы (не отмена и не сбой); `is_canonical` — одна копия на запуск;
+   `is_final` — окончательная ревизия в канонической копии (одна запись на запуск). Для подсчётов — `is_canonical`.
 4. `index/YYYY/MM/updates.jsonl` — те же записи по дате доставки (поздние ответы реестра, правки).
 5. `exports/YYYY/MM/DD/{{export_id}}/` — `delivery.json` (хеш архива, перечень файлов с SHA-256), `archive.zip`
    (тот же архив, что скачивается в программе), `manifest.json`, `01_SUMMARY_RU.md`, `coverage.json`, `conflicts.jsonl`,
@@ -1101,6 +1158,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("retry", help="повторить всё заблокированное и ожидающее")
     sub.add_parser("process", help="выполнить один проход очереди сейчас")
     sub.add_parser("access-check", help="проверить назначение (приватность, ключ, корневой коммит)")
+    sub.add_parser("reindex", help="пересчитать признаки записей и переписать индекс без новых доставок")
     r = sub.add_parser("reconcile", help="сверка журнала с хранилищем за день (по умолчанию — сегодня, UTC)")
     r.add_argument("day", nargs="?")
     e = sub.add_parser("export", help="архив запуска (те же байты, что в хранилище)")
@@ -1134,6 +1192,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         Path(args.output).write_bytes(got[0])
         print(f"{args.output}: {got[1]}, SHA-256 {sha256(got[0])}")
+    elif args.cmd == "reindex":
+        print(json.dumps(d.reindex(), ensure_ascii=False))
     elif args.cmd == "auditor-access":
         print(json.dumps(d.set_auditor_access(args.status, args.note), ensure_ascii=False))
     return 0

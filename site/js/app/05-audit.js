@@ -275,6 +275,7 @@
       report: { product: rep.product, verdict: rep.verdict, counts: rep.counts, findings: rep.findings, label_checks: rep.label_checks, nutrients: rep.nutrients,
         ingredients: rep.ingredients, registry_checked: rep.registry_checked ?? null, sgr_label: rep.sgr_label ?? null },
       readiness: o.readiness || null, registry: o.registry || null, ...carried,
+      corrections: typeof correctionSummary === "function" ? correctionSummary() : null,
       permission: { approval: "not_implemented", print_submission: "not_implemented" } });
     auditChecks(run, rep, revId);
     return revId;
@@ -328,7 +329,11 @@
     const ref = run.put(`outputs/ui-${run.meta.revision_id}.json`, { revision_id: run.meta.revision_id, channel: "ui", at: AUD.iso(), template_version: APP_VERSION,
       verdict_title: t(".verdict-title")[0] || null, summary: t(".verdict p")[0] || null, print_status: t(".print-status")[0] || null,
       print_note: t(".print-note .hint")[0] || null, fix_rows: t(".fix-sum li"), label_chips: t(".lc-chip"), doses: t(".doses .dose").slice(0, 60).map((x) => x.replace(/\s+/g, " ")),
-      registry: t(".reg-box").slice(0, 3).map((x) => x.replace(/\s+/g, " ").slice(0, 300)), stale: !!R.querySelector(".stale-note") }, { purpose: "ui_view" });
+      registry: t(".reg-box").slice(0, 3).map((x) => x.replace(/\s+/g, " ").slice(0, 300)), stale: !!R.querySelector(".stale-note"),
+      // что пользователь видел в блоках ИИ: процент/категория, предупреждения и причины снижения, решения по правкам
+      ai_sgr: R.querySelector(".sgr-ai") ? { head: t(".sgr-ai .sgr-head").map((x) => x.replace(/\s+/g, " "))[0] || null,
+        notes: t(".sgr-ai > .sgr-unv").map((x) => x.replace(/\s+/g, " ").slice(0, 400)), cap_reasons: t(".sgr-ai .sgr-unv li") } : null,
+      ai_text: R.querySelector(".lf-ai") ? t(".lf-ai li").slice(0, 60).map((x) => x.replace(/\s+/g, " ").slice(0, 300)) : null }, { purpose: "ui_view" });
     run.add("outputs", { channel: "ui", revision_id: run.meta.revision_id, ref, at: AUD.iso(), regenerated: false });
   }
   /** Выгрузка отчёта (PDF, Word, .md, XLSX, ZIP): байты и SHA-256 — как отданы. */

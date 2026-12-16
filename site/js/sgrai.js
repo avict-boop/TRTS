@@ -138,22 +138,84 @@
     }
     return false;
   }
+  /** Оценка ИИ: целое 0–100 — число или строка из цифр («73.6» → 74). null, пустая строка, не число, вне 0–100 —
+      «не оценено» с причиной (не 0%: отсутствие оценки — не «существенно отличается»). */
+  function score(x) {
+    if (x == null || (typeof x === "string" && !x.trim())) return { value: null, note: "ИИ не дал числовую оценку" };
+    let v = null;
+    if (typeof x === "number") v = x;
+    else if (typeof x === "string" && /^\s*\d{1,3}(?:[.,]\d+)?\s*%?\s*$/.test(x)) v = parseFloat(x.replace(",", "."));
+    else return { value: null, note: `оценка ИИ не число (${String(JSON.stringify(x)).slice(0, 40)})` };
+    if (!Number.isFinite(v) || v < 0 || v > 100) return { value: null, note: `оценка ИИ вне диапазона 0–100 (${String(x).slice(0, 20)})` };
+    return { value: Math.round(v), note: "" };
+  }
+
+  // ---------- числа в цитатах ----------
+  // ИИ может назвать раздел «совпадает», хотя в цитатах разные числа («24 месяца» и «12 месяцев»), — это проверяет код.
+  // Единицы приводятся к одной (2 года = 24 месяца ≈ 730 дней; 1 г = 1000 мг); сравниваются значения одной величины,
+  // найденные в обеих цитатах. Расхождение — когда у каждой цитаты есть значение, которого нет в другой
+  // (цитата, перечисляющая больше значений, не противоречит более короткой).
+  const UNITS = [
+    [/^(?:лет|год|года|годов|years?)$/u, "time", 365.25], [/^(?:мес|месяц|месяца|месяцев|months?)$/u, "time", 30.4375],
+    [/^(?:недел[яиюь]|недели|недель|weeks?)$/u, "time", 7], [/^(?:сут|сутки|суток|дн|день|дня|дней|days?)$/u, "time", 1],
+    [/^(?:кг|kg)$/u, "mass", 1e6], [/^(?:г|гр|g)$/u, "mass", 1000], [/^(?:мг|mg)$/u, "mass", 1], [/^(?:мкг|mcg|µg|μg|ug)$/u, "mass", 0.001],
+    [/^(?:л|l)$/u, "volume", 1000], [/^(?:мл|ml)$/u, "volume", 1], [/^(?:ме|iu)$/u, "iu", 1], [/^%$/u, "pct", 1],
+    [/^(?:°[cс]?|градус(?:а|ов)?)$/u, "temp", 1],
+  ];
+  const DIM_RU = { time: "срок", mass: "масса", volume: "объём", iu: "МЕ", pct: "процент", temp: "температура" };
+  const NUM = "[+\\-−]?\\d+(?:[.,]\\d+)?";
+  const QTY = new RegExp(`(${NUM})(?:\\s*(?:-|–|—|до)\\s*(${NUM}))?\\s*(?:\\([^)]{1,20}\\)\\s*)?(°\\s*[cс]|°|%|[a-zа-яµμ]+)`, "gu");
+  /** Значения с единицами из цитаты: [{ dim, v, raw }]; диапазон «2–25 °С» — оба конца. */
+  function quantities(text) {
+    const out = [], t = String(text || "").toLowerCase().replace(/ё/g, "е");
+    for (const m of t.matchAll(QTY)) {
+      const unit = m[3].replace(/\s+/g, "").replace(/\.$/, "");
+      const u = UNITS.find(([re]) => re.test(unit));
+      if (!u) continue;
+      for (const n of [m[1], m[2]].filter(Boolean)) {
+        let v = parseFloat(n.replace("−", "-").replace(",", "."));
+        if (u[1] !== "temp") v = Math.abs(v);      // знак важен только у температуры
+        out.push({ dim: u[1], v: v * u[2], raw: m[0].trim() });
+      }
+    }
+    return out;
+  }
+  const close = (a, b) => Math.abs(a - b) <= 0.015 * Math.max(Math.abs(a), Math.abs(b)) + 1e-9;
+  /** Противоречат ли числа двух цитат: { dim, sgr, label } — первое расхождение, или null. */
+  function numbersDiffer(sgr, label) {
+    const A = quantities(sgr), B = quantities(label);
+    for (const dim of new Set(A.map((x) => x.dim))) {
+      const a = A.filter((x) => x.dim === dim), b = B.filter((x) => x.dim === dim);
+      if (!b.length) continue;
+      const onlyA = a.filter((x) => !b.some((y) => close(x.v, y.v))), onlyB = b.filter((y) => !a.some((x) => close(x.v, y.v)));
+      if (onlyA.length && onlyB.length) return { dim, sgr: onlyA[0].raw, label: onlyB[0].raw };
+    }
+    return null;
+  }
   const str = (x) => (typeof x === "string" ? x.trim() : x == null ? "" : String(x).trim());
   const strs = (xs) => (Array.isArray(xs) ? xs.map(str).filter(Boolean) : []);
   const pick = (x, list, def) => (list.includes(x) ? x : def);
+  const VERDICT_RU = { confirmed: "подтверждает", false_alarm: "не отличие", unsure: "не уверен" };
+  const nums = (ids) => ids.join(", ");
+  // разделы, где ИИ называет тексты равнозначными, — у них должны быть цитаты из обоих текстов (доказательство)
+  const EQUAL_SEC = ["same", "wording"];
 
   /** Ответ модели → проверенный итог. Неизвестные значения отбрасываются, цитаты сверяются с текстами,
       вердикты привязываются к замечаниям программы по номеру. */
   function normalize(data, { record, labelText, diff, truncated = false }) {
     const t = texts(record, labelText);
     const fixes = (diff && diff.fixes) || [];
-    const n = Number(data && data.overall);
-    const overall = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+    const sc = score(data && data.overall), overall = sc.value;
     const lv = overall == null ? null : LEVELS.find(([min]) => overall >= min);
     const sections = (Array.isArray(data && data.sections) ? data.sections : []).filter((s) => s && str(s.title)).map((s) => {
-      const sgr = str(s.sgr), label = str(s.label);
-      return { title: str(s.title), status: pick(s.status, SECTION_STATUS, "differs"), sgr, label, comment: str(s.comment),
-        sgrFound: quoteFound(sgr, t.sgr), labelFound: quoteFound(label, t.label) };
+      const sgr = str(s.sgr), label = str(s.label), status = pick(s.status, SECTION_STATUS, "differs");
+      const eq = EQUAL_SEC.includes(status);
+      return { title: str(s.title), status, sgr, label, comment: str(s.comment),
+        sgrFound: quoteFound(sgr, t.sgr), labelFound: quoteFound(label, t.label),
+        // «совпадает» без цитаты из какого-либо текста — совпадение не доказано
+        noQuote: eq && (!sgr || !label),
+        // «совпадает», а числа в цитатах разные (срок, доза, температура) — проверено кодом
+        numbers: eq && sgr && label ? numbersDiffer(sgr, label) : null };
     });
     const c = (data && data.composition) || {};
     const composition = {
@@ -162,39 +224,67 @@
       different: (Array.isArray(c.different) ? c.different : []).filter((x) => x && (str(x.sgr) || str(x.label)))
         .map((x) => ({ sgr: str(x.sgr), label: str(x.label), comment: str(x.comment) })),
     };
-    // вердикт по каждому замечанию программы — по номеру; повтор номера — первый ответ
-    const verdicts = new Map();
+    // вердикт по каждому замечанию программы — по номеру. Повторы номера сводятся независимо от порядка:
+    // одинаковые — один ответ; разные — «не уверен» с отметкой противоречия (решает специалист)
+    const answers = new Map();
     for (const v of Array.isArray(data && data.program_findings) ? data.program_findings : []) {
       const id = Number(v && v.id);
-      if (!Number.isInteger(id) || id < 1 || id > fixes.length || verdicts.has(id)) continue;
-      verdicts.set(id, { id, verdict: pick(v.verdict, VERDICT, "unsure"), comment: str(v.comment), text: fixes[id - 1].text, level: fixes[id - 1].level });
+      if (!Number.isInteger(id) || id < 1 || id > fixes.length) continue;
+      if (!answers.has(id)) answers.set(id, []);
+      answers.get(id).push({ verdict: pick(v.verdict, VERDICT, "unsure"), comment: str(v.comment) });
     }
-    const findings = [...verdicts.values()].sort((a, b) => a.id - b.id);
+    const findings = [...answers].map(([id, vs]) => {
+      const kinds = [...new Set(vs.map((x) => x.verdict))], contradictory = kinds.length > 1;
+      return { id, verdict: contradictory ? "unsure" : kinds[0],
+        comment: contradictory ? `ИИ ответил по этому замечанию по-разному (${kinds.map((k) => VERDICT_RU[k]).join(" и ")}) — решает специалист`
+          : vs.map((x) => x.comment).find(Boolean) || "",
+        text: fixes[id - 1].text, level: fixes[id - 1].level, contradictory };
+    }).sort((a, b) => a.id - b.id);
     const count = (k) => findings.filter((f) => f.verdict === k).length;
     const unverified = sections.filter((s) => s.sgrFound === false || s.labelFound === false).length;
-    // «полностью соответствует» — только по полному ответу: не оборван, есть разбор по разделам и оценка состава,
-    // все цитаты найдены, все замечания программы оценены и ни одно обязательное не подтверждено
     const assessed = sections.length > 0 && SECTION_STATUS.includes(c.status);
-    const blocked = truncated || !assessed || unverified > 0 || findings.length < fixes.length
-      || findings.some((f) => f.verdict === "confirmed" && f.level === "warning");
-    // оценка не может противоречить деталям ответа: состав отличается (доза, вещество) — не выше «частично»;
-    // раздел отличается или отсутствует, есть обязательная правка — не выше «в основном»
     const fixList = (Array.isArray(data && data.fixes) ? data.fixes : []).filter((f) => f && str(f.text));
-    const conflict = [];
+    // Почему не «полностью соответствует» — каждая причина отдельно. «Полностью» — только по полному ответу без
+    // нерешённых вопросов: не оборван, разделы и состав разобраны, у равнозначных разделов есть цитаты из обоих текстов
+    // и числа в них совпадают, все цитаты найдены, каждое замечание программы оценено одним ответом, по обязательным
+    // замечаниям нет подтверждений, сомнений и отклонений (снять обязательное замечание может только специалист).
+    const why = [];
+    if (truncated) why.push("ответ ИИ оборвался");
+    if (!assessed) why.push("ИИ не разобрал разделы или не оценил состав");
+    if (unverified) why.push(`цитаты ИИ не найдены в текстах (разделов: ${unverified})`);
+    const noQuote = sections.filter((s) => s.noQuote);
+    if (noQuote.length) why.push(`совпадение не подтверждено цитатами из обоих текстов: ${noQuote.map((s) => s.title).slice(0, 4).join(", ")}`);
+    const numSecs = sections.filter((s) => s.numbers);
+    if (numSecs.length) why.push(`числа в цитатах отличаются, хотя ИИ считает раздел равнозначным: ${numSecs.slice(0, 3)
+      .map((s) => `${s.title} — СГР «${s.numbers.sgr}», этикетка «${s.numbers.label}»`).join("; ")}`);
+    const unrated = fixes.map((_, i) => i + 1).filter((id) => !answers.has(id));
+    if (unrated.length) why.push(`ИИ не ответил по замечаниям программы № ${nums(unrated)}`);
+    const contra = findings.filter((f) => f.contradictory).map((f) => f.id);
+    if (contra.length) why.push(`противоречивые ответы ИИ по замечаниям № ${nums(contra)}`);
+    const must = (k) => findings.filter((f) => f.level === "warning" && f.verdict === k && !f.contradictory).map((f) => f.id);
+    if (must("confirmed").length) why.push(`ИИ подтверждает обязательные замечания программы № ${nums(must("confirmed"))}`);
+    if (must("unsure").length) why.push(`ИИ не уверен по обязательным замечаниям программы № ${nums(must("unsure"))}`);
+    if (must("false_alarm").length) why.push(`ИИ считает ложными обязательные замечания программы № ${nums(must("false_alarm"))} — снять их может только специалист`);
     // статус состава — как ответил ИИ (нет статуса — состав не оценён: это «неполный ответ», а не расхождение)
-    if (["differs", "missing"].includes(c.status) || composition.different.length || composition.missing.length || composition.extra.length)
-      conflict.push("состав в записи СГР и на этикетке отличается");
-    else if (c.status === "not_in_registry") conflict.push("состава нет в записи реестра");
+    const compBad = ["differs", "missing"].includes(c.status) || composition.different.length > 0 || composition.missing.length > 0 || composition.extra.length > 0;
+    if (compBad) why.push("состав в записи СГР и на этикетке отличается");
+    else if (c.status === "not_in_registry") why.push("состава нет в записи реестра");
+    if (composition.order === "differs") why.push("порядок компонентов в СГР и на этикетке отличается");
     const badSecs = sections.filter((s) => s.status === "differs" || s.status === "missing");
-    if (badSecs.length) conflict.push(`разделы отличаются или отсутствуют: ${badSecs.map((s) => s.title).slice(0, 4).join(", ")}`);
-    if (fixList.some((f) => pick(f.priority, PRIORITY, "must") === "must")) conflict.push("ИИ указал обязательные правки");
-    const compBad = conflict[0] === "состав в записи СГР и на этикетке отличается";
-    let lvl = lv && lv[1] === "full" && (blocked || conflict.length) ? LEVELS[1] : lv;
+    if (badSecs.length) why.push(`разделы отличаются или отсутствуют: ${badSecs.map((s) => s.title).slice(0, 4).join(", ")}`);
+    if (fixList.some((f) => pick(f.priority, PRIORITY, "must") === "must")) why.push("ИИ указал обязательные правки");
+    // категория не выше, чем позволяют детали ответа: любая причина — не выше «в основном»; состав отличается
+    // (доза, вещество) — не выше «частично». Процент ИИ остаётся как есть (score) — меняется только категория.
+    let lvl = lv && lv[1] === "full" && why.length ? LEVELS[1] : lv;
     if (lvl && compBad && LEVELS.indexOf(lvl) < 2) lvl = LEVELS[2];
-    const conflictNote = lv && lvl !== lv && conflict.length ? `оценка ИИ ${overall}% снижена до «${lvl[2]}»: ${conflict.join("; ")}` : "";
+    const capped = !!(lv && lvl !== lv);
+    const conflictNote = capped ? `оценка ИИ ${overall}% — категория снижена до «${lvl[2]}»: ${why.join("; ")}` : "";
     return {
       truncated: !!truncated,                // ответ оборвался по длине — показана часть
-      overall, level: lvl && lvl[1], levelText: lvl && lvl[2], summary: str(data && data.summary),
+      // overall — процент ИИ после проверки формата (null — «не оценено», причина в scoreNote); levelByScore — категория
+      // по одному проценту; level — итоговая категория; capped — категория снижена, capReasons — почему не «полностью»
+      overall, scoreNote: sc.note, levelByScore: lv ? lv[1] : null, capped, capReasons: why,
+      level: lvl && lvl[1], levelText: lvl && lvl[2], summary: str(data && data.summary),
       sections, composition, findings,
       agreement: { total: fixes.length, confirmed: count("confirmed"), falseAlarm: count("false_alarm"), unsure: count("unsure"), unrated: fixes.length - findings.length },
       missed: strs(data && data.missed),
@@ -202,9 +292,9 @@
       // цитаты, которых нет в исходных текстах, — повод не доверять соответствующему выводу
       unverifiedQuotes: unverified,
       incomplete: !assessed,                 // ИИ не разобрал разделы или не оценил состав — 100% не принимается
-      conflict: conflictNote,                // процент ИИ противоречит его же деталям — уровень снижен, причина
+      conflict: conflictNote,                // процент ИИ противоречит деталям ответа — категория снижена, причины
     };
   }
 
-  return { buildRequest, parseReply, repairTruncated, normalize, quoteFound, texts, SECTION_STATUS, VERDICT, LEVELS };
+  return { buildRequest, parseReply, repairTruncated, normalize, quoteFound, quantities, numbersDiffer, score, texts, SECTION_STATUS, VERDICT, LEVELS };
 });

@@ -119,6 +119,11 @@
 
   // ---------- вспомогательные выборки по запуску ----------
   const lastRev = (r) => { const revs = revisionsOf(r); return revs.length ? revs[revs.length - 1] : null; };
+  /** Название продукта: в отчётах движка product — строка, в старых/тестовых — объект {name}. */
+  function productName(rep) {
+    if (!rep || !rep.product) return "";
+    return typeof rep.product === "string" ? rep.product : String(rep.product.name || "");
+  }
   function revisionsOf(r) {
     return r.files.filter((f) => /^revisions\/V\d+(\.\d+)?\.json$/.test(f.path)).map((f) => ({ path: f.path, ...f.data }))
       .sort((a, b) => Number(String(a.revision_id).slice(1)) - Number(String(b.revision_id).slice(1)));
@@ -283,7 +288,7 @@
       // строка индекса
       const rep = last && last.report ? last.report : null, rd = last && last.readiness ? last.readiness : null, reg = last && last.registry ? last.registry : null;
       const row = { run_id: id, batch_id: m.batch_id ?? "", item_index: m.item_index ?? "", entry: m.entry, source_kind: m.source_kind || "real",
-        name: rep && rep.product ? rep.product.name : "", run_status: m.run_status, revision_id: m.revision_id ?? "", verdict: rep ? rep.verdict : "",
+        name: productName(rep), run_status: m.run_status, revision_id: m.revision_id ?? "", verdict: rep ? rep.verdict || "" : (last && last.verdict) || "",
         critical: rep ? rep.counts.critical || 0 : "", warning: rep ? rep.counts.warning || 0 : "", assessment: last ? last.assessment || "" : "",
         print_status: rd ? (rd.ready ? "ready" : rd.status || "not_ready") : "", registry: reg ? `${reg.network}/${reg.search}` : "",
         ai_calls: calls.length, conflicts: (r.streams.conflicts || []).length + (r.streams.trace_gaps || []).length, errors: (r.streams.errors || []).length,
@@ -560,7 +565,7 @@
     for (const x of list) {
       const m = x.r.meta, rep = x.rep;
       L.push(`## Запуск ${m.run_id}`, "");
-      L.push(`- Продукт: ${md(rep && rep.product ? rep.product.name : "—")} · товар ${m.product_id} · редакция ${m.product_revision_id || "—"}`);
+      L.push(`- Продукт: ${md(productName(rep) || "название не записано в ревизии")} · товар ${m.product_id} · редакция ${m.product_revision_id || "—"}`);
       const inputs = (x.r.streams.inputs || []).map((i) => i.kind === "file" ? `файл (${i.detected_type || i.declared_type || "?"}, ${i.bytes} Б, ${i.stored ? "байты сохранены" : "только SHA-256"})` : `текст (${i.chars} симв., ${i.origin})`);
       L.push(`- Вход: ${inputs.join("; ") || "не записан"}`);
       L.push(`- Режим: ${m.requested_mode || "—"}; фактический маршрут: ${(m.actual_route || []).map((s) => ROUTE_RU[s] || s).join(" → ") || "—"}`);

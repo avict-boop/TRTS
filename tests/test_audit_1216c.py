@@ -121,7 +121,7 @@ def test_rewritten_numbers_ignore_designations(js):
 @pytest.mark.parametrize("case,level", [("differs", "partial"), ("missing", "partial"), ("notInRegistry", "partial"), ("mustOnly", "mostly")])
 def test_sgr_ai_score_cannot_contradict_details(js, case, level):
     x = js["sgrai"][case]
-    assert x["level"] == level and x["conflict"].startswith("оценка ИИ 100% снижена")
+    assert x["level"] == level and x["conflict"].startswith("оценка ИИ 100% — категория снижена")
 
 
 def test_sgr_ai_clean_stays_full(js):

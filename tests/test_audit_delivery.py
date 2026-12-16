@@ -211,8 +211,15 @@ def test_a32_batch_two_revisions_final_unique(zips, env):
     assert {(r["export_id"], r["mode"]) for r in t} == {(E["p1"], "text"), (E["p2"], "text")} and all(r["mode"] == "ai" for r in a)
     for r in a:                                                   # обе ревизии сохранены; последняя и окончательная — V2
         assert r["is_latest_revision"] == (r["revision_id"] == "V2")
-        assert r["is_final"] == (r["revision_id"] == "V2")
+        assert r["is_final_revision"] == (r["revision_id"] == "V2")
+        assert r["process_state"] == ("terminal" if r["revision_id"] == "V2" else "in_progress")
         assert r["run_status"] == ("succeeded" if r["revision_id"] == "V2" else "running")
+    # V2 в двух выгрузках (одиночная и пакет) — окончательная запись одна (каноническая копия), аудит v6
+    assert sum(r["is_final"] for r in a) == 1 and sum(r["is_canonical"] for r in a) == 1
+    assert all(r["is_final_revision"] for r in a if r["is_final"]) and all(r["has_conclusion"] for r in a if r["revision_id"] == "V2")
+    latest = env.json("index/latest.json")
+    assert latest["runs_summary"]["unique_runs"] == 2 and latest["runs_summary"]["final"] == 2
+    assert latest["last_reconcile_at"] and latest["last_reconcile_at"] >= max(r["delivered_at"] for r in recs if r.get("delivered_at"))
     assert {r["export_id"]: r["is_final"] for r in t} == {E["p1"]: False, E["p2"]: True}      # снимок пакета — не окончательный
     assert all(r["batch_id"] == "B7" for r in a + t) and {r["item_id"] for r in t} == {"I2"}
     assert {r["export_id"]: r["previous_export_id"] for r in a if r["revision_id"] == "V2"} == {E["a2"]: E["a1"], E["p2"]: E["p1"]}

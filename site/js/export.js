@@ -3,6 +3,9 @@
 (function (root) {
   "use strict";
 
+  /** Решение по правке корректора для отчёта; запись без решения (старые данные) — по признаку «найдено в тексте». */
+  const typoDecisionText = (t) => (t.decision ? t.decision.text : t.found ? "внесено в черновик (в новом макете не проверено)" : "фрагмент не найден в тексте — в черновик не внесено, исправьте вручную");
+
   const COLORS = { accent: "0D4A8C", text: "121A26", muted: "556172", line: "D3DAE4", head: "EEF2F7",
     critical: "C42B2B", criticalBg: "FDEDED", warning: "935F00", warningBg: "FFF4DC", ok: "157347", okBg: "E5F4EC",
     info: "5B4FB0", infoBg: "EFEDFA" };
@@ -211,7 +214,8 @@
             (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", ...muted, margin: [0, 0, 0, 4] }] : []),
           ...(a.truncated ? [{ text: "Ответ ИИ оборвался — показана только полученная часть.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.incomplete && !a.truncated ? [{ text: "ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
-          ...(a.conflict ? [{ text: `Процент не совпадает с выводами ИИ — ${a.conflict}.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
+          ...(a.scoreNote ? [{ text: `Не оценено: ${a.scoreNote}.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
+          ...(a.conflict ? [{ text: `Категория ограничена программой — ${a.conflict}.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []),
           ...(a.unverified ? [{ text: `В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, fontSize: 9, color: hex("warning"), margin: [0, 0, 0, 4] }] : []));
         if (a.falseAlarms.length) content.push({ text: `Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`, bold: true, fontSize: 9.5, margin: [0, 2, 0, 2] },
           ol(a.falseAlarms.map((f) => ({ text: [`${f.text}`, f.comment ? { text: `\nИИ: ${f.comment}`, ...muted } : ""], margin: [0, 0, 0, 3] }))));
@@ -239,9 +243,13 @@
       const tc = m.textCheck, n = tc.typos.length + tc.translation.length + tc.unclear.length;
       content.push(h2("Проверка текста ИИ"), { text: n ? `Замечаний: ${n}${tc.model ? ` (${tc.model})` : ""}. Замечания ИИ — подсказка: проверьте их.` : "Опечаток, расхождений перевода и неясных формулировок не найдено.",
         fontSize: 9, color: hex("muted"), margin: [0, 0, 0, 6] });
-      if (tc.typos.length) content.push({ text: `Опечатки (${tc.typos.length})`, style: "h3" }, { table: { headerRows: 1, widths: ["*", "*", "*"],
-        body: [head(["Было", "Стало", "Пояснение"], () => false), ...tc.typos.map((t) => [cell({ text: t.wrong, decoration: "lineThrough", color: hex("critical") }),
-          cell({ text: t.right, bold: true, color: hex("ok") }), cell((t.reason || "") + (t.found ? "" : " (в тексте не найдено — исправьте вручную)"), { fontSize: 8.5, color: hex("muted") })])] }, layout, margin: [0, 0, 0, 6] });
+      if (tc.typos.length) content.push({ text: `Опечатки (${tc.typos.length})`, style: "h3" },
+        { text: "Источник — корректор ИИ. «Решение» — внесена ли правка в черновик выше; не внесённое переносить в макет нельзя без решения специалиста.", fontSize: 8, color: hex("muted"), margin: [0, 0, 0, 3] },
+        { table: { headerRows: 1, widths: ["*", "*", "*", "*"],
+        body: [head(["Было", "Стало", "Пояснение ИИ", "Решение"], () => false), ...tc.typos.map((t) => [cell({ text: t.wrong, decoration: "lineThrough", color: hex("critical") }),
+          cell({ text: t.right, bold: t.decision ? t.decision.code === "applied" : true, color: hex(!t.decision || t.decision.code === "applied" ? "ok" : "muted") }),
+          cell(t.reason || "", { fontSize: 8.5, color: hex("muted") }),
+          cell(typoDecisionText(t), { fontSize: 8.5, bold: !!t.decision && t.decision.code !== "applied", color: hex(t.decision && t.decision.code !== "applied" ? "warning" : "ok") })])] }, layout, margin: [0, 0, 0, 6] });
       if (tc.translation.length) content.push({ text: `Перевод (${tc.translation.length})`, style: "h3" }, { ul: tc.translation, margin: [0, 0, 0, 3] },
         { text: "Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2).", fontSize: 8, color: hex("muted"), margin: [0, 0, 0, 6] });
       if (tc.unclear.length) content.push({ text: `Неясные формулировки (${tc.unclear.length})`, style: "h3" }, { ul: tc.unclear, margin: [0, 0, 0, 6] });
@@ -403,7 +411,8 @@
           (a.agreement.unsure ? `, не уверен — ${a.agreement.unsure}` : "") + (a.agreement.unrated ? `, без ответа — ${a.agreement.unrated}` : "") + ".", { size: 18, color: COLORS.muted }), { spacing: { after: 80 } }));
         if (a.truncated) children.push(p(run("Ответ ИИ оборвался — показана только полученная часть.", { size: 18, color: COLORS.warning })));
         if (a.incomplete && !a.truncated) children.push(p(run("ИИ не разобрал разделы или не оценил состав — полное соответствие не ставится.", { size: 18, color: COLORS.warning })));
-        if (a.conflict) children.push(p(run(`Процент не совпадает с выводами ИИ — ${a.conflict}.`, { size: 18, color: COLORS.warning })));
+        if (a.scoreNote) children.push(p(run(`Не оценено: ${a.scoreNote}.`, { size: 18, color: COLORS.warning })));
+        if (a.conflict) children.push(p(run(`Категория ограничена программой — ${a.conflict}.`, { size: 18, color: COLORS.warning })));
         if (a.unverified) children.push(p(run(`В части разделов ИИ привёл цитаты, которых нет в тексте (${a.unverified}) — эти выводы проверьте особенно внимательно.`, { size: 18, color: COLORS.warning })));
         if (a.falseAlarms.length) children.push(sub(`Не отличие по смыслу, по мнению ИИ (${a.falseAlarms.length})`),
           ...num(a.falseAlarms.map((f) => [run(f.text), ...(f.comment ? [run(` ИИ: ${f.comment}`, { size: 17, color: COLORS.muted })] : [])])));
@@ -442,10 +451,13 @@
       const t = m.textCheck, n = t.typos.length + t.translation.length + t.unclear.length;
       children.push(h2("Проверка текста ИИ"), p(run(n ? `Замечаний: ${n}${t.model ? ` (${t.model})` : ""}. Замечания ИИ — подсказка: проверьте их.` : "Опечаток, расхождений перевода и неясных формулировок не найдено.", { color: COLORS.muted, size: 18 }), { spacing: { after: 120 } }));
       if (t.typos.length) {
-        const W = [30, 30, 40];
-        children.push(h3(`Опечатки (${t.typos.length})`), table([[th("Было", W[0]), th("Стало", W[1]), th("Пояснение", W[2])],
-          ...t.typos.map((x) => [tc(run(x.wrong, { strike: true, color: COLORS.critical }), { w: W[0] }), tc(run(x.right, { bold: true, color: COLORS.ok }), { w: W[1] }),
-            tc(run((x.reason || "") + (x.found ? "" : " (в тексте не найдено — исправьте вручную)"), { size: 18, color: COLORS.muted }), { w: W[2] })])], W, true));
+        const W = [22, 22, 26, 30];
+        children.push(h3(`Опечатки (${t.typos.length})`),
+          p(run("Источник — корректор ИИ. «Решение» — внесена ли правка в черновик выше; не внесённое переносить в макет нельзя без решения специалиста.", { size: 16, color: COLORS.muted })),
+          table([[th("Было", W[0]), th("Стало", W[1]), th("Пояснение ИИ", W[2]), th("Решение", W[3])],
+          ...t.typos.map((x) => { const ok = !x.decision || x.decision.code === "applied";
+            return [tc(run(x.wrong, { strike: true, color: COLORS.critical }), { w: W[0] }), tc(run(x.right, { bold: ok, color: ok ? COLORS.ok : COLORS.muted }), { w: W[1] }),
+              tc(run(x.reason || "", { size: 18, color: COLORS.muted }), { w: W[2] }), tc(run(typoDecisionText(x), { size: 18, bold: !ok, color: ok ? COLORS.ok : COLORS.warning }), { w: W[3] })]; })], W, true));
       }
       if (t.translation.length) children.push(h3(`Перевод (${t.translation.length})`), ...t.translation.map((x) => bullet(x)),
         p(run("Тексты на русском и иностранном языке должны быть идентичны по содержанию (Федеральный закон № 53-ФЗ, ст. 3, ч. 2).", { size: 16, color: COLORS.muted })));

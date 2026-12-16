@@ -128,8 +128,11 @@ def test_normalize_untrusted_reply():
     empty = {}
     (c, e, s), _ = run([{"reply": bad}, {"reply": empty}, {"reply": {"overall": "73.6"}}])
     n = c["normalized"]
-    # 100%, но 16 замечаний программы ИИ не оценил — «полностью» не ставится
-    assert n["overall"] == 100 and n["level"] == "mostly"
+    # 140 — вне 0–100: не «100%», а «не оценено» с причиной (аудит v6); 16 замечаний программы без ответа — тоже причина
+    assert n["overall"] is None and n["level"] is None and n["scoreNote"] == "оценка ИИ вне диапазона 0–100 (140)"
+    assert "ИИ не ответил по замечаниям программы № 3, 4" in "; ".join(n["capReasons"])
+    # повтор номера с другим ответом — противоречие (не «первый ответ»)
+    assert "противоречивые ответы ИИ по замечаниям № 2" in n["capReasons"]
     assert n["sections"][0]["status"] == "differs" and len(n["sections"]) == 12
     assert [(f["id"], f["verdict"]) for f in n["findings"]] == [(1, "false_alarm"), (2, "unsure")]
     assert n["agreement"] == {"total": 18, "confirmed": 0, "falseAlarm": 1, "unsure": 1, "unrated": 16}

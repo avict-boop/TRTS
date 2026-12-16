@@ -169,5 +169,28 @@
     return { segments, plain, edits: edits.length, manual };
   }
 
-  return { build, compositionRange, changesAmount, changesMeaning };
+  /** Правка корректора и сверка с СГР по одному месту. rows — строки состава сверки с СГР (sgrlabel.compare → composition.rows).
+      Если исправляемый фрагмент — часть названия компонента, которое по СГР записано иначе (опечатка, неполное название,
+      другая форма), и после правки корректора название с СГР не совпадает, — у одного места два разных предложения:
+      правка не вносится, в черновике остаётся исходный текст до решения специалиста. → { sgr, label } или null */
+  const SGR_PROPOSES = new Set(["spelling", "partial", "form"]);
+  function sgrConflict(t, rows) {
+    const n = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+    const w = n(t && t.wrong), r = n(t && t.right);
+    if (!w) return null;
+    const changed = words(w).filter((x) => x.length >= 4 && !words(r).includes(x));   // слова, которые правка меняет
+    for (const row of rows || []) {
+      if (!row || !SGR_PROPOSES.has(row.status)) continue;
+      const labRaw = row.labelMatch || row.labelName || row.label, sgrRaw = row.sgrMatch || row.sgrName || row.sgr;
+      const lab = n(labRaw), sgr = n(sgrRaw);
+      if (!lab || !sgr) continue;
+      const overlap = lab.includes(w) || w.includes(lab) || changed.some((x) => words(lab).includes(x));
+      if (!overlap) continue;
+      const after = lab.includes(w) ? lab.replace(w, r) : null;     // название после правки корректора
+      if (after !== sgr) return { sgr: sgrRaw, label: labRaw };
+    }
+    return null;
+  }
+
+  return { build, compositionRange, changesAmount, changesMeaning, sgrConflict };
 });

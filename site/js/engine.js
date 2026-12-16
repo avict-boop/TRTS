@@ -1265,10 +1265,17 @@
         pctBasis.get(k).push(`${n.name} — ${fmt(p)}% → ${Math.round(real)}%`);
         return;
       }
+      // оба основания рядом: от чего посчитан % на этикетке и от чего считает программа (и почему) — прежде чем предлагать исправление
+      const names = { basis: "прил. 2 ТР ТС 022", basis_aup: "АУП по прил. 5 Решения № 299", basis_child: "потребность детей этого возраста" };
+      const others = other.length ? ` (в справочниках есть: ${other.map(([a, k]) => `${names[k]} — ${fmt(a)} ${n.unit}`).join("; ")})` : "";
+      const onLabel = p > 0 ? `на этикетке ${fmt(p)}% — это расчёт от ≈${fmt(Math.floor((1000 * amount) / p + 0.5) / 10)} ${n.unit}, такого основания в справочниках программы нет${others}`
+        : `на этикетке ${fmt(p)}% при ненулевом количестве`;
       add("warning", `label_pct_mismatch:${n.id}`,
-        `${n.name}: на этикетке ${fmt(p)}%, а ${fmt(ing.amount)} ${ing.unit} — это ${Math.round(real)}% ${what} (${fmt(ref)} ${n.unit}). % нужно пересчитать`,
+        `${n.name}: ${onLabel}. Программа считает от ${fmt(ref)} ${n.unit} — ${what}${PCT_WHY[key]}: ${fmt(ing.amount)} ${ing.unit} — это ${Math.round(real)}%. ` +
+        "% нужно пересчитать или подтвердить документом другое основание",
         { ingredient: ing.name, basis: mm[key] });
     }
+    const PCT_WHY = { basis: ", для БАД это основание по ТР ТС 022, ст. 4.9, п. 9–10", basis_aup: "", basis_child: ", ТР ТС 022, ст. 4.9, п. 9, абз. 2" };
     let pctBasis = new Map();
     function reportPctBasis(add) {
       const mm = rules.label_pct_mismatch;
