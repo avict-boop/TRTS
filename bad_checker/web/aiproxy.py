@@ -167,6 +167,20 @@ def delivered(job_id: str) -> None:
         job.delivered = True
 
 
+def _iso(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+
+
+def timing(job_id: str) -> dict | None:
+    """Время задачи на сервере — для журнала аудита: когда принята, когда пришёл ответ модели и сколько она отвечала.
+    Ожидание на телефоне бывает длиннее: свёрнутое приложение не опрашивает сервер, а ответ ждёт его здесь."""
+    job = _jobs.get(job_id) if JOB_ID.fullmatch(job_id or "") else None
+    if job is None or job.finished is None:
+        return None
+    return {"job_started_at": _iso(job.started), "job_finished_at": _iso(job.finished),
+            "upstream_ms": round((job.finished - job.started) * 1000)}
+
+
 def chat_job(body: bytes, referer: str = "") -> tuple[int, bytes, str | None]:
     """Переслать запрос к модели и дождаться ответа → (HTTP-код, тело ответа, номер задачи или None).
     Ответ, который не удалось отдать, остаётся у задачи: повтор такого же запроса получит его без новой оплаты."""

@@ -252,16 +252,30 @@
   }
   /** Готовность к печати: параметры и результат (не разрешение на печать). */
   const readinessOf = (rep, doubts, guess) => { const pr = BadExport.printReadiness(rep, { doubts, doseGuess: guess }); return { params: { doubts, doseGuess: guess }, ...pr }; };
+  /** Сводки этапов, которые ревизия наследует от прежней ревизии того же запуска (ревизия — полный снимок результата):
+      сверка этикетки с СГР и повторная проверка — из ревизии реестра; сверка СГР с ИИ — до нового ответа реестра
+      (после него прежняя сверка ИИ устарела); проверка текста ИИ — до конца запуска. В каждой сводке —
+      from_revision: в какой ревизии она получена. */
+  const REG_KINDS = new Set(["registry", "registry_unavailable", "registry_error"]);
+  function carryOver(run, kind, o, revNext) {
+    const c = run._carry || (run._carry = {});
+    const tag = (v) => (v ? { ...v, from_revision: revNext } : null);
+    if (REG_KINDS.has(kind)) { c.sgr_label = tag(o.sgrLabel); c.recheck = tag(o.recheck); c.ai_sgr = null; }
+    if (kind === "ai_sgr") c.ai_sgr = tag(o.aiSgr);
+    if (kind === "ai_text") c.ai_text = tag(o.aiText);
+    return { sgr_label: c.sgr_label || null, ai_sgr: c.ai_sgr || null, ai_text: c.ai_text || null, recheck: c.recheck || null };
+  }
   /** Ревизия результата: отчёт целиком, готовность, реестр, сверки, повторная проверка; предварительность — пока ждём. */
   function auditRevision(run, kind, o = {}) {
     if (!run || !o.report) return null;
     const rep = o.report;
+    const carried = carryOver(run, kind, o, `V${(run.meta.nRev || 0) + 1}`);
     const revId = run.revision(kind, { provisional: !!o.pending && o.pending.length > 0, pending: o.pending || [],
       verdict: rep.verdict, counts: rep.counts, assessment: rep.counts.critical ? "non_compliant" : rep.counts.warning ? "needs_review" : "compliant_checked_criteria",
       report: { product: rep.product, verdict: rep.verdict, counts: rep.counts, findings: rep.findings, label_checks: rep.label_checks, nutrients: rep.nutrients,
         ingredients: rep.ingredients, registry_checked: rep.registry_checked ?? null, sgr_label: rep.sgr_label ?? null },
-      readiness: o.readiness || null, registry: o.registry || null, sgr_label: o.sgrLabel || null, ai_sgr: o.aiSgr || null, ai_text: o.aiText || null,
-      recheck: o.recheck || null, permission: { approval: "not_implemented", print_submission: "not_implemented" } });
+      readiness: o.readiness || null, registry: o.registry || null, ...carried,
+      permission: { approval: "not_implemented", print_submission: "not_implemented" } });
     auditChecks(run, rep, revId);
     return revId;
   }

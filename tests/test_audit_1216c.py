@@ -130,14 +130,44 @@ def test_sgr_ai_clean_stays_full(js):
 
 # ---------- корректор ----------
 
-@pytest.mark.parametrize("case,plain", [("neg", "не рекомендуется"), ("salt", "цитрат"), ("num", "10 мг"), ("sign", "+5 °C")])
+@pytest.mark.parametrize("case,plain", [("neg", "не рекомендуется"), ("salt", "цитрат"), ("num", "10 мг"), ("sign", "+5 °C"),
+                                        ("splitComma", "кислотаглюкозаминовая соль"), ("splitWrong", "кислотаглюкозаминовая соль")])
 def test_corrector_keeps_meaning(js, case, plain):
     assert js["fix"][case]["plain"] == plain and js["fix"][case]["meaning"]
 
 
-@pytest.mark.parametrize("case,plain", [("typo", "витамин"), ("ending", "цинка цитрата"), ("insert", "добавка к пище")])
+@pytest.mark.parametrize("case,plain", [("typo", "витамин"), ("ending", "цинка цитрата"), ("insert", "добавка к пище"),
+                                        ("hyphen", "DL-альфа-токоферола ацетат"), ("split", "альфа токоферола ацетат"),
+                                        ("join", "альфатокоферола ацетат"), ("splitTypo", "альфа-токоферола")])
 def test_corrector_fixes_spelling(js, case, plain):
     assert js["fix"][case] == {"plain": plain, "meaning": ""}
+
+
+def test_ai_wait_separates_device_pause_from_model_time(js):
+    """Живая проверка 16.12 (Rmxqhas7r9bzwic): телефон был свёрнут 7–9 минут, а журнал показывал это как время ответа модели."""
+    w = js["aiwait"]
+    assert w["status"] == 200 and w["timing"]["server"]["upstream_ms"] == 8000
+    assert w["timing"]["client"] == {"polls": 3, "pauses": 1, "paused_ms": 400200}
+    assert w["noHeader"] == {"server": None, "client": None}          # 410 после перезапуска — времени сервера нет
+
+
+def test_revision_carries_stage_summaries(js):
+    """Живая проверка 16.12 (Rmxqhas7r9bzwic): в итоговой V4 сверки с СГР и ИИ были пусты, хотя выполнялись в V2 и V3."""
+    core, reg, sgr, text, reg_err, text2 = js["carry"]
+    assert core == {"sgr_label": None, "ai_sgr": None, "ai_text": None, "recheck": None}
+    assert reg["sgr_label"] == {"overall": 0.83, "partial": False, "from_revision": "V2"} and reg["recheck"]["from_revision"] == "V2"
+    assert sgr["sgr_label"]["from_revision"] == "V2" and sgr["ai_sgr"] == {"overall": 68, "conflict": None, "call_id": "Q3", "from_revision": "V3"}
+    assert text["sgr_label"]["from_revision"] == "V2" and text["ai_sgr"]["from_revision"] == "V3" and text["ai_text"]["from_revision"] == "V4"
+    # новый ответ реестра: сверка ИИ устарела, сверка этикетки и повторная проверка — от нового ответа (здесь их нет)
+    assert reg_err["ai_sgr"] is None and reg_err["sgr_label"] is None and reg_err["recheck"] is None and reg_err["ai_text"]["from_revision"] == "V4"
+    assert text2["ai_text"]["call_id"] == "Q4" and text2["ai_text"]["from_revision"] == "V6"
+
+
+def test_corrector_split_by_comma_names_the_reason(js):
+    """Живая проверка 16.12: причина — не «заменяется слово», а разделение запятой (одно вещество может стать двумя)."""
+    why = js["fix"]["splitComma"]["meaning"]
+    assert "запят" in why and "заменяется слово" not in why and "«кислотаглюкозаминовая» → «кислота глюкозаминовая»" in why
+    assert "заменяется слово" in js["fix"]["splitWrong"]["meaning"]
 
 
 # ---------- готовность к печати ----------

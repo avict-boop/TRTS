@@ -290,7 +290,11 @@
             const raw = typeof r.text === "string" ? r.text : null;
             const full = cfg.capture === "full";
             run.put(`${dir}/response.json`, { call_id: this.id, attempt_id: id, request_id: this.id, received_at: iso(), http_status: r.status ?? null,
-              duration_ms: Math.round(mono() - t0), provider_request_id: data && data.id || null, model: data && data.model || null,
+              duration_ms: Math.round(mono() - t0), duration_basis: "device_wait",
+              // сколько отвечала модель по часам сервера; паузы ожидания на устройстве (свёрнутое приложение, нет связи)
+              model_ms: (r.timing && r.timing.server && Number.isFinite(r.timing.server.upstream_ms)) ? r.timing.server.upstream_ms : null,
+              server_timing: (r.timing && r.timing.server) || null, client_wait: (r.timing && r.timing.client) || null,
+              provider_request_id: data && data.id || null, model: data && data.model || null,
               provider: data && data.provider || null, finish_reason: ch && ch.finish_reason || null, refusal: ch && ch.message && ch.message.refusal || null,
               error: data && data.error ? data.error : (r.status >= 400 ? { http: r.status } : null),
               usage: { prompt_tokens: u.prompt_tokens ?? null, completion_tokens: u.completion_tokens ?? null,

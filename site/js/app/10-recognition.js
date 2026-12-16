@@ -374,18 +374,31 @@
     if (!/^[0-9a-f]{32}$/.test(job || "")) throw new Error("сервер не вернул номер запроса к ИИ");
     dbg(`Запрос к ИИ на сервере: задача ${job.slice(0, 8)}`);
     const t0 = Date.now();
+    // паузы опроса — для журнала аудита: свёрнутое приложение или погашенный экран не опрашивают сервер,
+    // ответ ждёт там, и ожидание на устройстве длиннее, чем отвечала модель
+    const wait = { polls: 0, pauses: 0, paused_ms: 0 };
     for (let fails = 0; ;) {
-      await sleep(Math.min(3000, 1000 + (Date.now() - t0) / 20));
-      let r;
-      try { r = await fetch(`api/openrouter/jobs/${job}`, { cache: "no-store" }); }
-      catch (e) {                            // нет связи (телефон свернул приложение, сменилась сеть) — спросим ещё раз
-        if (++fails >= 30) throw Object.assign(e, { jobKept: true });
-        if (fails === 1) dbg(`Нет связи с сервером при ожидании ответа ИИ (${e.message}) — жду и спрашиваю снова`, "warn");
+      const want = Math.min(3000, 1000 + (Date.now() - t0) / 20), it0 = Date.now();
+      await sleep(want);
+      let r, err = null;
+      try { r = await fetch(`api/openrouter/jobs/${job}`, { cache: "no-store" }); wait.polls++; }
+      catch (e) { err = e; }
+      const late = Date.now() - it0 - want;
+      if (late > 10000) { wait.pauses++; wait.paused_ms += late; }
+      if (err) {                             // нет связи (телефон свернул приложение, сменилась сеть) — спросим ещё раз
+        if (++fails >= 30) throw Object.assign(err, { jobKept: true });
+        if (fails === 1) dbg(`Нет связи с сервером при ожидании ответа ИИ (${err.message}) — жду и спрашиваю снова`, "warn");
         continue;
       }
       fails = 0;
-      if (r.status !== 202) return r;
+      if (r.status !== 202) { r.aiWait = wait; return r; }
     }
+  }
+  /** Время запроса к ИИ для журнала: на сервере (сколько отвечала модель) и на устройстве (паузы ожидания). */
+  function aiTiming(res) {
+    let server = null;
+    try { const h = res && res.headers && res.headers.get("X-AI-Job-Timing"); server = h ? JSON.parse(h) : null; } catch { server = null; }
+    return { server: server && typeof server === "object" ? server : null, client: (res && res.aiWait) || null };
   }
   /** «45 с», «2 мин 05 с» — сколько ждём ответа ИИ. */
   const fmtWait = (s) => (s == null ? "" : s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${String(s % 60).padStart(2, "0")} с`);
@@ -467,8 +480,10 @@
     }
     let data = null;
     try { data = JSON.parse(text); } catch { /* не JSON */ }
-    if (att) att.done({ status: res.status, text, data });
-    return { res, data, text, ms: Date.now() - t };
+    const timing = aiTiming(res), waitMs = Date.now() - t;
+    if (att) att.done({ status: res.status, text, data, timing });
+    // ms — сколько отвечала модель (по серверу, если он сообщил), wait_ms — сколько ждали на устройстве
+    return { res, data, text, ms: (timing.server && Number.isFinite(timing.server.upstream_ms)) ? timing.server.upstream_ms : waitMs, wait_ms: waitMs };
   }
   const aiNote = (log) => `Состав определён ИИ (${(log.response.model || log.request.model).split("/").pop()}, анкета v${log.request.version}, ` +
     `${(log.response.ms / 1000).toFixed(1)} с, $${log.response.cost != null ? (+log.response.cost).toFixed(3) : "?"}).`;

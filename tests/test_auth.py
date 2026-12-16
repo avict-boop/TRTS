@@ -288,8 +288,9 @@ def test_openrouter_jobs(site):
     status, h, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)
     first = json.loads(body)
     assert status == 202 and first["reused"] is False and len(first["job"]) == 32 and h["cache-control"] == "no-store"
-    status, _, body = call(site, f"/api/openrouter/jobs/{first['job']}", headers={"Cookie": cookie})
+    status, h, body = call(site, f"/api/openrouter/jobs/{first['job']}", headers={"Cookie": cookie})
     assert status == 202 and json.loads(body)["pending"] is True                             # модель ещё отвечает
+    assert "x-ai-job-timing" not in h
     assert call(site, f"/api/openrouter/jobs/{first['job']}")[0] == 401                       # ответ — тоже только после входа
     # повтор того же запроса (телефон оборвал связь и отправил снова) — та же задача, в OpenRouter не уходит
     status, _, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)
@@ -300,6 +301,10 @@ def test_openrouter_jobs(site):
     status, h, body = _poll(site, cookie, first["job"])
     assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "Состав: витамин C"
     assert h["cache-control"] == "no-store" and b"sk-or-v1-test-key" not in body
+    # время модели по часам сервера (журнал аудита отделяет его от ожидания свёрнутого приложения)
+    t = json.loads(h["x-ai-job-timing"])
+    assert set(t) == {"job_started_at", "job_finished_at", "upstream_ms"} and t["upstream_ms"] >= 200
+    assert t["job_started_at"].endswith("Z") and t["job_started_at"] < t["job_finished_at"]
     # ответ можно забрать ещё раз (пропал ответ на опрос), а новый такой же запрос после получения — уже новый
     assert _poll(site, cookie, first["job"])[0] == 200
     status, _, body = call(site, "/api/openrouter/jobs", "POST", _ai_req("A"), hdr)

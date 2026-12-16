@@ -47,19 +47,45 @@
         i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? d[i - 2][j - 2] + 1 : Infinity);
     return d[a.length][b.length];
   }
+  // знаки, которыми в составе отделяются вещества: запятая, точка с запятой, скобки
+  const listMarks = (s) => (String(s).match(/[,;()]/gu) || []).join("");
+  /** Похожи ли слова: допуск на опечатку — треть длины; для склеенных слов строже (15%), чтобы
+      «кислотаглюкозаминовая» не совпала с «кислота» + «глюкоза». */
+  const near = (x, w, k = 0.34) => dist(x, w) <= Math.max(1, Math.round(k * Math.max(x.length, w.length)));
   /** Меняет ли «опечатка» смысл: убирает или добавляет «не», меняет знак числа («+5 °C» → «-5 °C»),
-      заменяет слово другим словом («цитрат» → «оксид»), а не исправляет его написание. → причина или "" */
+      заменяет слово другим словом («цитрат» → «оксид»), а не исправляет его написание.
+      Расклейка и склейка слов («альфатокоферола» → «альфа-токоферола») — правописание; но если слово
+      разделяется запятой или скобкой («кислотаглюкозаминовая» → «кислота, глюкозаминовая»), одно вещество
+      состава может стать двумя — это решает человек. → причина или "" */
   function changesMeaning(a, b) {
     if (negs(a) !== negs(b)) return "меняется отрицание («не», «без»)";
     if (signs(a) !== signs(b)) return amountSig(a) !== amountSig(b) ? "меняется число" : "меняется знак числа";
     const wa = words(a), wb = words(b), left = [...wa];
     for (const w of wb) { const k = left.indexOf(w); if (k >= 0) left.splice(k, 1); }
     const added = wb.filter((w) => !wa.includes(w));
-    for (const w of added) {
+    const regrouped = [];                                             // расклеенные и склеенные слова: «было» → «стало»
+    for (let i = 0; i < added.length; i++) {
+      const w = added[i];
+      // расклейка: «альфатокоферола» → «альфа» + «токоферола»
+      let n = 0;
+      for (let m = Math.min(3, added.length - i); m >= 2 && !n; m--) {
+        const cat = added.slice(i, i + m).join(""), k = left.findIndex((x) => near(x, cat, 0.15));
+        if (k >= 0) { regrouped.push([left[k], added.slice(i, i + m).join(" ")]); left.splice(k, 1); n = m; }
+      }
+      if (n) { i += n - 1; continue; }
+      // склейка: «альфа» + «токоферола» → «альфатокоферола»
+      let s0 = -1, len = 0;
+      for (let m = Math.min(3, left.length); m >= 2 && s0 < 0; m--)
+        for (let s = 0; s + m <= left.length && s0 < 0; s++) if (near(left.slice(s, s + m).join(""), w, 0.15)) { s0 = s; len = m; }
+      if (s0 >= 0) { regrouped.push([left.slice(s0, s0 + len).join(" "), w]); left.splice(s0, len); continue; }
       if (w.length < 3 || !left.length) continue;                     // вставка пропущенного слова — не замена
-      const k = left.findIndex((x) => dist(x, w) <= Math.max(1, Math.round(0.34 * Math.max(x.length, w.length))));
+      const k = left.findIndex((x) => near(x, w));
       if (k < 0) return `заменяется слово («${left[0]}» → «${w}»), а не исправляется написание`;
       left.splice(k, 1);
+    }
+    if (regrouped.length && listMarks(a) !== listMarks(b)) {
+      const [was, now] = regrouped[0];
+      return `слова «${was}» → «${now}» разделяются или объединяются запятой, точкой с запятой или скобкой — в составе одно вещество может стать двумя (или два — одним)`;
     }
     return "";
   }

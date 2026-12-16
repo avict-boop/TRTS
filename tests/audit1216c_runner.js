@@ -131,7 +131,11 @@ const changed = orzax.transcript.replace("12,5 мкг", "125 мкг");
 
   // ---- корректор: смысл не меняется
   out.fix = Object.fromEntries([["neg", "не рекомендуется", "рекомендуется"], ["salt", "цитрат", "оксид"], ["num", "10 мг", "20 мг"], ["sign", "+5 °C", "-5 °C"],
-    ["typo", "витмаин", "витамин"], ["ending", "цинка цитрат", "цинка цитрата"], ["insert", "добавка", "добавка к пище"]]
+    ["typo", "витмаин", "витамин"], ["ending", "цинка цитрат", "цинка цитрата"], ["insert", "добавка", "добавка к пище"],
+    // живая проверка 16.12 (Rmxqhas7r9bzwic): расклейка — правописание; разделение запятой — вручную; расклейка на другие слова — замена
+    ["hyphen", "DL-альфатокоферола ацетат", "DL-альфа-токоферола ацетат"], ["split", "альфатокоферола ацетат", "альфа токоферола ацетат"],
+    ["join", "альфа токоферола ацетат", "альфатокоферола ацетат"], ["splitTypo", "альфатокоферла", "альфа-токоферола"],
+    ["splitComma", "кислотаглюкозаминовая соль", "кислота, глюкозаминовая соль"], ["splitWrong", "кислотаглюкозаминовая соль", "кислота глюкоза соль"]]
     .map(([k, w, r]) => [k, { plain: F.build(w, [], { typos: [{ wrong: w, right: r }] }).plain, meaning: F.changesMeaning(w, r) }]));
 
   // ---- готовность к печати — по самим данным, а не только по сводке
@@ -158,6 +162,39 @@ const changed = orzax.transcript.replace("12,5 мкг", "125 мкг");
   const prod = (sgr) => ({ name: "«Витамин D3»", label_text: `Состав: витамин D3 10 мкг.${sgr ? ` СГР ${sgr}` : ""}` });
   out.recheck = { same: !!hc.recheckBaseFor(prod("RU.77.99.11.003.R.000001.01.24")), other: !!hc.recheckBaseFor(prod("RU.77.99.11.003.R.000002.01.24")),
     noNumber: !!hc.recheckBaseFor(prod(null)) };
+
+  // ---- ревизии — полный снимок: сводки сверок переносятся из прежних ревизий (живая проверка 16.12: в V4 сверки были пусты)
+  const aud = read("site/js/app/05-audit.js");
+  const cc = vm.createContext({});
+  vm.runInContext(range(aud, "const REG_KINDS", "  /** Ревизия результата:") + ";this.carryOver = carryOver;", cc);
+  const run = { meta: { nRev: 0 } };
+  const step = (kind, o = {}) => { const r = cc.carryOver(run, kind, o, `V${run.meta.nRev + 1}`); run.meta.nRev++; return JSON.parse(JSON.stringify(r)); };
+  out.carry = [
+    step("core"),
+    step("registry", { sgrLabel: { overall: 0.83, partial: false }, recheck: { items: [] } }),
+    step("ai_sgr", { aiSgr: { overall: 68, conflict: null, call_id: "Q3" } }),
+    step("ai_text", { aiText: { typos: 3, accepted: 1, truncated: false, call_id: "Q2" } }),
+    step("registry_error", {}),
+    step("ai_text", { aiText: { typos: 1, accepted: 1, truncated: false, call_id: "Q4" } }),
+  ];
+
+  // ---- ожидание ответа ИИ: пауза свёрнутого приложения отдельно от времени модели (живая проверка 16.12: 7–9 мин «ответа»)
+  const rec = read("site/js/app/10-recognition.js");
+  const sc = vm.createContext({ dbg: () => {}, clock: 0, polls: 0 });
+  vm.runInContext(`
+    const Date = { now: () => clock };
+    const sleep = async (ms) => { clock += ms + (polls === 1 ? 400000 : 0); };     // после первого опроса — 400 с в фоне
+    const mk = (status, body, hdr = {}) => ({ status, headers: { get: (n) => hdr[n] ?? null }, json: async () => body, clone() { return this; } });
+    async function fetch(url, opt) {
+      if (opt && opt.method === "POST") return mk(202, { job: "a".repeat(32) });
+      polls++; clock += 200;
+      return polls < 3 ? mk(202, { pending: true }) : mk(200, { choices: [] }, { "X-AI-Job-Timing":
+        JSON.stringify({ job_started_at: "2026-12-16T18:43:27.000Z", job_finished_at: "2026-12-16T18:43:35.000Z", upstream_ms: 8000 }) });
+    }
+  ` + range(rec, "async function serverAI(", "  /** «45 с»") + ";this.serverAI = serverAI; this.aiTiming = aiTiming;", sc);
+  const aiRes = await sc.serverAI("{}", {});
+  out.aiwait = { status: aiRes.status, timing: JSON.parse(JSON.stringify(sc.aiTiming(aiRes))),
+    noHeader: JSON.parse(JSON.stringify(sc.aiTiming({ status: 410, headers: { get: () => null } }))) };
 
   // ---- строки приложения: термины, выгрузки, пакет
   const batch = read("site/js/batch.js"), exp = read("site/js/app/70-export.js"), html = read("site/index.html");

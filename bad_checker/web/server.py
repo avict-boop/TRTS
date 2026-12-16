@@ -306,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
             job = path[len("/api/openrouter/jobs/"):]
             status, out = aiproxy.result(job)
             self._extra.append(("Cache-Control", "no-store"))
+            if status != 202 and (t := aiproxy.timing(job)):   # сколько отвечала модель — для журнала аудита
+                self._extra.append(("X-AI-Job-Timing", json.dumps(t, separators=(",", ":"))))
             if self._send(status, out, "application/json; charset=utf-8") and status != 202 and not self._head:
                 aiproxy.delivered(job)
             return None
@@ -424,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, out, _ = aiproxy.submit(body, referer)
                 return self._send(status, out, "application/json; charset=utf-8")
             status, out, job = aiproxy.chat_job(body, referer)
+            if job and (t := aiproxy.timing(job)):
+                self._extra.append(("X-AI-Job-Timing", json.dumps(t, separators=(",", ":"))))
             if self._send(status, out, "application/json; charset=utf-8") and job:
                 aiproxy.delivered(job)
             return None
