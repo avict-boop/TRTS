@@ -923,15 +923,25 @@ class Analyzer:
 
     @staticmethod
     def _unverified_dose(report: Report, why: str) -> None:
-        """Суточная доза не подтверждена (капли и мл без соотношения на этикетке): превышение — «возможно» (аудит 17.12, D01)."""
+        """Суточная доза не подтверждена (единицы приёма и таблицы не связаны, основа 0, группы не привязаны; как
+        unverifiedDose): превышение — «возможно», «в норме» и «ниже нормы» не выводятся, итог не «соответствует»."""
         for f in report.findings:
             m = re.match(r"^(over_upper|child_over):(.+)$", f.code) if f.level == Level.CRITICAL else None
-            if not m:
+            if m:
+                f.level = Level.WARNING
+                f.code = f"{m.group(1)}_possible:{m.group(2)}"
+                f.message += (f". Суточная доза не подтверждена ({why}) — превышение возможно, но не установлено: "
+                              "укажите приём в единицах таблицы")
                 continue
-            f.level = Level.WARNING
-            f.code = f"{m.group(1)}_possible:{m.group(2)}"
-            f.message += (f". Суточная доза не подтверждена ({why}) — превышение возможно, но не установлено: "
-                          "укажите приём в единицах таблицы")
+            pos = re.match(r"^(within|low|low_possible|no_upper):(.+)$", f.code)
+            if not pos:
+                continue
+            f.level = Level.INFO
+            f.code = f"dose_unconfirmed:{pos.group(2)}"
+            f.message = f"Вывод о дозе не сделан — суточная доза не подтверждена. По предварительному числу: {f.message}"
+        report.findings.append(Finding(Level.WARNING, "dose_unverified",
+                                       f"Суточная доза не подтверждена: {why}. Выводы о дозах — предварительные; "
+                                       "укажите число приёмов в единицах таблицы и проверьте снова"))
         log.debug("Доза не подтверждена: %s", why)
 
     # --- источники веществ: соли, пересчёт, повторы, сумма ---------------------

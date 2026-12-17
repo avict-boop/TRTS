@@ -218,3 +218,33 @@ def test_ai_dose_basis_units():
             assert r.get("unresolved"), (c, r)
         else:
             assert not r.get("unresolved") and abs(r["perDay"] - want) < 1e-9, (c, r)
+
+
+UNVERIFIED = r"""
+const fs = require('fs'), path = require('path'), root = process.argv[1];
+const load = (n) => JSON.parse(fs.readFileSync(path.join(root, 'bad_checker/data', n + '.json'), 'utf8'));
+const e = require(path.join(root, 'site/js/engine.js')).createEngine(Object.fromEntries(['rules', 'special', 'prohibited', 'additives', 'nutrients'].map((n) => [n, load(n)])));
+const [text, why] = JSON.parse(fs.readFileSync(0, 'utf8'));
+const p = e.productFromText(text, { units_per_day: 2, amounts_per_unit: true });
+p.dose_unverified = why;
+const r = e.analyze(p);
+process.stdout.write(JSON.stringify({ verdict: r.verdict, codes: r.findings.map((f) => [f.level, f.code]) }));
+"""
+
+
+def test_unverified_dose_blocks_positive_conclusion_python_and_js():
+    """Доза не подтверждена: ни «в норме», ни «соответствует»; превышение — только «возможно» (TRTS_BAD, п. 4)."""
+    text, why = "Состав: витамин С 10 мг, витамин D3 100 мкг.", "приём в единицах «нажатие», а количества — на 1 «полоска»"
+    js = node(UNVERIFIED, [text, why])
+    p = product_from_text(text, label_text=text)
+    p.units_per_day, p.amounts_per_unit, p.dose_unverified = 2, True, why
+    r = analyze(p)
+    py = {"verdict": r.verdict, "codes": [[f.level.value, f.code] for f in r.findings]}
+    for res in (js, py):
+        codes = {c for _, c in res["codes"]}
+        assert "dose_unverified" in codes and "dose_unconfirmed:vit_c" in codes
+        assert not any(c.startswith(("within:", "over_upper:", "child_over:")) for c in codes)
+        assert "СООТВЕТСТВУЕТ (" not in res["verdict"]
+        assert not any(lvl in ("ok", "critical") and c.split(":")[0] in ("within", "over_upper") for lvl, c in res["codes"])
+    dose = lambda res: sorted(x for x in res["codes"] if x[1].startswith(("dose_", "over_", "within", "child_")))
+    assert dose(js) == dose(py)

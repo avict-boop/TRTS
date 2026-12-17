@@ -1124,13 +1124,23 @@
       }
       return null;
     }
+    /** Суточная доза не подтверждена (единицы приёма и таблицы не связаны, основа 0, группы не привязаны):
+     *  превышение — «возможно», «в норме» и «ниже нормы» не выводятся, итог не может быть «соответствует». */
     function unverifiedDose(findings, why) {
       for (const f of findings) {
-        const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code);
-        if (!m) continue;
-        f.level = "warning"; f.code = `${m[1]}_possible:${m[2]}`;
-        f.message += `. Суточная доза не подтверждена (${why}) — превышение возможно, но не установлено: укажите приём в единицах таблицы`;
+        const over = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code);
+        if (over) {
+          f.level = "warning"; f.code = `${over[1]}_possible:${over[2]}`;
+          f.message += `. Суточная доза не подтверждена (${why}) — превышение возможно, но не установлено: укажите приём в единицах таблицы`;
+          continue;
+        }
+        const pos = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
+        if (!pos) continue;
+        f.level = "info"; f.code = `dose_unconfirmed:${pos[2]}`;
+        f.message = `Вывод о дозе не сделан — суточная доза не подтверждена. По предварительному числу: ${f.message}`;
       }
+      findings.push({ level: "warning", code: "dose_unverified", ingredient: null, basis: null,
+        message: `Суточная доза не подтверждена: ${why}. Выводы о дозах — предварительные; укажите число приёмов в единицах таблицы и проверьте снова` });
       log(`Доза не подтверждена: ${why}`);
     }
 
