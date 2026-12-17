@@ -363,7 +363,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; }
+    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; doseUnverified = null; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;

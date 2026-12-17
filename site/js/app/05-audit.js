@@ -339,11 +339,12 @@
   /** Выгрузка отчёта (PDF, Word, .md, XLSX, ZIP): байты и SHA-256 — как отданы. */
   async function auditOutput(run, channel, blob, name, extra = {}) {
     if (!run) return;
+    const sourceRevision = run.meta.revision_id;   // до ожидания хеша: пока считаем, может появиться следующая ревизия (D12)
     try {
       const bytes = new Uint8Array(await blob.arrayBuffer()), sha = await sha256Of(bytes);
       const b = run.blob(bytes, { sha256: sha, media_type: blob.type || "application/octet-stream", purpose: "report_output", sensitivity: "report",
         always: channel === "md" });
-      run.add("outputs", { channel, revision_id: run.meta.revision_id, file_name: name, bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored,
+      run.add("outputs", { channel, revision_id: sourceRevision, file_name: name, bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored,
         template_version: APP_VERSION, at: AUD.iso(), regenerated: false, ...extra });
     } catch (e) { run.error({ code: "OUTPUT_HASH", stage: "output", message: e.message }); }
   }

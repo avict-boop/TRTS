@@ -37,12 +37,15 @@
   }
 
   const UNIT = "(таблет|капсул|капл|капел|саше|пакет|драже|порци|пастил|мерн|стик|флакон|ампул|tablet|capsule|softgel|serving|scoop|sachet|drop|kaps[üu]l|tablet)";
+  // приём объёмом («по 1 мл», «по 0,15 мл») — отдельно от штук: таблица часто «в 1 мл раствора» (аудит 17.12, D01/D02)
+  const UNIT_OR_ML = "(мл(?![\\p{L}])|ml(?![\\p{L}])|таблет|капсул|капл|капел|саше|пакет|драже|порци|пастил|мерн|стик|флакон|ампул|tablet|capsule|softgel|serving|scoop|sachet|drop|kaps[üu]l)";
+  const unitKind = (u) => (/^(?:мл|ml)$/i.test(u || "") ? "мл" : /^(?:капл|капел|drop)/i.test(u || "") ? "капля" : "шт");
 
   const NUM = "(\\d+(?:[.,]\\d+)?|½|¼|¾|\\d+\\s*/\\s*\\d+)";
   const FRAC = { "½": 0.5, "¼": 0.25, "¾": 0.75 };
   const toNum = (x) => FRAC[x] ?? (/\//.test(x) ? (([a, b]) => +a / +b)(x.split("/")) : +x.replace(",", "."));
   // «по 1–3 капсулы», «по ½ таблетки», «2 капсулы», «take 2 capsules»; «от 1 до 3 капсул»
-  const COUNT_RE = new RegExp(`(?:(по|take|принимать|принимают)\\s+)?(?:от\\s+)?${NUM}(?:\\s*(?:[-–—]|до|to|or|или)\\s*${NUM})?\\s*${UNIT}`, "giu");
+  const COUNT_RE = new RegExp(`(?:(по|take|принимать|принимают)\\s+)?(?:от\\s+)?${NUM}(?:\\s*(?:[-–—]|до|to|or|или)\\s*${NUM})?\\s*${UNIT_OR_ML}`, "giu");
   const TIMES_RE = /(\d+)(?:\s*[-–—]\s*(\d+))?\s*(?:раз|раза|times|kez)|(однократно|один раз|once)|(дважды|два раза|twice)|(трижды|три раза|thrice|three times)|(четыре раза|four times)/iu;
   const fmtN = (n) => String(Math.round(n * 100) / 100).replace(".", ",");
 
@@ -64,7 +67,7 @@
         const k = TIMES_RE.exec(seg) || (i === 0 ? TIMES_RE.exec(s.slice(0, m.index)) : null);
         const kHi = !k ? 1 : k[1] ? +(k[2] || k[1]) : k[3] ? 1 : k[4] ? 2 : k[5] ? 3 : 4;
         const kLo = k && k[1] ? +k[1] : kHi;
-        const n = hi * kHi, hit = { n, from: sent.trim(), range: hi !== lo || kHi !== kLo, lo: lo * kLo };
+        const n = hi * kHi, hit = { n, from: sent.trim(), range: hi !== lo || kHi !== kLo, lo: lo * kLo, unit: unitKind(m[4]) };
         // «не более 4 капсул в сутки» — предел, а не режим приёма: только если режима нет
         if (/(не\s+более|не\s+больше|не\s+превыша\p{L}*|максимум|up to|no more than|max\.?)\s*$/u.test(s.slice(Math.max(0, m.index - 20), m.index))) {
           if (!cap || n > cap.n) cap = { ...hit, cap: true };
@@ -80,7 +83,7 @@
     if (best.cap) notes.push(`режим приёма не указан, есть только предел «не более ${fmtN(best.n)} в сутки» — для проверки взят он`);
     else if (best.range) notes.push(`приём от ${fmtN(best.lo)} до ${fmtN(best.n)} в сутки — для проверки взят наибольший (${fmtN(best.n)})`);
     if (best.groups) notes.push(`для разных групп разный приём — для проверки взят наибольший (${fmtN(best.n)} в сутки)`);
-    return { n: best.n, from: best.from, note: notes.join("; ") };
+    return { n: best.n, from: best.from, note: notes.join("; "), unit: best.unit };
   }
 
   /** На сколько единиц указаны количества: «Содержание в 2 капсулах» → 2, «в суточной дозе» → daily. */
@@ -102,8 +105,36 @@
   }
 
   /** Итог для проверки: приёмов в сутки с учётом основы дозировки. → { perDay, perUnit, note } */
+  /** Таблица на объём: «Состав 1 мл раствора», «Содержание в 0,15 мл» → мл; иначе null. */
+  function volumeBasis(text) {
+    const m = /(?:содержани\p{L}*|содержится|состав\p{L}*|в)\s+(?:в\s+)?(\d+(?:[.,]\d+)?)\s*(?:мл|ml)(?![\p{L}])/iu.exec(String(text));
+    return m && +m[1].replace(",", ".") > 0 ? { ml: +m[1].replace(",", "."), from: m[0].trim() } : null;
+  }
+  /** Сколько мл в одной капле — только если соотношение напечатано на этикетке («1 мл (20 капель)», «20 капель (1 мл)»,
+   *  «1 мл = 20 капель»); разные соотношения — null. */
+  function mlPerDrop(text) {
+    const vals = new Set();
+    const t = String(text).replace(/(\d)\s*,\s*(\d)/g, "$1.$2");
+    for (const m of t.matchAll(/(\d+(?:\.\d+)?)\s*(?:мл|ml)(?![\p{L}])(?:\s+\p{L}+)?\s*[(=—–]\s*(?:около|примерно|≈|~)?\s*(\d+)\s*(?:капл|капел|drop)/giu)) vals.add(+m[1] / +m[2]);
+    for (const m of t.matchAll(/(\d+)\s*(?:капл|капел|drop)\p{L}*\s*[(=—–]\s*(?:около|примерно|≈|~)?\s*(\d+(?:\.\d+)?)\s*(?:мл|ml)(?![\p{L}])/giu)) vals.add(+m[2] / +m[1]);
+    const v = [...vals].filter((x) => x > 0);
+    return v.length && v.every((x) => Math.abs(x - v[0]) <= 0.02 * v[0]) ? v[0] : null;
+  }
   function dosing(text) {
     const g = perDay(text), b = doseBasis(text), gNote = g && g.note ? `; ${g.note}` : "";
+    const vb = volumeBasis(text);
+    if (g && vb && g.unit !== "шт") {
+      // таблица на объём, приём в мл или каплях: сколько таких объёмов в сутки
+      const k = g.unit === "мл" ? 1 : mlPerDrop(text);
+      if (k != null) {
+        const per = (g.n * k) / vb.ml;
+        return { perDay: per, perUnit: true, found: true, from: g.from,
+          note: `Количества указаны на ${fmtN(vb.ml)} мл («${vb.from}»); принимается ${fmtN(g.n)} ${g.unit === "мл" ? "мл" : `капель (${fmtN(g.n * k)} мл по соотношению на этикетке)`} в сутки → ${fmtN(per)} × количество на ${fmtN(vb.ml)} мл${gNote}` };
+      }
+      return { perDay: g.n, perUnit: true, found: true, from: g.from,
+        unverified: `приём в каплях, а количества — на ${fmtN(vb.ml)} мл; соотношение капель и мл на этикетке не найдено`,
+        note: `Количества указаны на ${fmtN(vb.ml)} мл («${vb.from}»), а приём — ${fmtN(g.n)} капель в сутки: сколько мл в капле, на этикетке не указано — в поле ${fmtN(g.n)}, укажите число вручную${gNote}` };
+    }
     if (b && b.daily) return { perDay: 1, perUnit: false, note: `Количества указаны на суточную дозу («${b.from}»)`, from: g && g.from, found: true };
     if (b && b.n > 1) {
       // количества на b.n единиц, принимается g.n единиц в сутки → g.n / b.n таких порций (в т. ч. половина: 1 капсула из 2)
@@ -116,5 +147,5 @@
     return { perDay: g.n, perUnit: true, note: g.note ? g.note[0].toUpperCase() + g.note.slice(1) : "", from: g.from, found: true };
   }
 
-  return { stripWebNoise, perDay, doseBasis, dosing };
+  return { stripWebNoise, perDay, doseBasis, dosing, volumeBasis, mlPerDrop };
 });

@@ -294,10 +294,15 @@
   }
 
   // ----------------------------------------------------------------- DOCX
+  const XML_BAD = /[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu;
+  /** Текст для XML 1.0: недопустимые символы (управляющие, одиночные суррогаты) — пробелом. */
+  const xmlSafe = (text) => String(text ?? "").replace(XML_BAD, " ");
   function docxDocument(m) {
     const D = root.docx;
     const { Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, BorderStyle, ShadingType, Footer, PageNumber, HeadingLevel } = D;
-    const run = (text, o = {}) => new TextRun({ text, ...o });
+    // XML 1.0 не допускает управляющих символов (U+0007, U+0008 из текста PDF): Word не откроет файл (D13).
+    // Фильтруем только при записи документа — исходный текст и отчёт не меняются.
+    const run = (text, o = {}) => new TextRun({ ...o, text: xmlSafe(text) });
     const p = (children, o = {}) => new Paragraph({ children: [].concat(children).map((c) => (typeof c === "string" ? run(c) : c)), ...o });
     const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
     const line = { style: BorderStyle.SINGLE, size: 4, color: COLORS.line };
@@ -479,7 +484,7 @@
     children.push(p(run(m.disclaimer, { size: 16, color: COLORS.muted }), { spacing: { before: 300 } }));
 
     return new D.Document({
-      creator: "Анализатор БАД", title: `Отчёт о проверке БАД — ${m.product}`, description: m.verdict,
+      creator: "Анализатор БАД", title: xmlSafe(`Отчёт о проверке БАД — ${m.product}`), description: xmlSafe(m.verdict),
       styles: {
         default: { document: { run: { font: "Calibri", size: 21, color: COLORS.text }, paragraph: { spacing: { after: 60, line: 264 } } } },
         paragraphStyles: [

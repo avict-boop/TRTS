@@ -889,10 +889,23 @@
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
         else add("warning", "label_missing", "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам");   // итог без маркировки — не «соответствует»
       }
+      if (p.dose_unverified) unverifiedDose(findings, p.dose_unverified);
       const rep = buildReport(p, findings, nutrientsOut, labelOut);
       log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +
         `инфо ${rep.counts.info}, ok ${rep.counts.ok})`);
       return rep;
+    }
+
+    /** Суточная доза не подтверждена (приём и таблица в несвязанных единицах — капли и мл без соотношения на этикетке):
+     *  превышение по такой дозе — «возможно», а не нарушение (аудит 17.12, D01). */
+    function unverifiedDose(findings, why) {
+      for (const f of findings) {
+        const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code);
+        if (!m) continue;
+        f.level = "warning"; f.code = `${m[1]}_possible:${m[2]}`;
+        f.message += `. Суточная доза не подтверждена (${why}) — превышение возможно, но не установлено: укажите приём в единицах таблицы`;
+      }
+      log(`Доза не подтверждена: ${why}`);
     }
 
     function checkProhibited(ing, add, actives) {

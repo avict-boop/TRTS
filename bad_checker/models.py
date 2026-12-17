@@ -56,6 +56,8 @@ class Product:
     audience: Optional[dict] = None
     # Что видно на изображении упаковки (от ИИ): {"eac": "есть"|"нет"|"не видно", "datamatrix": …}
     facts: Optional[dict] = None
+    # Суточная доза не подтверждена (приём и таблица в несвязанных единицах): причина; превышение — «возможно»
+    dose_unverified: Optional[str] = None
 
 
 @dataclass

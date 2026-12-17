@@ -8,23 +8,42 @@
   const MIME = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
   let files = {};                         // kind → { promise, out: { blob, name, file, url } }
   function resetFiles() {
-    for (const f of Object.values(files)) if (f.out) URL.revokeObjectURL(f.out.url);
+    for (const f of Object.values(files)) { f.dead = true; if (f.out) URL.revokeObjectURL(f.out.url); }
     files = {};
   }
-  /** Подготовить файл (один раз на результат). */
+  /** Снимок отчёта до генерации: реестр и ИИ дописывают в тот же объект, пока файл готовится в фоне. */
+  function snapshot(o) {
+    try { return structuredClone(o); } catch { return JSON.parse(JSON.stringify(o)); }
+  }
+  /** Ревизия, итог и состав замечаний — если что-то из этого сменилось, файл устарел. */
+  const stamp = (rep, run) => JSON.stringify([run ? run.id : null, run ? run.meta.revision_id || null : null, rep && rep.verdict, rep && rep.counts,
+    rep && (rep.findings || []).length, rep && (rep.nutrients || []).map((n) => [n.nutrient_id, n.daily_amount])]);
+  class StaleFile extends Error {}
+  /** Подготовить файл (один раз на результат). Готовый файл без изменений отдаётся, только если отчёт и ревизия
+   *  те же, что были в начале: иначе он не записывается в журнал аудита и не показывается (D12). */
   function prepare(kind) {
     if (files[kind]) return files[kind].promise;
     const entry = files[kind] = {};
-    const forReport = report, t = performance.now();
-    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta()).then(({ blob, name }) => {
-      if (forReport !== report) throw new Error("Результат изменился — повторите");
+    const forReport = report, owner = curRun, t = performance.now();
+    const rev = owner ? owner.meta.revision_id || null : null, before = stamp(report, owner);
+    const frozen = snapshot(report), meta = exportMeta();
+    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess }).status;
+    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(frozen, meta).then(({ blob, name }) => {
+      if (entry.dead || files[kind] !== entry || forReport !== report || owner !== curRun || stamp(report, owner) !== before)
+        throw new StaleFile("Результат изменился, пока готовился файл — готовлю заново");
       const file = new File([blob], name, { type: MIME[kind] });
       entry.out = { blob, name, file, url: URL.createObjectURL(file) };
-      auditOutput(curRun, kind, blob, name, { readiness: BadExport.printReadiness(forReport, { doubts: aiDoubts(), doseGuess }).status });
-      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
+      auditOutput(owner, kind, blob, name, { readiness, revision_id: rev });
+      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name} (ревизия ${rev || "—"}), ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
       return entry.out;
-    }).catch((e) => { delete files[kind]; throw e; });
+    }).catch((e) => { if (files[kind] === entry) delete files[kind]; throw e; });
     return entry.promise;
+  }
+  /** Подготовить файл; если за время подготовки результат сменился — ещё раз уже для нового (до 3 попыток). */
+  async function prepareCurrent(kind) {
+    for (let i = 0; ; i++) {
+      try { return await prepare(kind); } catch (e) { if (!(e instanceof StaleFile) || i >= 2 || !report) throw e; }
+    }
   }
   /** Отдать готовый файл — вызывается прямо в обработчике нажатия, без ожидания. */
   const KIND_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Excel", zip: "архив" };
@@ -60,7 +79,7 @@
     btns.forEach((b) => (b.disabled = true));
     st.textContent = kind === "pdf" ? "Готовлю PDF…" : "Готовлю документ Word…";
     try {
-      const out = await prepare(kind);
+      const out = await prepareCurrent(kind);
       if (IS_IOS || STANDALONE) {
         // после ожидания iPhone уже не считает действие нажатием пользователя — нужна ещё одна кнопка
         st.replaceChildren(el("span", {}, "Файл готов. "), el("button", { type: "button", class: "btn primary small",
@@ -75,7 +94,7 @@
   /** Сразу после проверки — подготовить PDF и Word в фоне, чтобы нажатие сохраняло мгновенно. */
   function prefetchFiles() {
     resetFiles();
-    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, "warn")); };
+    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, e instanceof StaleFile ? "info" : "warn")); };
     (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(go);
   }
 

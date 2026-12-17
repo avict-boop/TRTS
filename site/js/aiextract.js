@@ -143,16 +143,87 @@
     for (let q = 2; q <= 12; q++) if (Math.abs(x * q - Math.round(x * q)) < 1e-6) return `${Math.round(x * q)}/${q} (≈${(Math.round(x * 1000) / 1000).toString().replace(".", ",")})`;
     return (Math.round(x * 1000) / 1000).toString().replace(".", ",");
   }
+  // ---- единицы приёма и единицы таблицы (аудит 17.12, D01/D02): мл, капли, граммы, штуки
+  // мл и капли, граммы и мерные ложки связываются только соотношением, напечатанным на этой этикетке
+  const MEASURE_RE = /(\d+(?:[.,]\d+)?)\s*(мл|ml|л|капл\p{L}*|капел\p{L}*|кап\.|drops?|мг|г|гр|грамм\p{L}*|кг|капсул\p{L}*|таблет\p{L}*|пастил\p{L}*|драже|саше|пакет\p{L}*|стик\p{L}*|(?:мерн\p{L}*\s+)?ложк\p{L}*|порци\p{L}*)(?![\p{L}])/giu;
+  /** Единица → [класс, множитель к основной единице класса]; «порция» и пустое — без класса. */
+  function unitClass(u) {
+    const t = String(u || "").toLowerCase().replace(/ё/g, "е").trim();
+    if (!t || /^порци/.test(t)) return null;
+    if (/^(?:мл|ml|миллилитр)/.test(t)) return ["мл", 1];
+    if (/^л$|^литр/.test(t)) return ["мл", 1000];
+    if (/^(?:капл|капел|кап\.?$|drop)/.test(t)) return ["капля", 1];
+    if (/^мг$|^миллиграмм/.test(t)) return ["г", 0.001];
+    if (/^(?:г|гр|грамм\p{L}*)$/u.test(t)) return ["г", 1];
+    if (/^кг$/.test(t)) return ["г", 1000];
+    if (/ложк/.test(t)) return ["ложка", 1];
+    if (/^(?:саше|пакет|стик)/.test(t)) return ["саше", 1];
+    return ["шт", 1];                      // капсула, таблетка, пастилка, драже — штуки
+  }
+  const numOf = (x) => Number(String(x).replace(",", "."));
+  /** Первое «число + единица» в цитате основы таблицы («в 1 мл», «в 2 капсулах», «Состав 1 мл раствора»). */
+  function basisMeasure(evidence) {
+    for (const m of String(evidence || "").matchAll(MEASURE_RE)) {
+      const c = unitClass(m[2]);
+      if (c && numOf(m[1]) > 0) return { qty: numOf(m[1]) * c[1], cls: c[0], raw: m[0] };
+    }
+    return null;
+  }
+  /** Соотношения единиц, напечатанные на этикетке: «1 мл (20 капель)», «20 капель (1 мл)», «1 ложка = 5 г».
+   *  → Map «класс→класс» → [сколько второго в одном первом]; разные значения одной пары — неоднозначно. */
+  function unitEquivalences(texts) {
+    const U = "(мл|ml|л|капл\\p{L}*|капел\\p{L}*|кап\\.|drops?|мг|г|гр|грамм\\p{L}*|(?:мерн\\p{L}*\\s+)?ложк\\p{L}*|саше|пакет\\p{L}*)";
+    const re = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])(?:\\s+\\p{L}+){0,2}?\\s*(?:\\(|=|—|–)\\s*(?:около|примерно|≈|~)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])`, "giu");
+    const out = new Map();
+    for (const t of texts) for (const m of String(t || "").matchAll(re)) {
+      const a = unitClass(m[2]), b = unitClass(m[4]), x = numOf(m[1]), y = numOf(m[3]);
+      if (!a || !b || a[0] === b[0] || !(x > 0) || !(y > 0)) continue;
+      const k = (y * b[1]) / (x * a[1]);
+      for (const [key, v] of [[`${a[0]}→${b[0]}`, k], [`${b[0]}→${a[0]}`, 1 / k]]) {
+        if (!out.has(key)) out.set(key, []);
+        if (!out.get(key).some((w) => Math.abs(w - v) <= 0.02 * Math.max(w, v))) out.get(key).push(v);
+      }
+    }
+    return out;
+  }
+  /** Сколько «основ таблицы» в сутки: приём и основа в одних единицах — делением; в разных — только через
+   *  соотношение с этикетки; иначе доза не подтверждена (unresolved) и превышение не может быть «установленным». */
+  function doseBasis(data) {
+    const d = data.dosing || {}, b = data.amount_basis || {};
+    const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
+    if (b.kind === "per_day") return { perDay: 1, perUnit: false, note: "количества — на суточную дозу", formula: "количества указаны на сутки" };
+    const ic = unitClass(d.unit_name), unitName = d.unit_name || "ед.";
+    const meas = basisMeasure(b.evidence);
+    let qty, cls;
+    if (meas) { qty = meas.qty; cls = meas.cls; }
+    else { qty = b.kind === "per_serving" && b.units > 0 ? b.units : 1; cls = ic ? ic[0] : null; }
+    const basisText = meas ? `«${meas.raw}»` : b.kind === "per_serving" ? `порцию из ${fmtFrac(qty)} ${unitName}` : `1 ${unitName}`;
+    if (daily == null) return { perDay: 1, perUnit: true, note: `количества — на ${basisText}; приём не указан → 1 порция`, formula: "приём не указан" };
+    // приём без единицы — в единицах основы (как напечатано в таблице)
+    const dailyQty = ic ? daily * ic[1] : daily, dailyCls = ic ? ic[0] : cls;
+    const show = `${fmtFrac(daily)} ${unitName}`;
+    if (!cls || dailyCls === cls) {
+      const perDay = dailyQty / qty;        // 1 капсула из 3 — ровно 1/3 порции; 0,15 мл при основе 0,15 мл — 1
+      return { perDay, perUnit: true, note: `количества — на ${basisText}; в сутки ${show} → ${fmtFrac(perDay)} порц.`,
+        formula: `${show} ÷ ${fmtFrac(qty)} ${cls || unitName} = ${fmtFrac(perDay)}` };
+    }
+    const eq = unitEquivalences([d.evidence, b.evidence, data.transcript]).get(`${dailyCls}→${cls}`);
+    if (eq && eq.length === 1) {
+      const inBasis = dailyQty * eq[0], perDay = inBasis / qty;
+      return { perDay, perUnit: true, note: `количества — на ${basisText}; в сутки ${show} = ${fmtFrac(inBasis)} ${cls} (соотношение напечатано на этикетке) → ${fmtFrac(perDay)} порц.`,
+        formula: `${show} × ${fmtFrac(eq[0])} ${cls}/${dailyCls} ÷ ${fmtFrac(qty)} ${cls} = ${fmtFrac(perDay)}` };
+    }
+    // единицы не связаны: число в поле — только предположение; итог по дозе — «возможно», не «установлено»
+    const guess = b.kind === "per_serving" && b.units > 0 ? daily / b.units : daily;
+    const why = eq ? `на этикетке разные соотношения ${dailyCls} и ${cls}` : `соотношение «${dailyCls}» и «${cls}» на этикетке не найдено`;
+    return { perDay: guess, perUnit: true, unresolved: `приём в «${unitName}», а количества — на ${basisText}: ${why}`,
+      note: `количества — на ${basisText}; приём ${show} — ${why}; в поле ${fmtFrac(guess)} — предположение, проверьте`, formula: null };
+  }
   /** Анкета → продукт для движка: вещества с количеством, перечень состава, приёмов в сутки, на что указаны количества. */
   function toProduct(data, cfg, engine) {
     const log = [], d = data.dosing || {}, b = data.amount_basis || {};
-    const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
-    let perDay = daily || 1, perUnit = true, basisNote;
-    if (b.kind === "per_day") { perDay = 1; perUnit = false; basisNote = "количества — на суточную дозу"; }
-    else if (b.kind === "per_serving" && b.units > 1) {
-      perDay = daily ? daily / b.units : 1;     // 1 капсула из 3 — ровно 1/3 порции, без округления до 0,33
-      basisNote = `количества — на порцию из ${b.units} ед.; ${daily ? `в сутки ${daily} ед. → ${fmtFrac(perDay)} порц.` : "приём не указан → 1 порция"}`;
-    } else basisNote = `количества — на 1 ед.; в сутки ${daily ?? "1 (не указано)"} ед.`;
+    const db = doseBasis(data);
+    const perDay = db.perDay, perUnit = db.perUnit, basisNote = db.note;
     log.push(`Дозировка: приём ${d.units_per_intake ?? "?"} × ${d.intakes_per_day ?? "?"} в день (${d.unit_name || "ед."}); основа «${b.kind || "unknown"}»` +
       `${b.units ? ` (${b.units} ед.)` : ""} → приёмов в сутки для проверки ${perDay}, количества ${perUnit ? "на приём" : "на сутки"}. ${basisNote}`);
     const ingredients = [];
@@ -178,6 +249,7 @@
       `вспомогательных ${(data.ingredients || []).filter((g) => g.role === "excipient").length})`);
     const p = data.product || {};
     return { name: p.name ? `«${String(p.name).replace(/^[«"\s]+|[»"\s]+$/g, "")}»` : null, ingredients, units_per_day: perDay, amounts_per_unit: perUnit,
+      dose_unverified: db.unresolved || null, dose_formula: db.formula,
       label_text: data.transcript || "", sections: data.sections || [], basisNote, log,
       // что видно на изображении упаковки — знак ЕАС и код «Честный знак» (для проверки этикетки)
       facts: data.packaging ? { eac: data.packaging.eac_mark, datamatrix: data.packaging.datamatrix, pack: data.packaging.pack_marks } : null };
@@ -280,5 +352,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

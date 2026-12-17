@@ -15,7 +15,7 @@
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
   const APP_VERSION = "2026-12-16.8";
-  const APP_BUILD = "19ec39ac8e89";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_BUILD = "aaa5382a2839";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -432,11 +432,12 @@
   /** Выгрузка отчёта (PDF, Word, .md, XLSX, ZIP): байты и SHA-256 — как отданы. */
   async function auditOutput(run, channel, blob, name, extra = {}) {
     if (!run) return;
+    const sourceRevision = run.meta.revision_id;   // до ожидания хеша: пока считаем, может появиться следующая ревизия (D12)
     try {
       const bytes = new Uint8Array(await blob.arrayBuffer()), sha = await sha256Of(bytes);
       const b = run.blob(bytes, { sha256: sha, media_type: blob.type || "application/octet-stream", purpose: "report_output", sensitivity: "report",
         always: channel === "md" });
-      run.add("outputs", { channel, revision_id: run.meta.revision_id, file_name: name, bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored,
+      run.add("outputs", { channel, revision_id: sourceRevision, file_name: name, bytes: bytes.length, sha256: sha, blob_ref: b.ref, stored: b.stored,
         template_version: APP_VERSION, at: AUD.iso(), regenerated: false, ...extra });
     } catch (e) { run.error({ code: "OUTPUT_HASH", stage: "output", message: e.message }); }
   }
@@ -1613,7 +1614,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; }
+    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; doseUnverified = null; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
@@ -2035,8 +2036,8 @@
     $("comp-more").hidden = !$("comp-list-2").children.length;
   };
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
-  let doseGuess = false;
-  $("perday").addEventListener("input", () => { doseGuess = false; });
+  let doseGuess = false, doseUnverified = null;
+  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; });   // число подтвердил человек
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
   function secRow(sec) {
@@ -2090,7 +2091,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
-    doseGuess = d.found === false && !d.note.startsWith("Количества");
+    doseGuess = (d.found === false && !d.note.startsWith("Количества")) || !!d.unverified; doseUnverified = d.unverified || null;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
       : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
@@ -2125,7 +2126,7 @@
     return { rawText: raw, name, compBlock, dose,
       rows: [...product.ingredients.filter((i) => i.amount != null), ...product.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: splitSections(text, compBlock).map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })),
-      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, percentLines: [], facts: null };
+      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || null, percentLines: [], facts: null };
   }
   function fieldsFromAI(ex) {
     const p = productFromAI(ex);
@@ -2141,7 +2142,7 @@
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
       rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
-      perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit,
+      perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit, doseUnverified: p.dose_unverified || null,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
     };
   }
@@ -2165,6 +2166,8 @@
     return { name: String(f.name || "").trim() || "Без названия", ingredients, units_per_day: f.perDay ?? 0, amounts_per_unit: f.perUnit,
       // ИИ: маркировка — по полному тексту этикетки (разделы ИИ не включают заголовок, СГР, изготовителя), плюс правки разделов
       label_text: [...labelText, ...f.percentLines].join("\n"),
+      // приём и таблица в несвязанных единицах (капли и мл без соотношения на этикетке): превышение — «возможно» (D01)
+      ...(f.doseUnverified ? { dose_unverified: f.doseUnverified } : {}),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
       facts: f.facts };
   }
@@ -2181,9 +2184,10 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
-    doseGuess = false;
+    doseGuess = !!f.doseUnverified; doseUnverified = f.doseUnverified;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
-    $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""} Проверьте.`;
+    $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
+      (p.dose_formula ? ` Расчёт: ${p.dose_formula}.` : "") + (f.doseUnverified ? " Единицы приёма и таблицы не связаны — укажите число вручную." : " Проверьте.");
     const warn = ex.checks.filter((c) => c.level === "warning");
     // сомнения ИИ — списком в заметном блоке, а не одним абзацем
     const msgs = [...new Set(warn.map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
@@ -2278,7 +2282,7 @@
       amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1" }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
-      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked,
+      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified,
       percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
 
@@ -3214,23 +3218,42 @@
   const MIME = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
   let files = {};                         // kind → { promise, out: { blob, name, file, url } }
   function resetFiles() {
-    for (const f of Object.values(files)) if (f.out) URL.revokeObjectURL(f.out.url);
+    for (const f of Object.values(files)) { f.dead = true; if (f.out) URL.revokeObjectURL(f.out.url); }
     files = {};
   }
-  /** Подготовить файл (один раз на результат). */
+  /** Снимок отчёта до генерации: реестр и ИИ дописывают в тот же объект, пока файл готовится в фоне. */
+  function snapshot(o) {
+    try { return structuredClone(o); } catch { return JSON.parse(JSON.stringify(o)); }
+  }
+  /** Ревизия, итог и состав замечаний — если что-то из этого сменилось, файл устарел. */
+  const stamp = (rep, run) => JSON.stringify([run ? run.id : null, run ? run.meta.revision_id || null : null, rep && rep.verdict, rep && rep.counts,
+    rep && (rep.findings || []).length, rep && (rep.nutrients || []).map((n) => [n.nutrient_id, n.daily_amount])]);
+  class StaleFile extends Error {}
+  /** Подготовить файл (один раз на результат). Готовый файл без изменений отдаётся, только если отчёт и ревизия
+   *  те же, что были в начале: иначе он не записывается в журнал аудита и не показывается (D12). */
   function prepare(kind) {
     if (files[kind]) return files[kind].promise;
     const entry = files[kind] = {};
-    const forReport = report, t = performance.now();
-    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(report, exportMeta()).then(({ blob, name }) => {
-      if (forReport !== report) throw new Error("Результат изменился — повторите");
+    const forReport = report, owner = curRun, t = performance.now();
+    const rev = owner ? owner.meta.revision_id || null : null, before = stamp(report, owner);
+    const frozen = snapshot(report), meta = exportMeta();
+    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess }).status;
+    entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(frozen, meta).then(({ blob, name }) => {
+      if (entry.dead || files[kind] !== entry || forReport !== report || owner !== curRun || stamp(report, owner) !== before)
+        throw new StaleFile("Результат изменился, пока готовился файл — готовлю заново");
       const file = new File([blob], name, { type: MIME[kind] });
       entry.out = { blob, name, file, url: URL.createObjectURL(file) };
-      auditOutput(curRun, kind, blob, name, { readiness: BadExport.printReadiness(forReport, { doubts: aiDoubts(), doseGuess }).status });
-      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name}, ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
+      auditOutput(owner, kind, blob, name, { readiness, revision_id: rev });
+      dbg(`Отчёт ${kind.toUpperCase()} готов: ${name} (ревизия ${rev || "—"}), ${(blob.size / 1024).toFixed(0)} КБ за ${Math.round(performance.now() - t)} мс`);
       return entry.out;
-    }).catch((e) => { delete files[kind]; throw e; });
+    }).catch((e) => { if (files[kind] === entry) delete files[kind]; throw e; });
     return entry.promise;
+  }
+  /** Подготовить файл; если за время подготовки результат сменился — ещё раз уже для нового (до 3 попыток). */
+  async function prepareCurrent(kind) {
+    for (let i = 0; ; i++) {
+      try { return await prepare(kind); } catch (e) { if (!(e instanceof StaleFile) || i >= 2 || !report) throw e; }
+    }
   }
   /** Отдать готовый файл — вызывается прямо в обработчике нажатия, без ожидания. */
   const KIND_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Excel", zip: "архив" };
@@ -3266,7 +3289,7 @@
     btns.forEach((b) => (b.disabled = true));
     st.textContent = kind === "pdf" ? "Готовлю PDF…" : "Готовлю документ Word…";
     try {
-      const out = await prepare(kind);
+      const out = await prepareCurrent(kind);
       if (IS_IOS || STANDALONE) {
         // после ожидания iPhone уже не считает действие нажатием пользователя — нужна ещё одна кнопка
         st.replaceChildren(el("span", {}, "Файл готов. "), el("button", { type: "button", class: "btn primary small",
@@ -3281,7 +3304,7 @@
   /** Сразу после проверки — подготовить PDF и Word в фоне, чтобы нажатие сохраняло мгновенно. */
   function prefetchFiles() {
     resetFiles();
-    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, "warn")); };
+    const go = () => { if (!report) return; prepare("pdf").then(() => prepare("docx")).catch((e) => dbg(`Фоновая подготовка отчёта: ${e.message}`, e instanceof StaleFile ? "info" : "warn")); };
     (window.requestIdleCallback || ((f) => setTimeout(f, 400)))(go);
   }
 

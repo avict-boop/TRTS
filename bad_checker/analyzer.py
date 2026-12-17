@@ -666,6 +666,8 @@ class Analyzer:
         self._report_pct_basis(report)
 
         self._check_full_text(product, report)
+        if product.dose_unverified:
+            self._unverified_dose(report, product.dose_unverified)
         if product.label_text:
             self._check_label(product.label_text, report, product)
         else:
@@ -676,6 +678,19 @@ class Analyzer:
                   report.count(Level.CRITICAL), report.count(Level.WARNING), report.count(Level.INFO),
                   report.count(Level.OK))
         return report
+
+    @staticmethod
+    def _unverified_dose(report: Report, why: str) -> None:
+        """Суточная доза не подтверждена (капли и мл без соотношения на этикетке): превышение — «возможно» (аудит 17.12, D01)."""
+        for f in report.findings:
+            m = re.match(r"^(over_upper|child_over):(.+)$", f.code) if f.level == Level.CRITICAL else None
+            if not m:
+                continue
+            f.level = Level.WARNING
+            f.code = f"{m.group(1)}_possible:{m.group(2)}"
+            f.message += (f". Суточная доза не подтверждена ({why}) — превышение возможно, но не установлено: "
+                          "укажите приём в единицах таблицы")
+        log.debug("Доза не подтверждена: %s", why)
 
     # --- источники веществ: соли, пересчёт, повторы, сумма ---------------------
     @staticmethod

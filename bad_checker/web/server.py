@@ -136,6 +136,8 @@ def _handle_analyze(payload: dict) -> dict:
     product = product_from_text(composition, name=_text(payload, "name") or "Без названия",
                                 units_per_day=per_day, label_text=label)
     product.amounts_per_unit = per_unit
+    # приём в единицах, не связанных с таблицей (капли и мл без соотношения): превышение — «возможно»
+    product.dose_unverified = _text(payload, "dose_unverified") or None
     report = analyze(product)
     result = to_dict(report)
     result["ocr_text"] = ocr_text
