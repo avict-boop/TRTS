@@ -156,6 +156,34 @@ S.ai_names = async () => {
     nutrients: Object.fromEntries(r.nutrients.map((n) => [n.nutrient_id, n.daily_amount])), codes: r.findings.map((f) => f.code) };
 };
 
+/** D10/D11/D19: «устранено» только с положительной проверкой того же критерия, группы и нормы; одинаковые коды — по строкам. */
+S.recheck = async () => {
+  const recheck = vm.runInNewContext("(" + range(read("site/js/app/30-history.js"), "function recheckDiff(", "  function deleteHistory(").trim() + ")");
+  const adult = "Взрослые (2 в сутки)", child = "Дети с 4 лет (1 в сутки)";
+  const mg = { nutrient_id: "magnesium", name: "Магний", daily_amount: 300, daily_min: 300, unit: "мг", upper: 350, adequate: 400 };
+  const base = (findings, extra = {}) => ({ text: "Текст 1", snap: { findings, doses: [], label: [] }, ...extra });
+  const pack = (d) => ({ fixed: d.fixed, kept: d.kept, unknown: d.unknown, added: d.added, items: d.items.map((i) => [i.code, i.group, i.state, i.proof && i.proof.kind]) });
+  return {
+    sameText: pack(recheck(base([["critical", "over_upper:magnesium", "превышение", "", "", "Магний"]]),
+      { findings: [{ level: "ok", code: "within:magnesium", message: "в норме" }], nutrients: [mg], label_checks: [] }, "Текст 1")),
+    noProof: pack(recheck(base([["warning", "unknown_ingredient", "«Экстракт А» нет в справочнике", "", "", "Экстракт А"]]),
+      { findings: [], nutrients: [], label_checks: [] }, "Текст 2")),
+    scopes: pack(recheck(base([
+      ["critical", "over_upper:iron", "Взрослые: превышение железа", "", adult, "железо"],
+      ["critical", "child_over:iron", "Дети: превышение железа", "", child, "железо"],
+      ["warning", "unknown_ingredient", "«Экстракт А» нет в справочнике", "", "", "Экстракт А"],
+      ["warning", "unknown_ingredient", "«Экстракт Б» нет в справочнике", "", "", "Экстракт Б"]]),
+      { findings: [{ level: "critical", code: "child_over:iron", message: "Дети: превышение железа 8,5 мг", group: "Дети с 4 лет (1 в сутки)", ingredient: "железо" },
+        { level: "warning", code: "unknown_ingredient", message: "«Экстракт А» нет в справочнике", ingredient: "Экстракт А" }],
+      nutrients: [{ nutrient_id: "iron", name: "Железо", daily_amount: 17, unit: "мг", upper: 40, adequate: 14, group: "Взрослые (2 в сутки)" },
+        { nutrient_id: "iron", name: "Железо", daily_amount: 8.5, unit: "мг", upper: 40, adequate: 14, group: child }], label_checks: [] }, "Текст 2")),
+    normChanged: pack(recheck(base([["critical", "over_upper:magnesium", "превышение", "", "", "Магний"]], { snap: { findings: [["critical", "over_upper:magnesium", "превышение", "", "", "Магний"]], doses: [["Магний", 500, 500, "мг", 250, ""]], label: [] } }),
+      { findings: [], nutrients: [mg], label_checks: [] }, "Текст 2")),
+    lowFixed: pack(recheck(base([["info", "x", "x"], ["warning", "low:magnesium", "мало магния", "", "", "Магний"]]),
+      { findings: [], nutrients: [mg], label_checks: [] }, "Текст 2")),
+  };
+};
+
 (async () => {
   for (const [k, f] of Object.entries(S)) {
     if (ONLY && !ONLY.has(k)) continue;

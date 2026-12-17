@@ -208,3 +208,30 @@ def test_d03_d08_ai_names_keep_share_and_markers(js):
     assert d["names"][5].startswith("Другие")
     assert d["nutrients"]["x_лимонен"] == pytest.approx(32.68, abs=0.01) and d["nutrients"]["menthol"] == pytest.approx(29.7)
     assert d["nutrients"]["omega3"] == pytest.approx(0.781)
+
+
+def test_d10_unchanged_text_is_not_fixed(js):
+    r = js["recheck"]["sameText"]
+    assert r["fixed"] == [] and "текст этикетки не изменился" in r["unknown"][0]
+
+
+def test_d10_no_positive_check_is_unknown(js):
+    r = js["recheck"]["noProof"]
+    assert r["fixed"] == [] and r["items"] == [["unknown_ingredient", None, "unknown", None]]
+
+
+def test_d19_same_code_kept_per_scope(js):
+    r = js["recheck"]["scopes"]
+    states = [(c, g and g.split(" (")[0], s, p) for c, g, s, p in r["items"]]
+    assert states == [("over_upper:iron", "Взрослые", "fixed", "dose_within_limit"), ("child_over:iron", "Дети с 4 лет", "kept", None),
+                      ("unknown_ingredient", None, "kept", None), ("unknown_ingredient", None, "unknown", None)]
+    assert r["added"] == []
+
+
+def test_d11_changed_norm_is_not_fixed(js):
+    r = js["recheck"]["normChanged"]
+    assert r["fixed"] == [] and "норма изменилась" in r["unknown"][0]
+
+
+def test_low_fixed_with_positive_check(js):
+    assert js["recheck"]["lowFixed"]["items"] == [["low:magnesium", None, "fixed", "dose_above_15"]]

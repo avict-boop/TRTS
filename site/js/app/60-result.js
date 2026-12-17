@@ -35,7 +35,7 @@
       // «сверьте в реестре» больше не нужно — реестр уже проверен
       applyRegistry(report, r);
       // повторная проверка: замечания реестра теперь известны — пересчитать, что устранено
-      if (recheck) recheck.diff = recheckDiff(recheck.base, report);
+      if (recheck) recheck.diff = recheckDiff(recheck.base, report, recheck.text);
       saveHistory(product);
       if (run) {
         const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, { status: r.status, number: r.number || null, axes: registryAxes(r),
@@ -52,7 +52,7 @@
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
       regState = { report: forReport, status: "error", number: regState.number, error: e.message };
       applyRegistry(report, registryError(e.message));
-      if (recheck) recheck.diff = recheckDiff(recheck.base, report);
+      if (recheck) recheck.diff = recheckDiff(recheck.base, report, recheck.text);
       saveHistory(product);
       if (run) {
         sp.end("failed", { reason_code: "REGISTRY_ERROR", message: e.message });

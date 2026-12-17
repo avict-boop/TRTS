@@ -913,7 +913,8 @@
       const findings = [], nutrients = [], seen = new Set();
       for (const { label, rep } of runs) {
         for (const f of rep.findings) {
-          const dose = GROUP_DOSE.test(f.code), key = `${f.code}\u0000${dose ? label : ""}`;
+          // одинаковые замечания разных групп — одно; разные строки с одним кодом — каждое отдельно (аудит 17.12, D19)
+          const dose = GROUP_DOSE.test(f.code), key = `${f.code}\u0000${dose ? label : `${f.ingredient || ""}\u0000${f.message}`}`;
           if (seen.has(key)) continue;
           seen.add(key);
           findings.push(dose ? { ...f, message: `${label}: ${f.message}`, group: label } : f);

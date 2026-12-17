@@ -675,7 +675,7 @@ class Analyzer:
         for label, _, rep in runs:
             for f in rep.findings:
                 dose = bool(_GROUP_DOSE.match(f.code))
-                key = (f.code, label if dose else None)
+                key = (f.code, label) if dose else (f.code, f.ingredient or "", f.message)   # разные строки с одним кодом — отдельно (D19)
                 if key in seen:
                     continue
                 seen.add(key)

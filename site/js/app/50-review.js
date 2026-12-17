@@ -395,7 +395,8 @@
         ingredients: product.ingredients.filter((i) => i.amount != null).map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct })) },
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
     const base = recheckBaseFor(product), viaHistory = !!(base && replaceHistory && base.id === replaceHistory), savedId = saveHistory(product);
-    recheck = base && base.id !== savedId ? { base, diff: recheckDiff(base, report), link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
+    recheck = base && base.id !== savedId ? { base, text: product.label_text, diff: recheckDiff(base, report, product.label_text),
+      link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
     auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), pending: backend() ? ["registry"] : [],
       registry: registryAxes(null), recheck: recheck ? auditRecheck(curRun, recheck, product) : null });
     if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;

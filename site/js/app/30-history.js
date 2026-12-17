@@ -133,7 +133,8 @@
   /** Отчёт в том виде, в каком его выдали: открытие записи после обновления правил показывает и выгружает именно его. */
   function snapshotOf(rep) {
     return { verdict: rep.verdict,
-      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code, f.message, f.basis || ""]),
+      // группа приёма и строка — чтобы повторная проверка сопоставляла замечания с одним кодом по отдельности (аудит 17.12, D19)
+      findings: rep.findings.filter((f) => f.level !== "ok").map((f) => [f.level, f.code, f.message, f.basis || "", f.group || "", f.ingredient || ""]),
       label: (rep.label_checks || []).filter((i) => i.status !== "na").map((i) => [i.id, i.status, i.title || i.id, i.message || ""]),
       doses: rep.nutrients.map((n) => [n.name, n.daily_min ?? n.daily_amount, n.daily_amount, n.unit, n.upper ?? null, n.limit_note || ""]) };
   }
@@ -152,38 +153,81 @@
       return !mine.size || !theirs.size || [...mine].some((n) => theirs.has(n));
     }) || null;
   }
-  /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно. */
-  function recheckDiff(base, rep) {
-    const was = new Map((base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info").map((f) => [f[1], f]));
-    const now = new Map(rep.findings.filter((f) => f.level !== "ok" && f.level !== "info").map((f) => [f.code, f]));
+  /** Прежние замечания при повторной проверке: устранено / сохранилось / нельзя перепроверить; новые — отдельно.
+   *  «Устранено» — только с положительной проверкой того же критерия для той же группы приёма и с той же нормой (аудит 17.12,
+   *  D10/D11); замечание просто не повторилось — «нельзя перепроверить». Текст этикетки не менялся — ничего не «устранено»:
+   *  изменились распознавание или версия программы, а не этикетка. Замечания с одним кодом, но разными строками/группами,
+   *  сопоставляются по отдельности (D19). text — текст этикетки новой проверки (если известен). */
+  function recheckDiff(base, rep, text) {
+    const snap = base.snap || null;
+    const oldRows = (snap ? snap.findings : base.findings || []).filter((f) => f[0] !== "info")
+      .map((f) => ({ level: f[0], code: f[1], msg: f[2] || f[1], group: f[4] || "", ing: f[5] || "", legacy: f.length < 5 }));
+    const newRows = rep.findings.filter((f) => f.level !== "ok" && f.level !== "info")
+      .map((f) => ({ code: f.code, msg: f.message, group: f.group || "", ing: f.ingredient || "" }));
     const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
     // «превышение» → «возможное превышение» того же вещества — замечание сохранилось (смягчилось), а не устранено
     const rel = (c) => String(c).replace(/_possible(?=:|$)/, "");
+    const kindOf = (g) => String(g || "").split(" (")[0];        // «Дети с 4 лет (1 в сутки)» → «Дети с 4 лет»
     const DOSE_CODE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
-    const LABEL_CODE = /^(?:label|rf|manual|package)_/, oldLC = new Set(((base.snap && base.snap.label) || []).map((x) => x[0]));
-    const nowRel = new Map([...now.keys()].map((c) => [rel(c), c]));
-    const out = { fixed: [], kept: [], unknown: [], added: [] }, matched = new Set();
-    for (const [code, f] of was) {
-      const c2 = now.has(code) ? code : nowRel.get(rel(code));
-      if (c2) { out.kept.push(now.get(c2).message); matched.add(c2); }
+    const LABEL_CODE = /^(?:label|rf|manual|package)_/, oldLC = new Set(((snap && snap.label) || []).map((x) => x[0]));
+    const norm = (t) => String(t || "").replace(/\s+/g, " ").trim();
+    const sameText = text != null && base.text != null && norm(text) === norm(base.text);
+    const used = new Set();
+    const take = (pred) => { const i = newRows.findIndex((r, j) => !used.has(j) && pred(r)); if (i < 0) return null; used.add(i); return newRows[i]; };
+    const nutr = (id, group) => (rep.nutrients || []).filter((n) => n.nutrient_id === id && (!group || !n.group || kindOf(n.group) === kindOf(group)));
+    const oldUpper = (name) => { const d = ((snap && snap.doses) || []).find((x) => x[0] === name); return d ? d[4] : undefined; };
+    const items = [];
+    for (const o of oldRows) {
+      const sameScope = (r) => kindOf(r.group) === kindOf(o.group) && (o.legacy || !o.ing || !r.ing || r.ing === o.ing);
+      const hit = take((r) => r.code === o.code && sameScope(r)) || take((r) => rel(r.code) === rel(o.code) && sameScope(r))
+        || take((r) => rel(r.code) === rel(o.code) && kindOf(r.group) === kindOf(o.group));
+      const it = { code: o.code, level: o.level, message: o.msg, group: o.group || null, state: "kept", proof: null, reason: "замечание повторилось" };
+      items.push(it);
+      if (hit) { it.now = hit.msg; continue; }
+      const unknown = (why) => { it.state = "unknown"; it.reason = why ? `${o.msg} — ${why}` : o.msg; };
+      const fixed = (proof) => { it.state = "fixed"; it.proof = proof; it.reason = "критерий выполнен заново"; };
+      if (sameText) { unknown("текст этикетки не изменился: замечание пропало из-за распознавания или версии программы, а не исправления этикетки"); continue; }
       // замечания реестра СГР появляются, только когда реестр ответит: до этого их нельзя считать устранёнными
-      else if (/^sgr_(?:registry|label)_/.test(code) && !rep.registry_checked) out.unknown.push(`${f[2] || code} — реестр СГР ещё не перепроверен`);
+      if (/^sgr_(?:registry|label)_/.test(o.code) && !rep.registry_checked) { unknown("реестр СГР ещё не перепроверен"); continue; }
       // замечание по составу из сверки с этикеткой СГР — устранено, только если состав снова сверили (в записи реестра он есть)
-      else if (/^sgr_label_(?:composition|order)$/.test(code) && !(rep.sgr_label && rep.sgr_label.composition))
-        out.unknown.push(`${f[2] || code} — состав с этикеткой СГР не сверялся заново (в записи реестра его нет)`);
-      else if (/^sgr_label_/.test(code) && !(rep.sgr_label && rep.sgr_label.compared))
-        out.unknown.push(`${f[2] || code} — этикетка с СГР не сверялась заново (в записи реестра нет её текста)`);
-      else if (["manual", "na"].includes(lc.get(code)) || (lc.has(code) && !lc.get(code))) out.unknown.push(f[2] || code);
+      if (/^sgr_label_(?:composition|order)$/.test(o.code) && !(rep.sgr_label && rep.sgr_label.composition)) {
+        unknown("состав с этикеткой СГР не сверялся заново (в записи реестра его нет)"); continue;
+      }
+      if (/^sgr_label_/.test(o.code) && !(rep.sgr_label && rep.sgr_label.compared)) { unknown("этикетка с СГР не сверялась заново (в записи реестра нет её текста)"); continue; }
+      if (/^sgr_(?:registry|label)_/.test(o.code)) { fixed({ kind: "registry_recheck" }); continue; }
+      if (["manual", "na"].includes(lc.get(o.code)) || (lc.has(o.code) && !lc.get(o.code))) { unknown(""); continue; }
+      if (lc.get(o.code) === "ok") { fixed({ kind: "label_check_pass" }); continue; }
       // пункт проверки этикетки, которого нет в новом отчёте (этикетка не проверялась) — нельзя сказать, что устранён
-      else if (LABEL_CODE.test(code) && !lc.has(code) && (!lc.size || oldLC.has(code)))
-        out.unknown.push(`${f[2] || code} — этот пункт этикетки заново не проверялся`);
-      // превышение «устранено», только если вещество есть в новом тексте и его доза посчитана; иначе нельзя сказать
-      else if (DOSE_CODE.test(code) && !(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1] && Number.isFinite(n.daily_amount)))
-        out.unknown.push(`${f[2] || code} — ${(rep.nutrients || []).some((n) => n.nutrient_id === DOSE_CODE.exec(code)[1])
-          ? "доза вещества в новом тексте не посчитана" : "вещество не найдено в новом тексте"}, проверьте состав`);
-      else out.fixed.push(f[2] || code);
+      if (LABEL_CODE.test(o.code)) { unknown(!lc.has(o.code) && (!lc.size || oldLC.has(o.code)) ? "этот пункт этикетки заново не проверялся" : "нет успешной проверки этого пункта"); continue; }
+      const dm = DOSE_CODE.exec(o.code);
+      if (dm) {
+        // превышение «устранено», только если доза того же вещества для той же группы посчитана и в пределах той же нормы
+        const ns = nutr(dm[1], o.group), n = ns.find((x) => Number.isFinite(x.daily_amount));
+        if (!n) { unknown(`${(rep.nutrients || []).some((x) => x.nutrient_id === dm[1]) ? "доза вещества в новом тексте не посчитана" : "вещество не найдено в новом тексте"}, проверьте состав`); continue; }
+        const was = oldUpper(n.name);
+        if (was !== undefined && (was ?? null) !== (n.upper ?? null)) { unknown(`норма изменилась (было ${was ?? "—"}, стало ${n.upper ?? "—"} ${n.unit}): сравнение по другому критерию`); continue; }
+        if (/^low/.test(o.code)) {
+          if (n.adequate && (100 * (n.daily_min ?? n.daily_amount)) / n.adequate >= 15) fixed({ kind: "dose_above_15", daily: n.daily_amount, adequate: n.adequate });
+          else unknown("доза по-прежнему ниже 15% или потребность не задана");
+          continue;
+        }
+        const lo = n.daily_min ?? n.daily_amount, up = n.upper_min || n.upper;
+        if (!n.upper) { fixed({ kind: "dose_within_limit", daily: n.daily_amount, upper: null }); continue; }
+        if (lo > n.upper || n.daily_amount > up) { unknown("доза по-прежнему выше верхнего уровня или на границе"); continue; }
+        fixed({ kind: "dose_within_limit", daily: n.daily_amount, upper: n.upper });
+        continue;
+      }
+      // запрещённый компонент: весь текст этикетки снова просмотрен и упоминания нет
+      if (/^prohibited:/.test(o.code) && (text ? text.trim() : lc.size)) { fixed({ kind: "full_text_scan" }); continue; }
+      // замечание о веществе (форма, % на этикетке и т. п.): вещество найдено и проверено заново тем же критерием
+      const sub = /^[a-z_]+:(.+)$/.exec(o.code);
+      if (sub && nutr(sub[1], o.group).some((x) => Number.isFinite(x.daily_amount))) { fixed({ kind: "same_substance_rechecked" }); continue; }
+      unknown("нет отдельной успешной проверки этого критерия — подтвердите по этикетке");
     }
-    for (const [code, f] of now) if (!was.has(code) && !matched.has(code)) out.added.push(f.message);
+    const out = { fixed: [], kept: [], unknown: [], added: [], items };
+    for (const it of items) (it.state === "fixed" ? out.fixed : it.state === "unknown" ? out.unknown : out.kept)
+      .push(it.state === "unknown" ? it.reason : it.state === "kept" ? (it.now || it.message) : it.message);
+    newRows.forEach((r, j) => { if (!used.has(j)) out.added.push(r.msg); });
     return out;
   }
   function deleteHistory(ids) {

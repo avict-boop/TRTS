@@ -283,28 +283,15 @@
   /** Повторная проверка: с чем сравнили (связь и способ), что устранено/сохранилось/неизвестно/новое — с доказательством. */
   function auditRecheck(run, rc, product) {
     if (!run || !rc || !rc.base) return null;
-    const { base, diff } = rc, rep = report || { findings: [], label_checks: [], nutrients: [] };
+    const { base, diff } = rc;
     const revNext = `V${(run.meta.nRev || 0) + 1}`;
     const method = rc.link || "same_name_and_sgr";
-    const lc = new Map((rep.label_checks || []).map((i) => [i.id, i.status]));
-    const DOSE = /^(?:over_upper(?:_sex|_possible)?|child_over(?:_possible)?|low(?:_content|_possible)?):(.+)$/;
-    const was = (base.snap ? base.snap.findings : base.findings || []).filter((f) => f[0] !== "info");
-    const items = was.map((f) => {
-      const code = f[1], msg = f[2] || code;
-      const state = diff.fixed.includes(msg) ? "fixed" : diff.unknown.some((u) => u === msg || u.startsWith(msg + " —")) ? "unknown" : "kept";
-      let proof = null;
-      if (state === "fixed") {
-        if (lc.get(code) === "ok") proof = { kind: "label_check_pass", check_ref: `${run.ref("checks.jsonl")}#label:${code}:${revNext}` };
-        else if (DOSE.test(code)) {
-          const n = (rep.nutrients || []).find((x) => x.nutrient_id === DOSE.exec(code)[1]);
-          const st = n ? BadEngine.overState(n) : null;
-          if (n && Number.isFinite(n.daily_amount) && st !== "over" && st !== "maybe")
-            proof = { kind: "dose_within_limit", check_ref: `${run.ref("checks.jsonl")}#dose:${n.nutrient_id}:${revNext}`, daily: n.daily_amount, upper: n.upper ?? null };
-        }
-      }
-      return { code, level: f[0], message: msg, state, proof, reason: state === "fixed" ? (proof ? "критерий выполнен заново" : "замечание не повторилось, положительной проверки этого критерия нет")
-        : state === "unknown" ? (diff.unknown.find((u) => u === msg || u.startsWith(msg + " —")) || msg) : "замечание повторилось" };
-    });
+    // статус и доказательство — из самого сравнения (recheckDiff): «устранено» только с положительной проверкой (аудит 17.12, D10)
+    const REF = { label_check_pass: (it) => `#label:${it.code}:${revNext}`, dose_within_limit: (it) => `#dose:${it.code.split(":")[1]}:${revNext}`,
+      dose_above_15: (it) => `#dose:${it.code.split(":")[1]}:${revNext}`, registry_recheck: () => `#registry:${revNext}`,
+      full_text_scan: (it) => `#text:${it.code}:${revNext}`, same_substance_rechecked: (it) => `#substance:${it.code}:${revNext}` };
+    const items = (diff.items || []).map((it) => ({ code: it.code, level: it.level, message: it.message, group: it.group || null, state: it.state,
+      proof: it.proof ? { ...it.proof, check_ref: `${run.ref("checks.jsonl")}${(REF[it.proof.kind] || (() => ""))(it)}` } : null, reason: it.reason }));
     const out = { base_history_id: base.id || null, base_run_id: base.run_id || null, base_revision_id: base.revision_id || null, base_checked_at: base.date || null,
       link_method: method, link_note: method === "opened_from_history" ? "запись открыта из истории и проверена заново" : "последняя проверка с тем же названием; номера СГР совпадают или в одном из текстов их нет",
       base_rules_hash: base.rules || null, rules_hash: window.BAD.rulesHash || null,
