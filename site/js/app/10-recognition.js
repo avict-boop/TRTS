@@ -316,7 +316,9 @@
         auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: false, box: box, scale: k,
           tiles: { n, tile_height_px: tileH, step_px: step, overlap: cfg.overlap, offsets_y: Array.from({ length: n }, (_, i) => Math.min(i * step, ch - tileH)) },
           sent: urls.map((u) => ({ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(u).bytes), bytes: Math.round(u.length * 3 / 4) })), jpeg_quality: RULES.ai_ocr.jpeg_quality });
-        return { url: urls, cropped: false };
+        const regions = Array.from({ length: n }, (_, i) => ({ x: box[0], y: box[1] + Math.min(i * step, ch - tileH), w: cw, h: tileH,
+          sentW: Math.round(cw * k), sentH: Math.round(tileH * k) }));
+        return { url: urls, cropped: false, regions };
       }
     }
     const k = Math.min(1, side / Math.max(cw, ch));
@@ -325,7 +327,7 @@
     if (run) auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: !!found, box, scale: k, tiles: null,
       sent: [{ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(url).bytes), bytes: Math.round(url.length * 3 / 4) }], jpeg_quality: RULES.ai_ocr.jpeg_quality,
       max_side: side, crop_rule: "светлая область 12–92% площади (find_label_box)" });
-    return { url, cropped: !!found };
+    return { url, cropped: !!found, regions: [{ x: box[0], y: box[1], w: cw, h: ch, sentW: Math.round(cw * k), sentH: Math.round(ch * k) }] };
   }
 
   const AI_ERRORS = {
@@ -498,13 +500,14 @@
       expected: "анкета: вещества и количества с цитатами, основа количеств, режим приёма, перечень состава, разделы, упаковка" });
     const fail = (e, how) => { if (call) call.end(how, { reason_code: e.parse ? "PARSE" : e.needKey ? "NO_KEY" : "ERROR", message: e.message }); return e; };
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
-    const images = [];
+    const images = [], imageMap = [];          // imageMap[k] — файл и часть исходного фото, ушедшая изображением k + 1
     status.textContent = "Готовлю фото для ИИ…";
     const sideNotes = [];
     for (const [fi, f] of files.entries()) {
       const img = await prepareImageForAI(f, true, run), urls = [].concat(img.url);
       if (sides) sideNotes.push(`Изображение ${images.length + 1}${urls.length > 1 ? `–${images.length + urls.length}` : ""} — ${sides[fi] || "сторона упаковки"}`);
       images.push(...urls);
+      urls.forEach((_, j) => imageMap.push({ file: f, region: (img.regions || [])[j] || null }));
       log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
         sent_kb: Math.round(urls.reduce((s, u) => s + u.length, 0) * 3 / 4 / 1024) });
     }
@@ -581,6 +584,12 @@
     // ответ оборвался по пределу длины: часть веществ или текста могла не вернуться — видно в списке проверок, а не только в журнале
     if (log.response.finish_reason === "length") checks.unshift({ level: "warning", field: "response", message: "ответ ИИ оборвался по пределу длины модели — анкета может быть неполной (часть веществ или текста не вернулась); проверьте состав по фото" });
     if (!data.packaging) checks.push({ level: "info", field: "packaging", message: "ИИ не вернул сведения об упаковке (знак ЕАС, DataMatrix, маркировка материала) — они проверяются вручную" });
+    // D09: спорные строки — повторно, по вырезке из исходного фото и без первого ответа
+    if (files.length && RULES.ai_reread && RULES.ai_reread.enabled !== false) {
+      try { await rereadRows({ data, checks, imageMap, key, model, run, status, log }); }
+      catch (e) { dbg(`Повторное чтение строк не выполнено: ${e.message}`, "warn"); log.reread = { error: e.message };
+        checks.push({ level: "info", field: "reread", message: `повторное чтение спорных строк по фото не выполнено (${e.message}) — сверьте спорные числа с фото` }); }
+    }
     log.checks = checks;
     dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
       `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
@@ -595,6 +604,57 @@
     Object.defineProperty(ex, "source", { value: source, enumerable: false });
     if (call) call.adoption({ data, checks, source_text: source ? "user_text" : "ai_transcript", note: "принятые поля — на шаге «Текст»: см. facts.jsonl (source_type=ai_structured) и edits.jsonl" });
     return ex;
+  }
+  /** D09 (аудит 17.12): спорные строки анкеты — число расходится с % на этикетке или по нему сделан вывод о нарушении —
+      перечитываются отдельным запросом: вырезка строки из ИСХОДНОГО фото (в полном разрешении) по рамке из анкеты, в запросе —
+      только название вещества (без числа, цитаты и строки первого ответа). Итог — data.actives[i].reread и замечания шага «Текст». */
+  async function rereadRows({ data, checks, imageMap, key, model, run, status, log }) {
+    const cfg = { ...RULES.ai_reread, units: RULES.ai_extract.units };
+    const p0 = BadAIExtract.toProduct(data, RULES.ai_extract, engine);
+    const targets = BadAIExtract.rereadTargets(data, p0, engine.analyze(p0), engine, cfg);
+    if (!targets.length) { dbg("Повторное чтение строк: спорных строк нет"); log.reread = { rows: 0 }; return; }
+    const items = [], bitmaps = new Map();
+    for (const t of targets) {
+      // номер изображения — из анкеты; одно изображение — оно и есть; иначе без номера строку не найти
+      const at = Number.isInteger(t.image) && t.image >= 1 ? t.image - 1 : imageMap.length === 1 ? 0 : -1;
+      const m = imageMap[at];
+      if (!m || !m.region) { t.error = "ИИ не указал, на каком изображении строка"; continue; }
+      if (!bitmaps.has(m.file)) bitmaps.set(m.file, await loadBitmap(m.file));
+      const img = bitmaps.get(m.file), r = BadAIExtract.rereadRect(m.region, t.box, cfg);
+      const k = Math.min(cfg.max_scale || 2, (cfg.max_side || 1600) / Math.max(r.w, r.h));
+      const c = el("canvas"); c.width = Math.max(1, Math.round(r.w * k)); c.height = Math.max(1, Math.round(r.h * k));
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+      t.coords = r.coords; t.rect = [r.x, r.y, r.w, r.h];
+      items.push({ t, name: t.name, url: c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality) });
+      dbg(`Повторное чтение: «${t.name}» (${t.reason}) — ${r.coords ? `строка по рамке ИИ, вырезка ${r.w}×${r.h} из (${r.x}, ${r.y})` : "рамки нет — всё изображение"}, ×${k.toFixed(2)}`);
+    }
+    const sent = items.map((x) => x.t);
+    let reply = null;
+    if (items.length) {
+      status.textContent = `Перепроверяю спорные строки по фото (${items.length})…`;
+      const call = auditAI(run, "reread", { model, template: "ai_reread", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+        expected: "строки веществ на вырезках исходного фото — без первого ответа (D09)" });
+      let strict = true, r;
+      const make = () => BadAIExtract.buildRereadRequest(cfg, model, items, strict);
+      try {
+        r = await postAINoLimit(key, make, model, aiTimer(status), call);
+        if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) { strict = false; r = await postAINoLimit(key, make, model, aiTimer(status), call, "strict_fallback_400"); }
+      } catch (e) { if (call) call.end("failed", { reason_code: "NETWORK", message: e.message }); throw e; }
+      if (!r.res.ok || !r.data || r.data.error) { if (call) call.end("failed", { reason_code: `HTTP_${r.res.status}` }); throw new Error(aiErrorText(r.res, r.data, key)); }
+      const parsed = BadAIExtract.parseReply(r.data.choices?.[0]?.message?.content || "");
+      if (parsed.error) { if (call) call.end("failed", { reason_code: "PARSE", message: parsed.error }); throw new Error(`ответ не разобран (${parsed.error})`); }
+      reply = parsed.data;
+      const u = r.data.usage || {};
+      dbg(`Повторное чтение: HTTP ${r.res.status} за ${r.ms} мс, токены ${u.prompt_tokens} → ${u.completion_tokens}, $${u.cost ?? "?"}; ответ ${JSON.stringify(reply).slice(0, 600)}`);
+      log.reread = { rows: items.length, ms: r.ms, cost: u.cost ?? null, reply };
+      if (call) { call.adoption({ targets: sent.map((t) => ({ index: t.index, name: t.name, reason: t.reason, coords: t.coords, rect_px: t.rect })), reply,
+        note: "в запросе — только название вещества и вырезка; число и цитата первого ответа не передавались" }); call.end("applied", { reason_code: "REREAD" }); }
+    }
+    const all = [...sent, ...targets.filter((t) => t.error)];
+    const res = BadAIExtract.applyReread(data, all, reply, cfg);
+    for (const c of res) { checks.push(c); dbg(`  повторное чтение [${c.level}] ${c.field}: ${c.message}`, c.level === "warning" ? "warn" : "info"); }
+    log.reread = { ...(log.reread || {}), results: all.map((t) => ({ name: t.name, reason: t.reason, status: (data.actives[t.index] || {}).reread?.status })) };
   }
   /** Анкета → продукт для движка (+ журнал сопоставления и сравнение с разбором правилами). */
   function productFromAI(ex) {

@@ -208,7 +208,7 @@ const changed = orzax.transcript.replace("12,5 мкг", "125 мкг");
     batchAnalyzeAI: /analyzeProduct\(product, ex(?:, run)?\)/.test(batch),
     xlsxNote: /BadExport\.PRINT_NOTE/.test(batch),
     textcheckLength: /finish === "length"/.test(res),
-    promptMax: /НАИБОЛЬШИМ числом единиц в сутки/.test(cfg.prompt) && cfg.version === "5",
+    promptMax: /НАИБОЛЬШИМ числом единиц в сутки/.test(cfg.prompt) && cfg.version === "6",   // v6 — рамки строк (D09)
   };
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });

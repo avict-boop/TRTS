@@ -46,6 +46,18 @@
         : `ИИ прочитал ${amt.value} ${c.unit || ""}, а в тексте этикетки — ${c.textAmount}: сверьте с этикеткой`;
       amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
     }
+    // повторное чтение строки по фрагменту фото (D09): отметка живёт, пока число, единица или название не исправлены вручную
+    if (c.reread && (c.reread.status === "confirmed" || c.reread.status === "conflict")) {
+      row.dataset.reread = JSON.stringify(c.reread);
+      if (c.reread.status === "conflict") {
+        amt.classList.add("c-flag");
+        amt.title = `Прочитано по-разному: ${amt.value} ${c.unit || ""} (вся этикетка) и ${(c.reread.second || []).map((x) => `${String(x.amount).replace(".", ",")} ${x.unit}`).join(" / ")} ` +
+          `(повторно, по фрагменту фото${c.reread.row_text ? `: «${c.reread.row_text}»` : ""}) — сверьте с фото`;
+      } else amt.title = amt.title || "Число подтверждено повторным чтением строки по фрагменту фото";
+      const drop = () => { delete row.dataset.reread; if (!row.dataset.min && !row.dataset.neg && !c.textAmount) { amt.classList.remove("c-flag"); amt.title = ""; } };
+      amt.addEventListener("input", drop, { once: true }); unit.addEventListener("change", drop, { once: true });
+      row.querySelector(".c-name").addEventListener("input", drop, { once: true });
+    }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
     row.dataset.block = String(c.block || 0);
     if (c.role) row.dataset.role = c.role;
@@ -163,7 +175,7 @@
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
     block: +String(c.block || 0) || 0, role: c.role || null,
-    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null });
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null, reread: c.reread || null });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -224,7 +236,9 @@
       return { name, amount: unit ? amount : null, unit, label_pct: r.label_pct,
         raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}),
         ...(unit && Number.isFinite(r.amount_min) && r.amount_min < amount ? { amount_min: r.amount_min } : {}),
-        ...(unit && r.negative ? { negative: true } : {}) };
+        ...(unit && r.negative ? { negative: true } : {}),
+        // отметка повторного чтения — только пока в поле то же число и единица, что были прочитаны (D09)
+        ...(unit && r.reread && r.reread.first && Math.abs(r.reread.first.amount - amount) < 1e-9 && r.reread.first.unit === unit ? { reread: r.reread } : {}) };
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
@@ -348,11 +362,12 @@
     const t = r.querySelector(".s-title").value.trim(), b = r.querySelector("textarea").value.trim();
     return t ? `${t}: ${b}` : b;
   }).filter(Boolean);
+  const rereadOf = (r) => { try { return r.dataset.reread ? JSON.parse(r.dataset.reread) : null; } catch { return null; } };
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
       label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null,
-      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1" }));
+      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1", reread: rereadOf(r) }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
       rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified,

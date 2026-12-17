@@ -40,6 +40,8 @@ class Ingredient:
     amount_min: Optional[float] = None
     # «Магний -100 мг» — перед числом минус (количество взято по модулю, это ошибка этикетки или распознавания)
     negative: bool = False
+    # повторное чтение строки по фрагменту фото (аудит 17.12, D09): {status: confirmed | conflict, first, second, row_text, coords}
+    reread: Optional[dict] = None
 
 
 @dataclass

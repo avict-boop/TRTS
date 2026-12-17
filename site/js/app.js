@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.10";
-  const APP_BUILD = "88bd8403514f";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.11";
+  const APP_BUILD = "4e39df951213";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -774,7 +774,9 @@
         auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: false, box: box, scale: k,
           tiles: { n, tile_height_px: tileH, step_px: step, overlap: cfg.overlap, offsets_y: Array.from({ length: n }, (_, i) => Math.min(i * step, ch - tileH)) },
           sent: urls.map((u) => ({ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(u).bytes), bytes: Math.round(u.length * 3 / 4) })), jpeg_quality: RULES.ai_ocr.jpeg_quality });
-        return { url: urls, cropped: false };
+        const regions = Array.from({ length: n }, (_, i) => ({ x: box[0], y: box[1] + Math.min(i * step, ch - tileH), w: cw, h: tileH,
+          sentW: Math.round(cw * k), sentH: Math.round(tileH * k) }));
+        return { url: urls, cropped: false, regions };
       }
     }
     const k = Math.min(1, side / Math.max(cw, ch));
@@ -783,7 +785,7 @@
     if (run) auditImagePrep(run, { file: file.name || null, original: [imgW(img), imgH(img)], exif_orientation: orient, crop: !!found, box, scale: k, tiles: null,
       sent: [{ sha256: BadAudit.sha256(BadAudit.dataUrlBytes(url).bytes), bytes: Math.round(url.length * 3 / 4) }], jpeg_quality: RULES.ai_ocr.jpeg_quality,
       max_side: side, crop_rule: "светлая область 12–92% площади (find_label_box)" });
-    return { url, cropped: !!found };
+    return { url, cropped: !!found, regions: [{ x: box[0], y: box[1], w: cw, h: ch, sentW: Math.round(cw * k), sentH: Math.round(ch * k) }] };
   }
 
   const AI_ERRORS = {
@@ -956,13 +958,14 @@
       expected: "анкета: вещества и количества с цитатами, основа количеств, режим приёма, перечень состава, разделы, упаковка" });
     const fail = (e, how) => { if (call) call.end(how, { reason_code: e.parse ? "PARSE" : e.needKey ? "NO_KEY" : "ERROR", message: e.message }); return e; };
     const log = { app_version: APP_VERSION, time: new Date().toISOString(), request: { model, version: cfg.version, images: [], texts: texts.map((t) => t.length) } };
-    const images = [];
+    const images = [], imageMap = [];          // imageMap[k] — файл и часть исходного фото, ушедшая изображением k + 1
     status.textContent = "Готовлю фото для ИИ…";
     const sideNotes = [];
     for (const [fi, f] of files.entries()) {
       const img = await prepareImageForAI(f, true, run), urls = [].concat(img.url);
       if (sides) sideNotes.push(`Изображение ${images.length + 1}${urls.length > 1 ? `–${images.length + urls.length}` : ""} — ${sides[fi] || "сторона упаковки"}`);
       images.push(...urls);
+      urls.forEach((_, j) => imageMap.push({ file: f, region: (img.regions || [])[j] || null }));
       log.request.images.push({ file: f.name || "фото", size_kb: Math.round(f.size / 1024), parts: urls.length, cropped: img.cropped,
         sent_kb: Math.round(urls.reduce((s, u) => s + u.length, 0) * 3 / 4 / 1024) });
     }
@@ -1039,6 +1042,12 @@
     // ответ оборвался по пределу длины: часть веществ или текста могла не вернуться — видно в списке проверок, а не только в журнале
     if (log.response.finish_reason === "length") checks.unshift({ level: "warning", field: "response", message: "ответ ИИ оборвался по пределу длины модели — анкета может быть неполной (часть веществ или текста не вернулась); проверьте состав по фото" });
     if (!data.packaging) checks.push({ level: "info", field: "packaging", message: "ИИ не вернул сведения об упаковке (знак ЕАС, DataMatrix, маркировка материала) — они проверяются вручную" });
+    // D09: спорные строки — повторно, по вырезке из исходного фото и без первого ответа
+    if (files.length && RULES.ai_reread && RULES.ai_reread.enabled !== false) {
+      try { await rereadRows({ data, checks, imageMap, key, model, run, status, log }); }
+      catch (e) { dbg(`Повторное чтение строк не выполнено: ${e.message}`, "warn"); log.reread = { error: e.message };
+        checks.push({ level: "info", field: "reread", message: `повторное чтение спорных строк по фото не выполнено (${e.message}) — сверьте спорные числа с фото` }); }
+    }
     log.checks = checks;
     dbg(`ИИ: тип изображения «${data.page_type}»; продукт «${data.product?.name || "?"}»; веществ с количеством ${(data.actives || []).length}; ` +
       `в перечне состава ${(data.ingredients || []).length}; разделов ${(data.sections || []).length}; сомнений ИИ ${(data.doubts || []).length}`);
@@ -1053,6 +1062,57 @@
     Object.defineProperty(ex, "source", { value: source, enumerable: false });
     if (call) call.adoption({ data, checks, source_text: source ? "user_text" : "ai_transcript", note: "принятые поля — на шаге «Текст»: см. facts.jsonl (source_type=ai_structured) и edits.jsonl" });
     return ex;
+  }
+  /** D09 (аудит 17.12): спорные строки анкеты — число расходится с % на этикетке или по нему сделан вывод о нарушении —
+      перечитываются отдельным запросом: вырезка строки из ИСХОДНОГО фото (в полном разрешении) по рамке из анкеты, в запросе —
+      только название вещества (без числа, цитаты и строки первого ответа). Итог — data.actives[i].reread и замечания шага «Текст». */
+  async function rereadRows({ data, checks, imageMap, key, model, run, status, log }) {
+    const cfg = { ...RULES.ai_reread, units: RULES.ai_extract.units };
+    const p0 = BadAIExtract.toProduct(data, RULES.ai_extract, engine);
+    const targets = BadAIExtract.rereadTargets(data, p0, engine.analyze(p0), engine, cfg);
+    if (!targets.length) { dbg("Повторное чтение строк: спорных строк нет"); log.reread = { rows: 0 }; return; }
+    const items = [], bitmaps = new Map();
+    for (const t of targets) {
+      // номер изображения — из анкеты; одно изображение — оно и есть; иначе без номера строку не найти
+      const at = Number.isInteger(t.image) && t.image >= 1 ? t.image - 1 : imageMap.length === 1 ? 0 : -1;
+      const m = imageMap[at];
+      if (!m || !m.region) { t.error = "ИИ не указал, на каком изображении строка"; continue; }
+      if (!bitmaps.has(m.file)) bitmaps.set(m.file, await loadBitmap(m.file));
+      const img = bitmaps.get(m.file), r = BadAIExtract.rereadRect(m.region, t.box, cfg);
+      const k = Math.min(cfg.max_scale || 2, (cfg.max_side || 1600) / Math.max(r.w, r.h));
+      const c = el("canvas"); c.width = Math.max(1, Math.round(r.w * k)); c.height = Math.max(1, Math.round(r.h * k));
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+      t.coords = r.coords; t.rect = [r.x, r.y, r.w, r.h];
+      items.push({ t, name: t.name, url: c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality) });
+      dbg(`Повторное чтение: «${t.name}» (${t.reason}) — ${r.coords ? `строка по рамке ИИ, вырезка ${r.w}×${r.h} из (${r.x}, ${r.y})` : "рамки нет — всё изображение"}, ×${k.toFixed(2)}`);
+    }
+    const sent = items.map((x) => x.t);
+    let reply = null;
+    if (items.length) {
+      status.textContent = `Перепроверяю спорные строки по фото (${items.length})…`;
+      const call = auditAI(run, "reread", { model, template: "ai_reread", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
+        expected: "строки веществ на вырезках исходного фото — без первого ответа (D09)" });
+      let strict = true, r;
+      const make = () => BadAIExtract.buildRereadRequest(cfg, model, items, strict);
+      try {
+        r = await postAINoLimit(key, make, model, aiTimer(status), call);
+        if (r.res.status === 400 && /schema|response_format|json/i.test(r.text)) { strict = false; r = await postAINoLimit(key, make, model, aiTimer(status), call, "strict_fallback_400"); }
+      } catch (e) { if (call) call.end("failed", { reason_code: "NETWORK", message: e.message }); throw e; }
+      if (!r.res.ok || !r.data || r.data.error) { if (call) call.end("failed", { reason_code: `HTTP_${r.res.status}` }); throw new Error(aiErrorText(r.res, r.data, key)); }
+      const parsed = BadAIExtract.parseReply(r.data.choices?.[0]?.message?.content || "");
+      if (parsed.error) { if (call) call.end("failed", { reason_code: "PARSE", message: parsed.error }); throw new Error(`ответ не разобран (${parsed.error})`); }
+      reply = parsed.data;
+      const u = r.data.usage || {};
+      dbg(`Повторное чтение: HTTP ${r.res.status} за ${r.ms} мс, токены ${u.prompt_tokens} → ${u.completion_tokens}, $${u.cost ?? "?"}; ответ ${JSON.stringify(reply).slice(0, 600)}`);
+      log.reread = { rows: items.length, ms: r.ms, cost: u.cost ?? null, reply };
+      if (call) { call.adoption({ targets: sent.map((t) => ({ index: t.index, name: t.name, reason: t.reason, coords: t.coords, rect_px: t.rect })), reply,
+        note: "в запросе — только название вещества и вырезка; число и цитата первого ответа не передавались" }); call.end("applied", { reason_code: "REREAD" }); }
+    }
+    const all = [...sent, ...targets.filter((t) => t.error)];
+    const res = BadAIExtract.applyReread(data, all, reply, cfg);
+    for (const c of res) { checks.push(c); dbg(`  повторное чтение [${c.level}] ${c.field}: ${c.message}`, c.level === "warning" ? "warn" : "info"); }
+    log.reread = { ...(log.reread || {}), results: all.map((t) => ({ name: t.name, reason: t.reason, status: (data.actives[t.index] || {}).reread?.status })) };
   }
   /** Анкета → продукт для движка (+ журнал сопоставления и сравнение с разбором правилами). */
   function productFromAI(ex) {
@@ -2028,6 +2088,18 @@
         : `ИИ прочитал ${amt.value} ${c.unit || ""}, а в тексте этикетки — ${c.textAmount}: сверьте с этикеткой`;
       amt.addEventListener("input", () => { delete row.dataset.min; delete row.dataset.neg; amt.classList.remove("c-flag"); amt.title = ""; }, { once: true });
     }
+    // повторное чтение строки по фрагменту фото (D09): отметка живёт, пока число, единица или название не исправлены вручную
+    if (c.reread && (c.reread.status === "confirmed" || c.reread.status === "conflict")) {
+      row.dataset.reread = JSON.stringify(c.reread);
+      if (c.reread.status === "conflict") {
+        amt.classList.add("c-flag");
+        amt.title = `Прочитано по-разному: ${amt.value} ${c.unit || ""} (вся этикетка) и ${(c.reread.second || []).map((x) => `${String(x.amount).replace(".", ",")} ${x.unit}`).join(" / ")} ` +
+          `(повторно, по фрагменту фото${c.reread.row_text ? `: «${c.reread.row_text}»` : ""}) — сверьте с фото`;
+      } else amt.title = amt.title || "Число подтверждено повторным чтением строки по фрагменту фото";
+      const drop = () => { delete row.dataset.reread; if (!row.dataset.min && !row.dataset.neg && !c.textAmount) { amt.classList.remove("c-flag"); amt.title = ""; } };
+      amt.addEventListener("input", drop, { once: true }); unit.addEventListener("change", drop, { once: true });
+      row.querySelector(".c-name").addEventListener("input", drop, { once: true });
+    }
     // раздел этикетки (0 — «Состав», 1+ — таблицы содержания): по нему строки суммируются или сверяются
     row.dataset.block = String(c.block || 0);
     if (c.role) row.dataset.role = c.role;
@@ -2145,7 +2217,7 @@
   const fieldRow = (c) => ({ name: String(c.name || "").trim(), amount: num(c.amount != null ? String(c.amount).replace(".", ",") : ""),
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
     block: +String(c.block || 0) || 0, role: c.role || null,
-    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null });
+    amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null, reread: c.reread || null });
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
     raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
@@ -2206,7 +2278,9 @@
       return { name, amount: unit ? amount : null, unit, label_pct: r.label_pct,
         raw: `${name}${unit ? ` ${amount} ${unit}` : ""}`, block: +r.block || 0, ...(r.role ? { role: r.role } : {}),
         ...(unit && Number.isFinite(r.amount_min) && r.amount_min < amount ? { amount_min: r.amount_min } : {}),
-        ...(unit && r.negative ? { negative: true } : {}) };
+        ...(unit && r.negative ? { negative: true } : {}),
+        // отметка повторного чтения — только пока в поле то же число и единица, что были прочитаны (D09)
+        ...(unit && r.reread && r.reread.first && Math.abs(r.reread.first.amount - amount) < 1e-9 && r.reread.first.unit === unit ? { reread: r.reread } : {}) };
     }).filter((i) => i.name);
     const comp = "Состав:\n" + ingredients.map((i) => `${i.name}${i.unit ? ` — ${i.amount} ${i.unit}` : ""}` +
       `${i.label_pct != null ? ` (${i.label_pct}% от АУП)` : ""}`).join("\n");
@@ -2330,11 +2404,12 @@
     const t = r.querySelector(".s-title").value.trim(), b = r.querySelector("textarea").value.trim();
     return t ? `${t}: ${b}` : b;
   }).filter(Boolean);
+  const rereadOf = (r) => { try { return r.dataset.reread ? JSON.parse(r.dataset.reread) : null; } catch { return null; } };
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
       label_pct: num(r.querySelector(".c-pct").value), block: +r.dataset.block || 0, role: r.dataset.role || null,
-      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1" }));
+      amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1", reread: rereadOf(r) }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
       rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified,

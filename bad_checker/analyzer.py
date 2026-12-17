@@ -39,6 +39,32 @@ _NORM_NOT_SET_RE = re.compile(r"не\s+установлен")
 _COMBO_SPLIT_RE = re.compile(r"\s*\+\s*|\s+и\s+|\s*/\s*")
 
 
+def _reread_amt(x) -> str:
+    a, u = (x.get("amount"), x.get("unit")) if isinstance(x, dict) else (x.amount, x.unit)
+    return f"{_fmt(a)} {u}"
+
+
+def _reread_where(r: dict) -> str:
+    return "по фрагменту фото с этой строкой" if r.get("coords") else "по исходному фото"
+
+
+def _reread_ids(product, status: str) -> set:
+    return {(find_nutrient(i.name) or {}).get("id") for i in product.ingredients
+            if i.reread and i.reread.get("status") == status and i.amount is not None} - {None}
+
+
+def _reread_note(ing) -> str:
+    """Что дало повторное чтение строки по фрагменту фото (аудит 17.12, D09) — к замечанию amount_check (как rereadNote)."""
+    r = ing.reread
+    if not r:
+        return ""
+    if r.get("status") == "confirmed":
+        return f". Число подтверждено повторным чтением строки {_reread_where(r)} — вероятно, неверен % на этикетке"
+    if r.get("status") == "conflict":
+        return f". Повторное чтение строки {_reread_where(r)} дало " + (" / ".join(_reread_amt(x) for x in r.get("second") or []) or "другое число")
+    return ""
+
+
 def _additive_use(ing) -> bool:
     return ing.amount is None and bool(_TECH_FUNCTION_RE.search(ing.name)
                                        or _ADDITIVE_USE_RE.search(normalize(f"{ing.name} {ing.raw or ''}")))
@@ -785,7 +811,8 @@ class Analyzer:
 
         self._check_full_text(product, report)
         self._check_scope_doses(product, report)
-        self._unconfirmed_by_pct(report)
+        self._unconfirmed_by_pct(report, product)
+        self._reread_outcome(report, product)
         if product.dose_unverified:
             self._unverified_dose(report, product.dose_unverified)
         if product.label_text:
@@ -800,9 +827,11 @@ class Analyzer:
         return report
 
     @staticmethod
-    def _unconfirmed_by_pct(report: Report) -> None:
-        """Количество расходится с % на этикетке: «в пределах нормы» по нему не выводится (аудит 17.12, D09; как unconfirmedByPct)."""
-        ids = {f.code.split(":", 1)[1] for f in report.findings if f.code.startswith("amount_check:")}
+    def _unconfirmed_by_pct(report: Report, product: Product | None = None) -> None:
+        """Количество расходится с % на этикетке: «в пределах нормы» по нему не выводится (аудит 17.12, D09; как unconfirmedByPct).
+        Число, подтверждённое повторным чтением строки по фрагменту фото, — доза установлена (неверен, вероятно, % на этикетке)."""
+        sure = _reread_ids(product, "confirmed") if product else set()
+        ids = {f.code.split(":", 1)[1] for f in report.findings if f.code.startswith("amount_check:")} - sure
         if not ids:
             return
         for f in report.findings:
@@ -814,6 +843,56 @@ class Analyzer:
             f.message = ("Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. "
                          f"По прочитанному числу: {f.message}")
             log.debug("Доза %s не подтверждена: количество расходится с %% на этикетке", m.group(2))
+
+    @staticmethod
+    def _reread_outcome(report: Report, product: Product) -> None:
+        """Повторное чтение строки (аудит 17.12, D09; как rereadOutcome): подтверждено — справка; расхождение двух прочтений —
+        превышение «возможно», «в норме» не выводится, пока число не сверено с фото."""
+        conflict: dict[str, Ingredient] = {}
+        sure: dict[str, Ingredient] = {}
+        for ing in product.ingredients:
+            r = ing.reread
+            n = find_nutrient(ing.name) if r and ing.amount is not None else None
+            if not n:
+                continue
+            if r.get("status") == "conflict" and n["id"] not in conflict:
+                conflict[n["id"]] = ing
+            elif r.get("status") == "confirmed" and n["id"] not in sure:
+                sure[n["id"]] = ing
+        for nid, ing in sure.items():
+            if nid in conflict:
+                continue
+            r = ing.reread
+            row = f" («{r['row_text'][:80]}»)" if r.get("row_text") else ""
+            report.findings.append(Finding(
+                Level.INFO, f"reread_confirmed:{nid}",
+                f"«{ing.name}»: количество {_reread_amt(r.get('first') or ing)} подтверждено повторным чтением строки {_reread_where(r)}{row}",
+                ingredient=ing.name))
+        for nid, ing in conflict.items():
+            r = ing.reread
+            row = f" («{r['row_text'][:80]}»)" if r.get("row_text") else ""
+            second = " / ".join(_reread_amt(x) for x in r.get("second") or []) or "без количества"
+            report.findings.append(Finding(
+                Level.WARNING, f"reread_conflict:{nid}",
+                f"«{ing.name}»: при чтении всей этикетки — {_reread_amt(r.get('first') or ing)}, при повторном чтении строки "
+                f"{_reread_where(r)} — {second}{row}. Число не подтверждено: сверьте с фото и исправьте количество на шаге «Текст» — "
+                "до этого вывод по дозе не окончательный", ingredient=ing.name))
+            for f in report.findings:
+                m = re.match(r"^(over_upper|child_over|within|low|low_possible|no_upper):(.+)$", f.code)
+                if not m or m.group(2) != nid:
+                    continue
+                if f.level == Level.CRITICAL and m.group(1) in ("over_upper", "child_over"):
+                    f.level = Level.WARNING
+                    f.code = f"{m.group(1)}_possible:{nid}"
+                    # по неподтверждённому числу рецептуру не меняют
+                    f.message = f.message.replace(f". {OVER_FIX}", "").replace(OVER_FIX, "").rstrip(". \t\n")
+                    f.message += ". Число не подтверждено повторным чтением строки — превышение возможно, но не установлено: сверьте число с фото"
+                elif not re.match(r"^over_upper|^child_over", m.group(1)):
+                    f.level = Level.INFO
+                    f.code = f"dose_unconfirmed:{nid}"
+                    f.message = ("Вывод о дозе не сделан — повторное чтение строки по фото дало другое число; сверьте с фото. "
+                                 f"По прочитанному числу: {f.message}")
+            log.debug("Доза %s не подтверждена: два прочтения строки расходятся", nid)
 
     @staticmethod
     def _unverified_dose(report: Report, why: str) -> None:
@@ -1676,7 +1755,8 @@ class Analyzer:
                     Level.WARNING, f"amount_check:{nutrient['id']}",
                     f"«{ing.name}»: распознано {_fmt(ing.amount)} {ing.unit}, но указанные рядом {ing.label_pct:g}% АУП "
                     f"соответствуют ≈{_fmt(expected)} {nutrient['unit']}. Проверьте число на фото и исправьте текст"
-                    + (f"; такое же число у строки «{twin.name}» — возможно, прочитана соседняя строка" if twin else ""),
+                    + (f"; такое же число у строки «{twin.name}» — возможно, прочитана соседняя строка" if twin else "")
+                    + _reread_note(ing),
                     ingredient=ing.name))
             elif lo_v == hi_v:
                 self._check_label_pct(nutrient, ing, lo_v, legal, other, report)

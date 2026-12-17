@@ -23,7 +23,7 @@
   const ROUTE_RU = { input: "вход", intake: "разбор файла", ocr: "OCR", ai_extract: "анкета ИИ", review: "шаг «Текст»", analyze: "расчёт и правила",
     registry: "реестр СГР", ai_sgr: "сверка СГР с ИИ", ai_text: "проверка текста ИИ", output: "выгрузка" };
   const PURPOSE_RU = { extract: "анкета по тексту", package_extract: "анкета по фото упаковки", ocr_transcribe: "распознавание фото", sgr_compare: "сверка с СГР",
-    text_corrector: "проверка текста" };
+    text_corrector: "проверка текста", reread: "повторное чтение строк по фото" };
 
   const json = (v) => JSON.stringify(A.clean(v), null, 2) + "\n";
   const jsonl = (list) => list.map((o) => JSON.stringify(A.clean(o))).join("\n") + (list.length ? "\n" : "");

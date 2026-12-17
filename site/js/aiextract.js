@@ -267,7 +267,10 @@
       log.push(`  вещество «${a.name}» → «${name}» ${amount ?? "—"} ${unit || a.unit || ""}${a.alt ? ` (${a.alt})` : ""}` +
         `${a.percent != null ? `, ${a.percent}% от ${a.percent_basis || "?"}${label_pct == null ? " — не АУП, сверка процента не выполняется" : ""}` : ""}` +
         ` → ${n ? `нормируемое: ${n.id} (${n.name})` : "нет в справочнике норм"}`);
-      ingredients.push({ name, amount, unit: amount != null ? unit : null, label_pct, raw: a.evidence || `${a.name} ${a.amount ?? ""} ${a.unit ?? ""}`, source: "ai" });
+      const rr = amount != null && a.reread && (a.reread.status === "confirmed" || a.reread.status === "conflict") ? rereadMark(a.reread) : null;
+      if (rr) log.push(`    повторное чтение строки по фрагменту фото: ${rr.status === "confirmed" ? "число подтверждено" : `прочитано ${rr.second.map((x) => `${dec(x.amount)} ${x.unit}`).join(" / ") || "без количества"} — расхождение`}`);
+      ingredients.push({ name, amount, unit: amount != null ? unit : null, label_pct, raw: a.evidence || `${a.name} ${a.amount ?? ""} ${a.unit ?? ""}`, source: "ai",
+        ...(rr ? { reread: rr } : {}) });
     }
     for (const g of data.ingredients || []) {
       let name = g.name;
@@ -377,6 +380,107 @@
             message: `Приём в сутки в проверке — ${fmtFrac(m.ai)}, а по тексту этикетки — ${fmtFrac(m.text)}${m.from}${m.note ? ` (${m.note})` : ""}. ` +
               "Дозы посчитаны по значению из проверки — сверьте режим приёма и группу потребителей" });
   }
+  // ---------- D09: повторное чтение спорных строк по координатам (вырезка из исходного фото, без первого ответа) ----------
+  const REREAD_MASS = { "г": 1e6, "мг": 1e3, "мкг": 1 };
+  const sameAmount = (a, b) => a.unit === b.unit ? same(+a.amount, +b.amount)
+    : REREAD_MASS[a.unit] && REREAD_MASS[b.unit] ? same(a.amount * REREAD_MASS[a.unit], b.amount * REREAD_MASS[b.unit]) : false;
+  /** То, что движку нужно знать о повторном чтении строки: статус, первое и повторное значения, строка как прочитана. */
+  function rereadMark(r) {
+    return { status: r.status, first: r.first, second: r.amounts || [], row_text: r.row_text || "", coords: !!r.coords };
+  }
+  /** Какие строки перечитать: число расходится с % на этикетке (amount_check — в т.ч. «такое же число у соседней строки»),
+      затем строки, по которым сделан вывод о нарушении (превышение ВДУ, превышение для детей). → [{ index, name, image, box, reason, nutrient }] */
+  function rereadTargets(data, product, report, engine, cfg) {
+    const actives = data.actives || [], ings = product.ingredients || [];
+    const want = new Map();
+    const order = (cfg.reasons || []);
+    for (const f of report.findings || []) {
+      const m = /^([a-z_]+):(.+)$/.exec(f.code || "");
+      if (!m) continue;
+      const reason = order.find((r) => r.codes.includes(m[1]) && (!r.levels || r.levels.includes(f.level)));
+      if (!reason) continue;
+      const prev = want.get(m[2]);
+      if (!prev || order.indexOf(reason) < order.indexOf(prev)) want.set(m[2], reason);
+    }
+    const out = [];
+    actives.forEach((a, i) => {
+      const ing = ings[i];
+      if (!ing || ing.amount == null || !ing.unit) return;
+      const n = engine.findNutrient(ing.name) || engine.findNutrient(a.name);
+      const reason = n && want.get(n.id);
+      if (!reason) return;
+      out.push({ index: i, name: String(a.name || a.name_ru || ing.name), nutrient: n.id, reason: reason.id, rank: order.indexOf(reason),
+        image: Number.isInteger(a.image) ? a.image : null, box: Array.isArray(a.box) ? a.box : [] });
+    });
+    return out.sort((x, y) => x.rank - y.rank || x.index - y.index).slice(0, cfg.max_rows || 6);
+  }
+  /** Рамка строки от модели → прямоугольник вырезки в пикселях исходного фото.
+      region — какая часть исходного фото ушла модели этим изображением: { x, y, w, h, sentW, sentH }.
+      box — [x0, y0, x1, y1] в долях ширины и высоты изображения (если модель дала пиксели отправленного изображения — пересчёт).
+      По высоте — строка и по pad_rows её высоты сверху и снизу (не меньше min_pad высоты изображения), по ширине — всё изображение:
+      колонка количества бывает далеко справа, а рамки моделей по горизонтали неточны. Без рамки — всё изображение (coords: false). */
+  function rereadRect(region, box, cfg) {
+    const whole = { x: region.x, y: region.y, w: region.w, h: region.h, coords: false };
+    if (!Array.isArray(box) || box.length !== 4 || !box.every((v) => Number.isFinite(+v))) return whole;
+    let [x0, y0, x1, y1] = box.map(Number);
+    if (Math.max(x0, y0, x1, y1) > 1.0001) {
+      if (!(region.sentW > 0 && region.sentH > 0) || x1 > region.sentW * 1.02 || y1 > region.sentH * 1.02) return whole;
+      x0 /= region.sentW; x1 /= region.sentW; y0 /= region.sentH; y1 /= region.sentH;
+    }
+    const cl = (v) => Math.min(1, Math.max(0, v));
+    [x0, y0, x1, y1] = [cl(x0), cl(y0), cl(x1), cl(y1)];
+    if (!(y1 > y0) || !(x1 > x0)) return whole;
+    const rowH = Math.max((y1 - y0) * region.h, (cfg.min_row || 0.012) * region.h);
+    const cy = (y0 + y1) / 2 * region.h;
+    const pad = Math.max(rowH * (cfg.pad_rows ?? 2.5), (cfg.min_pad ?? 0.05) * region.h);
+    const top = Math.max(0, cy - rowH / 2 - pad), bottom = Math.min(region.h, cy + rowH / 2 + pad);
+    return { x: region.x, y: region.y + Math.round(top), w: region.w, h: Math.max(1, Math.round(bottom - top)), coords: true };
+  }
+  /** Запрос повторного чтения: только название вещества и вырезка — без числа, цитаты и строки первого ответа. */
+  function buildRereadRequest(cfg, model, items, strict = true) {
+    const content = [{ type: "text", text: cfg.prompt }];
+    items.forEach((it, k) => {
+      content.push({ type: "text", text: `Фрагмент ${k + 1}: вещество «${it.name}»` });
+      content.push({ type: "image_url", image_url: { url: it.url } });
+    });
+    const body = { model, temperature: 0, messages: [{ role: "user", content }] };
+    if (strict) body.response_format = { type: "json_schema", json_schema: { name: "bad_reread", strict: true, schema: cfg.schema } };
+    else body.messages[0].content[0].text += "\n\nОтветь ТОЛЬКО JSON-объектом по этой схеме, без пояснений:\n" + JSON.stringify(cfg.schema);
+    return body;
+  }
+  /** Ответ повторного чтения → отметки у строк анкеты (data.actives[i].reread) и замечания для шага «Текст».
+      Число подтверждено, если в перечитанной строке есть то же количество (с учётом мг/мкг/г): в строке бывает два столбца
+      (на 1 и на 2 капсулы) — выбор столбца проверяется отдельно, здесь — только что число из этой строки. */
+  function applyReread(data, targets, reply, cfg) {
+    const rows = (reply && Array.isArray(reply.rows)) ? reply.rows : [];
+    const checks = [];
+    targets.forEach((t, k) => {
+      const a = (data.actives || [])[t.index];
+      if (!a) return;
+      const first = { amount: +a.amount, unit: normUnit(a.unit, cfg) || String(a.unit || "") };
+      const row = rows.find((r) => r && +r.fragment === k + 1) || null;
+      const amounts = ((row && Array.isArray(row.amounts)) ? row.amounts : [])
+        .filter((x) => x && Number.isFinite(+x.amount) && +x.amount > 0)
+        .map((x) => ({ amount: +x.amount, unit: normUnit(x.unit, cfg) || String(x.unit || "") }));
+      const status = t.error ? "failed" : !row || row.found === false ? "not_found" : !amounts.length ? "no_amount"
+        : amounts.some((x) => sameAmount(x, first)) ? "confirmed" : "conflict";
+      a.reread = { status, reason: t.reason, fragment: k + 1, coords: !!t.coords, row_text: row ? String(row.row_text || "") : "",
+        legible: row ? row.legible !== false : null, amounts, first, ...(t.error ? { error: t.error } : {}) };
+      const nm = a.name_ru || a.name, firstTxt = `${dec(first.amount)} ${first.unit}`;
+      const where = t.coords ? "по фрагменту фото с этой строкой" : "по исходному фото (модель не дала координат строки)";
+      if (status === "confirmed")
+        checks.push({ level: "info", field: `actives[${t.index}] ${nm}`, message: `количество ${firstTxt} подтверждено повторным чтением строки ${where}` +
+          (row && row.row_text ? `: «${String(row.row_text).slice(0, 80)}»` : "") });
+      else if (status === "conflict")
+        checks.push({ level: "warning", field: `actives[${t.index}] ${nm}`, message: `повторное чтение строки ${where} дало ${amounts.map((x) => `${dec(x.amount)} ${x.unit}`).join(" / ")}` +
+          (row && row.row_text ? ` («${String(row.row_text).slice(0, 80)}»)` : "") + `, а при чтении всей этикетки — ${firstTxt}: число не подтверждено, сверьте с фото и исправьте` });
+      else
+        checks.push({ level: "info", field: `actives[${t.index}] ${nm}`, message: `повторное чтение строки не подтвердило количество ${firstTxt} (${
+          status === "failed" ? `ошибка: ${t.error}` : status === "no_amount" ? "в найденной строке нет количества" : "строка не найдена на фрагменте"}) — сверьте число с фото` });
+    });
+    return checks;
+  }
+
   /** Текст, переданный ИИ (вставлен пользователем или взят из файла), — источник истины: числа, которых в нём нет,
       а в расшифровке ИИ есть, — ИИ «переписал» текст по-своему. → [числа] */
   function numbersNotIn(aiTranscript, source) {
@@ -384,5 +488,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

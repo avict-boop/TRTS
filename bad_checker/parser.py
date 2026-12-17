@@ -486,6 +486,7 @@ def product_from_dict(data: dict) -> Product:
                 unit=UNIT_ALIASES.get(unit.lower(), unit) if unit else None,
                 raw=item.get("raw", item["name"]),
                 block=int(item.get("block") or 0),
+                reread=item["reread"] if isinstance(item.get("reread"), dict) else None,
             ))
     if data.get("composition_text"):
         ingredients.extend(parse_composition_text(data["composition_text"]))

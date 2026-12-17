@@ -1029,7 +1029,8 @@
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
         else add("warning", "label_missing", "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам");   // итог без маркировки — не «соответствует»
       }
-      unconfirmedByPct(findings);
+      unconfirmedByPct(findings, p);
+      rereadOutcome(findings, p, add);
       if (p.dose_unverified) unverifiedDose(findings, p.dose_unverified);
       const rep = buildReport(p, findings, nutrientsOut, labelOut);
       log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +
@@ -1039,8 +1040,10 @@
 
     /** Количество расходится с % на этикетке (amount_check): вывод «в пределах нормы» по этому числу не делается —
      *  доза не подтверждена, пока число не сверено с фото (аудит 17.12, D09). Превышение остаётся нарушением. */
-    function unconfirmedByPct(findings) {
-      const ids = new Set(findings.filter((f) => f.code.startsWith("amount_check:")).map((f) => f.code.slice("amount_check:".length)));
+    function unconfirmedByPct(findings, p = {}) {
+      // число подтверждено повторным чтением строки по фрагменту фото (D09) — расходится, значит, % на этикетке: доза установлена
+      const sure = rereadIds(p, "confirmed");
+      const ids = new Set(findings.filter((f) => f.code.startsWith("amount_check:")).map((f) => f.code.slice("amount_check:".length)).filter((id) => !sure.has(id)));
       if (!ids.size) return;
       for (const f of findings) {
         const m = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
@@ -1048,6 +1051,56 @@
         f.level = "info"; f.code = `dose_unconfirmed:${m[2]}`;
         f.message = `Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. По прочитанному числу: ${f.message}`;
         log(`Доза ${m[2]} не подтверждена: количество расходится с % на этикетке`);
+      }
+    }
+    /** Повторное чтение строки по фрагменту фото (аудит 17.12, D09): ing.reread = { status: confirmed | conflict, first, second, row_text, coords }. */
+    const rereadAmt = (x) => `${fmt(x.amount)} ${x.unit}`;
+    const rereadWhere = (r) => (r.coords ? "по фрагменту фото с этой строкой" : "по исходному фото");
+    function rereadIds(p, status) {
+      return new Set((p.ingredients || []).filter((i) => i.reread && i.reread.status === status && i.amount != null)
+        .map((i) => (findNutrient(i.name) || {}).id).filter(Boolean));
+    }
+    function rereadNote(ing) {
+      const r = ing.reread;
+      if (!r) return "";
+      if (r.status === "confirmed") return `. Число подтверждено повторным чтением строки ${rereadWhere(r)} — вероятно, неверен % на этикетке`;
+      if (r.status === "conflict") return `. Повторное чтение строки ${rereadWhere(r)} дало ${(r.second || []).map(rereadAmt).join(" / ") || "другое число"}`;
+      return "";
+    }
+    /** Подтверждено — справка; расхождение двух прочтений — число не подтверждено: превышение «возможно», «в норме» не выводится,
+     *  пока пользователь не сверит число с фото (неподтверждённое число не даёт окончательной рекомендации менять рецептуру). */
+    function rereadOutcome(findings, p, add) {
+      const conflict = new Map(), sure = new Map();
+      for (const ing of p.ingredients || []) {
+        const r = ing.reread, n = r && ing.amount != null ? findNutrient(ing.name) : null;
+        if (!n) continue;
+        if (r.status === "conflict" && !conflict.has(n.id)) conflict.set(n.id, ing);
+        else if (r.status === "confirmed" && !sure.has(n.id)) sure.set(n.id, ing);
+      }
+      for (const [id, ing] of sure) {
+        if (conflict.has(id)) continue;
+        add("info", `reread_confirmed:${id}`, `«${ing.name}»: количество ${rereadAmt(ing.reread.first || ing)} подтверждено повторным чтением строки ` +
+          `${rereadWhere(ing.reread)}${ing.reread.row_text ? ` («${ing.reread.row_text.slice(0, 80)}»)` : ""}`, { ingredient: ing.name });
+      }
+      for (const [id, ing] of conflict) {
+        const r = ing.reread;
+        add("warning", `reread_conflict:${id}`, `«${ing.name}»: при чтении всей этикетки — ${rereadAmt(r.first || ing)}, ` +
+          `при повторном чтении строки ${rereadWhere(r)} — ${(r.second || []).map(rereadAmt).join(" / ") || "без количества"}` +
+          `${r.row_text ? ` («${r.row_text.slice(0, 80)}»)` : ""}. Число не подтверждено: сверьте с фото и исправьте количество на шаге «Текст» — ` +
+          "до этого вывод по дозе не окончательный", { ingredient: ing.name });
+        for (const f of findings) {
+          const m = /^(over_upper|child_over|within|low|low_possible|no_upper):(.+)$/.exec(f.code);
+          if (!m || m[2] !== id) continue;
+          if (f.level === "critical" && (m[1] === "over_upper" || m[1] === "child_over")) {
+            f.level = "warning"; f.code = `${m[1]}_possible:${id}`;
+            f.message = f.message.replace(`. ${OVER_FIX}`, "").replace(OVER_FIX, "").replace(/[.\s]+$/u, "");   // по неподтверждённому числу рецептуру не меняют
+            f.message += ". Число не подтверждено повторным чтением строки — превышение возможно, но не установлено: сверьте число с фото";
+          } else if (!/^over_upper|^child_over/.test(m[1])) {
+            f.level = "info"; f.code = `dose_unconfirmed:${id}`;
+            f.message = `Вывод о дозе не сделан — повторное чтение строки по фото дало другое число; сверьте с фото. По прочитанному числу: ${f.message}`;
+          }
+        }
+        log(`Доза ${id} не подтверждена: два прочтения строки расходятся`);
       }
     }
     /** Суточная доза не подтверждена (приём и таблица в несвязанных единицах — капли и мл без соотношения на этикетке):
@@ -1408,7 +1461,7 @@
           add("warning", `amount_check:${n.id}`,
             `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
             `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст` +
-            (twin ? `; такое же число у строки «${twin.name}» — возможно, прочитана соседняя строка` : ""), { ingredient: ing.name });
+            (twin ? `; такое же число у строки «${twin.name}» — возможно, прочитана соседняя строка` : "") + rereadNote(ing), { ingredient: ing.name });
         }
         else if (loV === hiV) checkLabelPct(n, ing, loV, legal, other, add);
       } else if (ing.label_pct === 0 && legal.length && loV === hiV && loV > 0) checkLabelPct(n, ing, loV, legal, other, add);   // «0%» у ненулевого количества
