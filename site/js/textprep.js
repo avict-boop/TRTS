@@ -168,7 +168,7 @@
     // приём по группам — с тем же пересчётом на основу таблицы, что и наибольший приём
     if (gs.length && g && !r.unverified && r.perUnit && gs.every((x) => x.unit === (g.unit || "шт"))) {
       const k = r.perDay / g.n;
-      r.groups = gs.map((x) => ({ ...x.who, units_per_day: x.n * k, from: x.from }));
+      r.groups = gs.map((x) => ({ ...x.who, units_per_day: x.n * k, ...(k !== 1 ? { units: x.n } : {}), from: x.from }));
     }
     return r;
   }

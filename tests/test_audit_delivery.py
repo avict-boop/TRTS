@@ -14,7 +14,7 @@ import threading
 import urllib.error
 import urllib.request
 import zipfile
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -486,6 +486,8 @@ def test_reconcile_classes_missing_expected_excluded(zips, env, monkeypatch):
     cls = {r["run_id"]: r["class"] for r in doc["runs"]}
     assert cls == {"Rmissing01": "missing", "Rsynth0001": "excluded"} and doc["summary"]["missing"] == 1
     assert next(r for r in doc["runs"] if r["run_id"] == "Rmissing01")["impact"]
+    # «недавно начат» — относительно часа сверки, а не настоящих часов (иначе тест зависит от времени запуска)
+    monkeypatch.setattr(AD.time, "time", lambda: datetime(2026, 12, 17, 8, 10, tzinfo=timezone.utc).timestamp())
     doc = d.reconcile(DAY)
     cls = {r["run_id"]: r["class"] for r in doc["runs"]}
     assert cls["Rrecent001"] == "expected" and doc["summary"]["delivered"] == 1

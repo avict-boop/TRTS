@@ -191,7 +191,7 @@
     return { rawText: raw, name, compBlock, dose,
       rows: [...product.ingredients.filter((i) => i.amount != null), ...product.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: splitSections(text, compBlock).map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })),
-      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || null, percentLines: [], facts: null,
+      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || unboundGroups(text, dose) || null, percentLines: [], facts: null,
       regimens: dose.groups || null, perDayAuto: dose.perDay ?? null };
   }
   function fieldsFromAI(ex) {
@@ -204,29 +204,58 @@
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
-    // приём по группам (взрослые/дети) — по тексту этикетки, если наибольший приём совпал с приёмом из анкеты ИИ
-    const td = BadTextPrep.dosing(prep), groups = td.groups && !p.dose_unverified && Math.abs(td.perDay - p.units_per_day) < 1e-9 ? td.groups : null;
+    const g = aiGroups(ex.data, p, prep);
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
       rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
-      perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit, doseUnverified: p.dose_unverified || null,
-      regimens: groups, perDayAuto: p.units_per_day ?? null,
+      perDay: num(String(g.perDay ?? p.units_per_day ?? "")), perUnit: g.perUnit ?? !!p.amounts_per_unit, doseUnverified: p.dose_unverified || g.unbound || null,
+      regimens: g.groups, perDayAuto: g.perDay ?? p.units_per_day ?? null,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
     };
+  }
+  /** Приём по группам (взрослые/дети) из текста этикетки для анкеты ИИ (дополнение к аудиту 57405a3).
+      - количества на 1 единицу или порцию: группы, если наибольший приём совпал с приёмом из анкеты;
+      - количества «на суточную порцию» наибольшей группы («Содержание в суточной порции (2 капсулы)», взрослым по 2,
+        детям по 1): порция таблицы = суточный приём из анкеты; группа получает свою долю этой порции (1 из 2 капсул — 0,5).
+        Числа таблицы не делятся и не меняются;
+      - группы в тексте есть, а связать их с колонкой нельзя — доза не подтверждена: превышение только «возможно»,
+        вывод «в норме» не делается, детская норма не сравнивается со взрослой дозой молча.
+      → { groups, perDay?, perUnit?, unbound? } */
+  function aiGroups(data, p, prep) {
+    const gs = BadTextPrep.groups(prep);
+    if (!gs.length || p.dose_unverified) return { groups: null };
+    const td = BadTextPrep.dosing(prep);
+    if (p.amounts_per_unit && td.groups && Math.abs(td.perDay - p.units_per_day) < 1e-9) return { groups: td.groups };
+    const d = (data && data.dosing) || {}, b = (data && data.amount_basis) || {};
+    const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
+    const max = Math.max(...gs.map((x) => x.n));
+    if (!p.amounts_per_unit && b.kind === "per_day" && daily > 0 && Math.abs(daily - max) < 1e-9 && (!(b.units > 0) || Math.abs(b.units - daily) < 1e-9)
+        && gs.every((x) => x.unit === "шт"))
+      return { groups: gs.map((x) => ({ ...x.who, units_per_day: x.n / daily, units: x.n, from: x.from })), perDay: 1, perUnit: true };
+    const who = gs.map((x) => `${x.who.kind === "child" ? `детям с ${String(x.who.min_age).replace(".", ",")} лет` : "взрослым"} — ${String(x.n).replace(".", ",")}`).join(", ");
+    return { groups: null, unbound: `на этикетке разный приём для групп (${who}), а связать его с колонкой таблицы не удалось — дозу каждой группы сверьте вручную` };
+  }
+  /** Разбор текста правилами: группы приёма в тексте есть, а с основой таблицы не связаны (количества на сутки, разные единицы). */
+  function unboundGroups(text, dose) {
+    if (dose.groups) return null;
+    const gs = BadTextPrep.groups(text);
+    return gs.length ? aiGroups(null, { amounts_per_unit: false }, text).unbound : null;
   }
   /** Подсказка о группах приёма под полем «приёмов в сутки». */
   function groupHint() {
     if (!reviewRegimens || reviewRegimens.length < 2) return "";
     const fmtN = (x) => String(Math.round(x * 1000) / 1000).replace(".", ",");
-    return ` Разный приём по группам: ${reviewRegimens.map((r) => `${r.kind === "child" ? `дети с ${fmtN(r.min_age)} лет` : "взрослые"} — ${fmtN(r.units_per_day)}`).join(", ")}` +
+    return ` Разный приём по группам: ${reviewRegimens.map((r) => `${r.kind === "child" ? `дети с ${fmtN(r.min_age)} лет` : "взрослые"} — ${fmtN(r.units ?? r.units_per_day)}`).join(", ")}` +
       " в сутки: дозы проверяются для каждой группы по её нормам; в поле — наибольший приём.";
   }
   /** Группы приёма с учётом правки поля «приёмов в сутки»: новое значение — для группы с наибольшим приёмом. */
   function regimensFor(f) {
     if (!Array.isArray(f.regimens) || f.regimens.length < 2 || !(f.perDay > 0)) return null;
     const auto = f.perDayAuto;
-    return f.regimens.map((r) => (auto != null && Math.abs(r.units_per_day - auto) < 1e-9 ? { ...r, units_per_day: f.perDay } : r));
+    // units (капсул в сутки при основе «на порцию из нескольких единиц») — в той же пропорции
+    return f.regimens.map((r) => (auto != null && Math.abs(r.units_per_day - auto) < 1e-9
+      ? { ...r, units_per_day: f.perDay, ...(r.units > 0 ? { units: r.units * f.perDay / auto } : {}) } : r));
   }
   /** Поля шага «Текст» → продукт для движка (тот же расчёт для экрана и для пакета). */
   function productFromFields(f) {

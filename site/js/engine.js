@@ -942,7 +942,8 @@
           aud = { kind: "child", min_age: age, age_assumed: !!r.age_assumed, max_age: age >= 14 ? 18 : 14, evidence: String(r.from || "").slice(0, 120), ...keep };
           label = `Дети с ${fmt(age)} лет`;
         } else { aud = { kind: "adult", ...keep }; label = "Взрослые"; }
-        label += ` (${fmt(r.units_per_day)} в сутки)`;
+        // units — сколько единиц (капсул) принимает группа, если основа таблицы — порция из нескольких единиц
+        label += ` (${fmt(+r.units > 0 ? +r.units : r.units_per_day)} в сутки)`;
         log(`Группа приёма «${label}»`);
         return { label, r, rep: analyzeOne({ ...product, regimens: null, audience: aud, units_per_day: r.units_per_day }) };
       });
@@ -959,7 +960,7 @@
       }
       const main = runs[0].rep;
       const out = buildReport({ name: main.product, ingredients: main.ingredients }, findings, nutrients, main.label_checks);
-      out.regimens = runs.map(({ label, r }) => ({ label, kind: r.kind, min_age: r.min_age ?? null, units_per_day: r.units_per_day, from: r.from ?? null }));
+      out.regimens = runs.map(({ label, r }) => ({ label, kind: r.kind, min_age: r.min_age ?? null, units_per_day: r.units_per_day, units: r.units ?? null, from: r.from ?? null }));
       return out;
     }
     function analyzeOne(product) {
@@ -1006,6 +1007,10 @@
         if (aud.kind === "sport")
           add("info", "audience_sport", "Специализированная пищевая продукция для питания спортсменов: применены нормы Прил. 5 для СПП " +
             "и требования ТР ТС 027/2012", { basis: "ТР ТС 027/2012, ст. 7" });
+        const special_ = specialGroupRegimen(p.label_text);
+        if (special_)
+          add("warning", "special_group_regimen", `Для беременных или кормящих женщин указан отдельный приём («${special_}»): ` +
+            "нормы для этих групп программа не проверяет — дозу сверьте вручную");
         cur = sources(p.ingredients);
         cur.form = productForm(p.label_text || "");
         cur.vitmin = /витамин[\p{L}]*.{0,40}минерал|минерал[\p{L}]*.{0,40}витамин/u.test(normalize(p.label_text || ""));
@@ -1105,6 +1110,17 @@
     }
     /** Суточная доза не подтверждена (приём и таблица в несвязанных единицах — капли и мл без соотношения на этикетке):
      *  превышение по такой дозе — «возможно», а не нарушение (аудит 17.12, D01). */
+    /** «беременным и кормящим женщинам по 1 капсуле, взрослым по 2» — отдельный приём для групп без норм в программе
+     *  (дополнение к аудиту 57405a3). Не отдельный: «взрослым, в т.ч. беременным… по 1» — то же число, что у взрослых. */
+    function specialGroupRegimen(text) {
+      const t = String(text || "").replace(/\s+/g, " ").toLowerCase().replace(/(?<![а-яёa-z])в\s*т\.\s*ч\./gu, "в том числе");
+      const adult = new Set([...t.matchAll(/взросл[а-яё]*[^.;]{0,120}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)/gu)].map((m) => m[1].replace(",", ".")));
+      for (const m of t.matchAll(/(?:беременным|кормящим)[^.;]{0,100}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*\d+)?\s*[а-яёa-z]*/gu)) {
+        if (/(?:^|\s)не\s/.test(m[0])) continue;
+        if (!adult.size || [...adult].some((n) => n !== m[1].replace(",", "."))) return m[0].slice(0, 120);
+      }
+      return null;
+    }
     function unverifiedDose(findings, why) {
       for (const f of findings) {
         const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code);
