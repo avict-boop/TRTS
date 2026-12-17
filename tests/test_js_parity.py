@@ -9,6 +9,8 @@ import pytest
 from bad_checker import analyze
 from bad_checker.parser import fix_ocr_text, product_from_text
 
+from test_old_bugs import OLD_BUG_CASES  # tests/ в sys.path (rootdir без __init__.py)
+
 ROOT = Path(__file__).parent.parent
 NODE = shutil.which("node")
 
@@ -219,6 +221,8 @@ CASES = [
     {"text": "Состав: Йод (калия йодид) 150 мкг", "label_text": "БАД для детей от 3 до 6 лет. Состав: Йод (калия йодид) 150 мкг"},
     # сумма строк с компенсацией погрешности (Python 3.12 sum ≠ наивное сложение в JS): 1659,1 + 0,05 + 600 = 2259,15
     {"text": "Ingredients:\nhydroxycitric acid 1659,1 мг\nhca 0,05 мг\nГидроксилимонная кислота | 600 мг | 307% *"},
+    # старые ошибки аудита 17.12: «АУП не установлен», ПНЖК ω-3 и «ЭПК + ДГК», оксид железа / Е420, мусор таблицы
+    *OLD_BUG_CASES,
 ]
 
 

@@ -136,7 +136,8 @@ def _last_sentence(name: str) -> str:
             depth += 1
         elif ch in ")]":
             depth = max(0, depth - 1)
-        elif ch == "." and depth == 0 and not re.search(r"(?:^|[^\w])[^\W\d_]$", name[:i]):
+        # одиночная буква перед точкой («витамин B.») — не конец предложения; буква — \p{L} как в JS («²» — не буква)
+        elif ch == "." and depth == 0 and not (i >= 1 and name[i - 1].isalpha() and (i == 1 or not name[i - 2].isalpha())):
             m = re.match(r"\s+(?=[А-ЯЁA-Z])", name[i + 1:])
             if m:
                 cut = i + 1 + m.end()
@@ -156,6 +157,31 @@ def clean_name(name: str) -> str:
     return re.sub(r"\s+", " ", name).strip()
 
 
+# «25 мг ТЭ 50 мг ТЭ» — «ТЭ», «РЭ», «НЭ», «ДФЭ» уточняют единицу, это не название вещества
+_UNIT_QUALIFIER_RE = re.compile(r"(\d\s*(?:мг|мкг|г))\s*(?:α-?|альфа-?)?(?:тэ|рэ|нэ|дфэ)(?![^\W\d_])", re.I)
+
+
+def _tidy_table(result: list[Ingredient]) -> None:
+    """Таблица содержания (раздел ≥ 1): шапка столбцов и сноски без количества — не компоненты; строка из одного количества
+    без названия сразу после строки с той же единицей — второй столбец этой строки (как tidyTable в engine.js)."""
+    from .analyzer import find_nutrient
+    for k in range(len(result) - 1, -1, -1):
+        i = result[k]
+        if i.block and i.amount is None and not find_nutrient(i.name):
+            log.debug("  строка таблицы без количества и вещества пропущена: «%s»", i.name[:60])
+            del result[k]
+    k = 1
+    while k < len(result):
+        i, p = result[k], result[k - 1]
+        letters = lambda s: any(c.isalpha() for c in s)
+        if (i.block and i.amount is not None and not letters(i.name) and p.block == i.block and p.amount is not None
+                and p.unit == i.unit and letters(p.name)):
+            log.debug("  «%s» — второй столбец строки «%s», не отдельный компонент", i.raw, p.name)
+            del result[k]
+            continue
+        k += 1
+
+
 def split_segment(segment: str) -> list[Ingredient]:
     """Один фрагмент → один или несколько компонентов.
 
@@ -163,7 +189,7 @@ def split_segment(segment: str) -> list[Ingredient]:
     «Мио-инозитол 2000 мг 400% * Астаксантин 1 мг 50% *».
     Второе количество без названия («15 мкг (600 МЕ)») считается альтернативной записью и пропускается.
     """
-    segment = normalize_amounts(segment).strip(" \t.;,")
+    segment = _UNIT_QUALIFIER_RE.sub(r"\1", normalize_amounts(segment)).strip(" \t.;,")
     matches = list(AMOUNT_RE.finditer(segment))
     if len(matches) <= 1:
         ing = parse_ingredient(segment)
@@ -235,8 +261,8 @@ def join_hyphenated(text: str) -> str:
 
 
 _WRAP_NAME_RE = re.compile(r"[А-ЯЁA-Z](?:[^\W\d_]|[\s-]){2,40}")
-_WRAP_CLOSED_RE = re.compile(r"^(\([^()\d]*\))\s+(\d.*)$")
-_WRAP_OPEN_RE = re.compile(r"^(\([^()\d]*?)\s+(\d.*)$")
+_WRAP_CLOSED_RE = re.compile(r"^(\([^()\d|]*\))\s*(?:\|\s*)?(\d.*)$")
+_WRAP_OPEN_RE = re.compile(r"^(\([^()\d|]*?)\s*(?:\|\s*)?(\d.*)$")
 _WRAP_CLOSE_RE = re.compile(r"^[^()\d:]{1,40}\)$")
 
 
@@ -331,6 +357,7 @@ def parse_composition_text(text: str) -> list[Ingredient]:
                 pieces = split_top_level(part) if "," in part and _list_with_last_amount(part) else [part]
                 for piece in pieces:
                     add(split_segment(piece))
+    _tidy_table(result)
     for ing in result:
         log.debug("  компонент: «%s» → %s %s%s%s", ing.name,
                   "—" if ing.amount is None else f"{ing.amount:g}", ing.unit or "",

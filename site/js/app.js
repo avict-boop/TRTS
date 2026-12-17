@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.9";
-  const APP_BUILD = "cad2a97ae9d4";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.10";
+  const APP_BUILD = "88bd8403514f";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {

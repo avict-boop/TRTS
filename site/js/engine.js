@@ -156,7 +156,7 @@
   }
   const joinHyphenated = (t) => t.replace(/([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])/gu, "$1");
 
-  function makeTextTools(rules, L) {
+  function makeTextTools(rules, L, isNutrient = null) {
     const head = pyRe(rules.composition_head, "i");
     const section = pyRe(rules.label_section, "i");
     const contentHead = pyRe(rules.content_head, "i"), contentSkip = pyRe(rules.content_skip, "i");
@@ -188,8 +188,10 @@
       parts.push(cur);
       return parts.map((x) => x.trim()).filter(Boolean);
     }
+    /** «25 мг ТЭ 50 мг ТЭ» — «ТЭ» (токоферолов эквивалент), «РЭ», «НЭ», «ДФЭ» уточняют единицу, это не название вещества. */
+    const UNIT_QUALIFIER = /(\d\s*(?:мг|мкг|г))\s*(?:α-?|альфа-?)?(?:тэ|рэ|нэ|дфэ)(?![\p{L}])/giu;
     function splitSegment(segment) {
-      segment = strip(normalizeAmounts(segment), " \t.;,");
+      segment = strip(normalizeAmounts(segment).replace(UNIT_QUALIFIER, "$1"), " \t.;,");
       const matches = [...segment.matchAll(AMOUNT_RE_G)];
       if (matches.length <= 1) {
         const ing = parseIngredient(segment);
@@ -221,7 +223,7 @@
       for (let i = 0; i < lines.length; i++) {
         const a = lines[i].trim(), b = (lines[i + 1] || "").trim();
         if (/^[А-ЯЁA-Z][\p{L}\s-]{2,40}$/u.test(a) && b.startsWith("(")) {
-          const closed = /^(\([^()\d]*\))\s+(\d.*)$/u.exec(b), open = /^(\([^()\d]*?)\s+(\d.*)$/u.exec(b);
+          const closed = /^(\([^()\d|]*\))\s*(?:\|\s*)?(\d.*)$/u.exec(b), open = /^(\([^()\d|]*?)\s*(?:\|\s*)?(\d.*)$/u.exec(b);
           if (closed) { out.push(`${a} ${closed[1]} ${closed[2]}`); i += 1; L(`  перенос названия: «${a}» + «${closed[1]}»`); continue; }
           if (open) {
             const c = (lines[i + 2] || "").trim(), close = /^[^()\d:]{1,40}\)$/u.test(c) ? c : null;
@@ -232,6 +234,20 @@
         out.push(lines[i]);
       }
       return out;
+    }
+    /** Таблица содержания (раздел ≥ 1): шапка столбцов и сноски без количества — не компоненты; строка из одного количества
+     *  без названия сразу после строки с той же единицей — второй столбец («2 капсулы») этой строки, перенесённый макетом. */
+    function tidyTable(result) {
+      for (let k = result.length - 1; k >= 0; k--) {
+        const i = result[k];
+        if (i.block && i.amount == null && !(isNutrient && isNutrient(i.name))) { L(`  строка таблицы без количества и вещества пропущена: «${i.name.slice(0, 60)}»`); result.splice(k, 1); }
+      }
+      for (let k = 1; k < result.length; k++) {
+        const i = result[k], p = result[k - 1];
+        if (i.block && i.amount != null && !/\p{L}/u.test(i.name) && p.block === i.block && p.amount != null && p.unit === i.unit && /\p{L}/u.test(p.name)) {
+          L(`  «${i.raw}» — второй столбец строки «${p.name}», не отдельный компонент`); result.splice(k, 1); k--;
+        }
+      }
     }
     const PORTION_HEAD = /^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:капел|капл|мл(?![а-я])|таблет|капсул|саше|пакет|порци|драже|пастил|ложк|мерн|ед(?![а-я]))[^:\d]*(?:\(\s*\d+(?:[.,]\d+)?\s*\S+\s*\))?[^:\d]*$/iu;
     function parseCompositionText(text) {
@@ -276,6 +292,7 @@
           }
         }
       }
+      tidyTable(result);
       for (const i of result) L(`  компонент: «${i.name}» → ${i.amount == null ? "—" : i.amount} ${i.unit || ""}` +
         (i.label_pct == null ? "" : ` (на этикетке ${i.label_pct}% АУП)`) + (i.block ? ` [раздел ${i.block}]` : ""));
       return result;
@@ -404,9 +421,22 @@
     const special = db.special;
     let L = typeof opts.log === "function" ? opts.log : () => {};
     const log = (msg) => L(msg);
-    const text = makeTextTools(rules, log);
+    const text = makeTextTools(rules, log, (s) => !!findNutrient(s));
     const minerals = new Set(rules.minerals);
     const techFunction = pyRe(rules.tech_function.pattern, "i");
+    /** Пищевая добавка без количества («красители: оксид железа», «сорбит (Е420, эмульгатор)») — не источник вещества. */
+    const ADDITIVE_USE = pyRe(rules.additive_use_pattern, "i");
+    const additiveUse = (ing) => ing.amount == null && (techFunction.test(ing.name) || ADDITIVE_USE.test(normalize(`${ing.name} ${ing.raw || ""}`)));
+    /** «ЭПК + ДГК 300 мг» — сумма нескольких веществ одной строкой: не прибавляется ни к одному из них. */
+    const COMBO_SPLIT = /\s*\+\s*|\s+и\s+|\s*\/\s*/u;
+    function isCombo(ing, n) {
+      const parts = normalize(ing.name).replace(/\([^()]*\)/gu, " ").split(COMBO_SPLIT).map((s) => s.trim()).filter(Boolean);
+      if (parts.length < 2) return false;
+      const ids = new Set(parts.map((s) => (findNutrient(s) || {}).id).filter(Boolean));
+      return ids.size >= 2 && ids.has(n.id);
+    }
+    /** На этикетке у строки написано «АУП не установлен» — нормы потребления нет по данным самой этикетки. */
+    const NORM_NOT_SET = /не\s+установлен/u;
 
     // одно окончание (эфедра → эфедр), основа не короче 4 букв: «гумай» → «гума», а не «гум»
     const stem = (w) => { const st = w.length > 4 ? w.replace(/[аяыиоейьу]$/u, "") : w; return st.length >= 4 ? st : w; };
@@ -816,7 +846,7 @@
       const share = s ? null : declaredShare(n, ing);
       if (share != null) { lo = v * share; hi = lo; }
       const total = TOTAL_RE.test(normalize(ing.name));
-      return { i, ing, n, v, salt: s, share, lo, hi, role: total ? "total" : isOther(ing, n) ? "other" : "count", pair: null, parents: [],
+      return { i, ing, n, v, salt: s, share, lo, hi, role: isCombo(ing, n) ? "combo" : total ? "total" : isOther(ing, n) ? "other" : "count", pair: null, parents: [],
         label: ing.name.replace(/^[ (]+|[ (]+$/g, ""), block: ing.block || 0, secondary: false };
     }
     /** Источники каждого вещества и роли строк: count / parent / part / total (см. _sources в analyzer.py). */
@@ -1319,6 +1349,11 @@
         } else if (cur.hasChild.has(ing)) log("  в строке после него указано нормируемое вещество — проверяется оно");
         else if (groupMember(ing.name)) log(`  входит в норматив суммы «${groupMember(ing.name).id}» — проверяется сумма`);
         else if (pyRe(rules.carrier_pattern).test(normalize(ing.name))) log("  носитель / наполнитель — не нормируется");
+        else if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name) && NORM_NOT_SET.test(normalize(`${ing.name} ${ing.raw || ""}`)))
+          add("info", "norm_not_set",
+            `«${ing.name}»: на этикетке указано, что АУП не установлен — сверка с нормами не выполняется, допустимость количества ` +
+            "подтверждается СГР/экспертизой. Для БАВ растительного сырья без АУП — не более 50% разовой терапевтической дозы",
+            { ingredient: ing.name, basis: "Единые сан.-эпид. требования, гл. II, разд. 1, п. 55" });
         else if (ing.amount != null && !findings.some((f) => f.ingredient === ing.name))
           add("warning", "unknown_ingredient",
             `«${ing.name}» нет в справочнике нормируемых веществ — проверьте допустимость по СГР/экспертизе`,
@@ -1326,6 +1361,9 @@
         return;
       }
       log(`  нормируемое вещество: ${n.id} (синоним «${alias}»)`);
+      if (additiveUse(ing)) { log(`  пищевая добавка без количества — не источник «${n.name}»: формы и ограничения не проверяются`); return; }
+      const se = cur.src.get(ing);
+      if (se && se.role === "combo") { log(`  сумма нескольких веществ одной строкой — к «${n.name}» не прибавляется, каждое проверяется своей строкой`); return; }
       checkForm(n, ing, add, aud);
       if (aud.kind === "sport" && special.sport_listed_groups.includes(n.group) && !(n.id in special.forms_sport))
         add("warning", `sport_not_listed:${n.id}`,

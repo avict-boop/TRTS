@@ -32,6 +32,25 @@ _RULES = load_db("rules")
 OCR_CHECK_TOLERANCE = 0.35
 # «(агент антислеживающий)», «(носитель)» … — пищевая добавка, а не источник нутриента
 _TECH_FUNCTION_RE = re.compile(_RULES["tech_function"]["pattern"], re.I)
+# пищевая добавка без количества («красители: оксид железа», «сорбит (Е420, эмульгатор)») — не источник вещества
+_ADDITIVE_USE_RE = re.compile(_RULES["additive_use_pattern"], re.I)
+# на этикетке у строки «АУП не установлен» — нормы потребления нет по данным самой этикетки
+_NORM_NOT_SET_RE = re.compile(r"не\s+установлен")
+_COMBO_SPLIT_RE = re.compile(r"\s*\+\s*|\s+и\s+|\s*/\s*")
+
+
+def _additive_use(ing) -> bool:
+    return ing.amount is None and bool(_TECH_FUNCTION_RE.search(ing.name)
+                                       or _ADDITIVE_USE_RE.search(normalize(f"{ing.name} {ing.raw or ''}")))
+
+
+def _is_combo(ing, n: dict) -> bool:
+    """«ЭПК + ДГК 300 мг» — сумма нескольких веществ одной строкой: не прибавляется ни к одному из них."""
+    parts = [s.strip() for s in _COMBO_SPLIT_RE.split(re.sub(r"\([^()]*\)", " ", normalize(ing.name))) if s.strip()]
+    if len(parts) < 2:
+        return False
+    ids = {(find_nutrient(s) or {}).get("id") for s in parts} - {None}
+    return len(ids) >= 2 and n["id"] in ids
 # E-код в составе; не «витамин E 150 мг» и не «E 15 мг»
 @lru_cache(maxsize=None)
 def _group_patterns():
@@ -848,7 +867,7 @@ class Analyzer:
             lo = hi = v * share
         total = bool(_TOTAL_RE.search(normalize(ing.name)))
         return {"i": i, "ing": ing, "n": n, "v": v, "salt": s, "share": share, "lo": lo, "hi": hi,
-                "role": "total" if total else "other" if _is_other(ing, n) else "count",
+                "role": "combo" if _is_combo(ing, n) else "total" if total else "other" if _is_other(ing, n) else "count",
                 "pair": None, "parents": [], "label": ing.name.strip(" ("), "block": ing.block, "secondary": False}
 
     def _sources(self, ings: list[Ingredient]) -> dict:
@@ -1575,6 +1594,13 @@ class Analyzer:
                 log.debug("  входит в норматив суммы «%s» — проверяется сумма", _group_member(ing.name)["id"])
             elif re.search(_RULES["carrier_pattern"], normalize(ing.name)):
                 log.debug("  носитель / наполнитель — не нормируется")
+            elif (ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings)
+                  and _NORM_NOT_SET_RE.search(normalize(f"{ing.name} {ing.raw or ''}"))):
+                report.findings.append(Finding(
+                    Level.INFO, "norm_not_set",
+                    f"«{ing.name}»: на этикетке указано, что АУП не установлен — сверка с нормами не выполняется, допустимость количества "
+                    "подтверждается СГР/экспертизой. Для БАВ растительного сырья без АУП — не более 50% разовой терапевтической дозы",
+                    ingredient=ing.name, basis="Единые сан.-эпид. требования, гл. II, разд. 1, п. 55"))
             elif ing.amount is not None and not any(f.ingredient == ing.name for f in report.findings):
                 report.findings.append(Finding(
                     Level.WARNING, "unknown_ingredient",
@@ -1582,6 +1608,13 @@ class Analyzer:
                     ingredient=ing.name))
             return
         log.debug("  нормируемое вещество: %s (синоним «%s»)", nutrient["id"], alias)
+        if _additive_use(ing):
+            log.debug("  пищевая добавка без количества — не источник «%s»: формы и ограничения не проверяются", nutrient["name"])
+            return
+        se = getattr(self, "_src", {}).get(id(ing))
+        if se and se["role"] == "combo":
+            log.debug("  сумма нескольких веществ одной строкой — к «%s» не прибавляется, каждое проверяется своей строкой", nutrient["name"])
+            return
         aud = getattr(self, "_aud", {"kind": "adult"})
         self._check_form(nutrient, ing, report, aud)
         if (aud["kind"] == "sport" and nutrient.get("group") in _SPECIAL["sport_listed_groups"]
