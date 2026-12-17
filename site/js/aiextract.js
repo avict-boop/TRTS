@@ -2,10 +2,11 @@
    и превращает его в продукт для проверки по нормам. Нормы модель не проверяет — только понимает этикетку.
    Всё, что происходит, пишется в журнал (log) — для отладки задания ИИ на реальных этикетках. */
 (function (root, factory) {
-  const api = factory();
+  // единицы приёма — общий словарь из textprep.js (в браузере подключается раньше)
+  const api = factory(typeof module === "object" && module.exports ? require("./textprep.js") : root.BadTextPrep);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.BadAIExtract = api;
-})(typeof self !== "undefined" ? self : this, function () {
+})(typeof self !== "undefined" ? self : this, function (TP) {
   "use strict";
 
   /** Тело запроса к OpenRouter: задание + изображения + тексты (PDF, Word, вставленный текст). */
@@ -145,7 +146,8 @@
   }
   // ---- единицы приёма и единицы таблицы (аудит 17.12, D01/D02): мл, капли, граммы, штуки
   // мл и капли, граммы и мерные ложки связываются только соотношением, напечатанным на этой этикетке
-  const MEASURE_RE = /(\d+(?:[.,]\d+)?)\s*(мл|ml|л|капл\p{L}*|капел\p{L}*|кап\.|drops?|мг|г|гр|грамм\p{L}*|кг|капсул\p{L}*|таблет\p{L}*|пастил\p{L}*|драже|саше|пакет\p{L}*|стик\p{L}*|(?:мерн\p{L}*\s+)?ложк\p{L}*|порци\p{L}*)(?![\p{L}])/giu;
+  // счётные единицы (капсула, пастилка, нажатие, полоска, мармеладка…) — из общего словаря textprep.js
+  const MEASURE_RE = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(мл|ml|л|кап\\.|мг|г|гр|грамм\\p{L}*|кг|${TP ? TP.UNIT_ALT : "капл|капел|капсул|таблет|пастил|драже|саше|пакет|стик|(?:мерн\\p{L}*\\s+)?ложк|порци"}\\p{L}*)(?![\\p{L}])`, "giu");
   /** Единица → [класс, множитель к основной единице класса]; «порция» и пустое — без класса. */
   function unitClass(u) {
     const t = String(u || "").toLowerCase().replace(/ё/g, "е").trim();
@@ -156,10 +158,13 @@
     if (/^мг$|^миллиграмм/.test(t)) return ["г", 0.001];
     if (/^(?:г|гр|грамм\p{L}*)$/u.test(t)) return ["г", 1];
     if (/^кг$/.test(t)) return ["г", 1000];
-    if (/ложк/.test(t)) return ["ложка", 1];
-    if (/^(?:саше|пакет|стик)/.test(t)) return ["саше", 1];
-    return ["шт", 1];                      // капсула, таблетка, пастилка, драже — штуки
+    if (!TP && /ложк/.test(t)) return ["ложка", 1];
+    if (!TP && /^(?:саше|пакет|стик)/.test(t)) return ["саше", 1];
+    // счётные единицы различаются: капсула, пастилка, нажатие, полоска, ложка, саше — разные (ключ из textprep.js);
+    // «шт» совпадает с любой штучной формой
+    return [TP ? TP.unitKey(t) : "шт", 1];
   }
+  const sameClass = (a, b) => a === b || (!!TP && !!a && !!b && TP.sameUnit(a, b));
   const numOf = (x) => Number(String(x).replace(",", "."));
   /** Первое «число + единица» в цитате основы таблицы («в 1 мл», «в 2 капсулах», «Состав 1 мл раствора»). */
   function basisMeasure(evidence) {
@@ -172,12 +177,14 @@
   /** Соотношения единиц, напечатанные на этикетке: «1 мл (20 капель)», «20 капель (1 мл)», «1 ложка = 5 г».
    *  → Map «класс→класс» → [сколько второго в одном первом]; разные значения одной пары — неоднозначно. */
   function unitEquivalences(texts) {
-    const U = "(мл|ml|л|капл\\p{L}*|капел\\p{L}*|кап\\.|drops?|мг|г|гр|грамм\\p{L}*|(?:мерн\\p{L}*\\s+)?ложк\\p{L}*|саше|пакет\\p{L}*)";
-    const re = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])(?:\\s+\\p{L}+){0,2}?\\s*(?:\\(|=|—|–)\\s*(?:около|примерно|≈|~)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])`, "giu");
+    const U = TP ? `(мл|ml|л|кап\\.|мг|г|гр|грамм\\p{L}*|${TP.UNIT_ALT}\\p{L}*)`
+      : "(мл|ml|л|капл\\p{L}*|капел\\p{L}*|кап\\.|drops?|мг|г|гр|грамм\\p{L}*|(?:мерн\\p{L}*\\s+)?ложк\\p{L}*|саше|пакет\\p{L}*)";
+    // «1 нажатие на дозатор-распылитель (0,15 мл)» — между единицей и скобкой до двух слов, в т. ч. через дефис
+    const re = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])(?:[\\s-]+[\\p{L}-]+){0,2}?\\s*(?:\\(|=|—|–)\\s*(?:около|примерно|≈|~)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])`, "giu");
     const out = new Map();
     for (const t of texts) for (const m of String(t || "").matchAll(re)) {
       const a = unitClass(m[2]), b = unitClass(m[4]), x = numOf(m[1]), y = numOf(m[3]);
-      if (!a || !b || a[0] === b[0] || !(x > 0) || !(y > 0)) continue;
+      if (!a || !b || sameClass(a[0], b[0]) || !(x > 0) || !(y > 0)) continue;
       const k = (y * b[1]) / (x * a[1]);
       for (const [key, v] of [[`${a[0]}→${b[0]}`, k], [`${b[0]}→${a[0]}`, 1 / k]]) {
         if (!out.has(key)) out.set(key, []);
@@ -202,7 +209,7 @@
     // приём без единицы — в единицах основы (как напечатано в таблице)
     const dailyQty = ic ? daily * ic[1] : daily, dailyCls = ic ? ic[0] : cls;
     const show = `${fmtFrac(daily)} ${unitName}`;
-    if (!cls || dailyCls === cls) {
+    if (!cls || sameClass(dailyCls, cls)) {
       const perDay = dailyQty / qty;        // 1 капсула из 3 — ровно 1/3 порции; 0,15 мл при основе 0,15 мл — 1
       return { perDay, perUnit: true, note: `количества — на ${basisText}; в сутки ${show} → ${fmtFrac(perDay)} порц.`,
         formula: `${show} ÷ ${fmtFrac(qty)} ${cls || unitName} = ${fmtFrac(perDay)}` };

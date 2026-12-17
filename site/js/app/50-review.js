@@ -231,7 +231,8 @@
     const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
     const max = Math.max(...gs.map((x) => x.n));
     if (!p.amounts_per_unit && b.kind === "per_day" && daily > 0 && Math.abs(daily - max) < 1e-9 && (!(b.units > 0) || Math.abs(b.units - daily) < 1e-9)
-        && gs.every((x) => x.unit === "шт"))
+        // все группы — в одной единице, и это единица приёма из анкеты (капсулы, пастилки, нажатия, капли…)
+        && gs.every((x) => BadTextPrep.sameUnit(x.unit, gs[0].unit)) && (!d.unit_name || BadTextPrep.sameUnit(BadTextPrep.unitKey(d.unit_name), gs[0].unit)))
       return { groups: gs.map((x) => ({ ...x.who, units_per_day: x.n / daily, units: x.n, from: x.from })), perDay: 1, perUnit: true };
     const who = gs.map((x) => `${x.who.kind === "child" ? `детям с ${String(x.who.min_age).replace(".", ",")} лет` : "взрослым"} — ${String(x.n).replace(".", ",")}`).join(", ");
     return { groups: null, unbound: `на этикетке разный приём для групп (${who}), а связать его с колонкой таблицы не удалось — дозу каждой группы сверьте вручную` };

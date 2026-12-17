@@ -131,6 +131,11 @@ def absent_on_image(item, product) -> dict:
 class LabelChecker:
     def __init__(self, rules: dict, match_nutrient, tech_re: re.Pattern):
         self.cfg = rules["label_check"]
+        du = rules["dose_units"]
+        # счётные единицы приёма — общий словарь rules.json → dose_units (как UNITS в site/js/textprep.js)
+        self._unit_keys = [(re.compile("^(?:" + "|".join(stems) + ")"), key) for key, stems in du["units"]]
+        self._adj = du["adj"]
+        self._UNIT = "(" + du["adj"] + "(?:" + "|".join(s for _, stems in du["units"] for s in stems) + "))"
         self.match_nutrient = match_nutrient
         self.tech_re = tech_re
         c = self.cfg
@@ -395,7 +400,15 @@ class LabelChecker:
             return {"status": "fail", "message": item["message"].replace("{items}", _fmt_list(missing)), "items": _fmt_list(missing)}
         return {"status": "ok", "evidence": _fmt_list(codes)}
 
-    _UNIT = r"(таблет|капсул|саше|пакет|драже|порци|пастил|стик|мерн)"
+    def _unit_key(self, word: str) -> str:
+        """«мерной ложк» → «ложка», «капсул» → «капсула» (как unitKey в textprep.js)."""
+        w = (word or "").lower().replace("ё", "е")
+        core = re.sub("^" + self._adj, "", w)
+        for rx, key in self._unit_keys:
+            if rx.match(core) or rx.match(w):
+                kind = re.match(r"(чайн|столов|десертн)", w) if key == "ложка" else None
+                return f"ложка ({ {'чайн': 'чайная', 'столов': 'столовая', 'десертн': 'десертная'}[kind.group(1)] })" if kind else key
+        return w
 
     def _basis_dosing(self, item, t, comp, product, ctx):
         b = re.search(r"(содержани\w*|содержится|состав\w*|содержимое)\s+(в|на)\s+(\d+)\s*" + self._UNIT, t)
@@ -407,6 +420,9 @@ class LabelChecker:
                 continue
             m = re.search(r"по\s*(\d+)\s*" + self._UNIT, sent)
             if m:
+                # основа и приём в разных единицах («в 2 мерных ложках», «по 1 саше») — сравнивать числа нельзя
+                if self._unit_key(m.group(2)) != self._unit_key(b.group(4)):
+                    return {"status": "na"}
                 k = re.search(r"(\d+)\s*раз", sent)
                 daily = int(m.group(1)) * (int(k.group(1)) if k else 1)
                 break

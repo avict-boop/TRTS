@@ -382,8 +382,11 @@ _LABEL_SECTION_RE = re.compile(_RULES["label_section"], re.IGNORECASE)
 _COMPOSITION_HEAD_RE = re.compile(_RULES["composition_head"], re.IGNORECASE)
 _CONTENT_HEAD_RE = re.compile(_RULES["content_head"], re.IGNORECASE)
 # «Состав 8 капель (2 мл)» — заголовок таблицы на порцию (аудит 17.12, D04), как PORTION_HEAD в engine.js
+# единицы — общий словарь rules.json → dose_units («Состав 1 жевательной пастилки», «Состав 2 нажатий»)
+_DU = _RULES["dose_units"]
 _PORTION_HEAD_RE = re.compile(
-    r"^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:капел|капл|мл(?![а-я])|таблет|капсул|саше|пакет|порци|драже|пастил|ложк|мерн|ед(?![а-я]))"
+    r"^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:" + _DU["adj"] + "(?:" + "|".join(s for _, st in _DU["units"] for s in st)
+    + r")|мл(?![а-я])|г(?![а-я])|ед(?![а-я]))"
     r"[^:\d]*(?:\(\s*\d+(?:[.,]\d+)?\s*\S+\s*\))?[^:\d]*$", re.IGNORECASE)
 _CONTENT_SKIP_RE = re.compile(_RULES["content_skip"], re.IGNORECASE)
 _OCR_FIXES = [(re.compile(f["pattern"], re.IGNORECASE if "i" in f.get("flags", "") else 0), f["replace"], f.get("flags", ""))

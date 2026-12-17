@@ -249,7 +249,10 @@
         }
       }
     }
-    const PORTION_HEAD = /^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:капел|капл|мл(?![а-я])|таблет|капсул|саше|пакет|порци|драже|пастил|ложк|мерн|ед(?![а-я]))[^:\d]*(?:\(\s*\d+(?:[.,]\d+)?\s*\S+\s*\))?[^:\d]*$/iu;
+    // единицы — общий словарь rules.json → dose_units («Состав 1 жевательной пастилки», «Состав 2 нажатий»)
+    const DU = rules.dose_units;
+    const PORTION_HEAD = pyRe("^\\s*состав\\s+(?:на\\s+)?\\d+(?:[.,]\\d+)?\\s*(?:" + DU.adj + "(?:" + DU.units.flatMap(([, st]) => st).join("|") +
+      ")|мл(?![а-я])|г(?![а-я])|ед(?![а-я]))[^:\\d]*(?:\\(\\s*\\d+(?:[.,]\\d+)?\\s*\\S+\\s*\\))?[^:\\d]*$", "i");
     function parseCompositionText(text) {
       text = joinHyphenated(String(text));
       const orig = joinWrappedNames(text.split(/\r?\n/)), lines = orig.map((l) => l.replace(headSticky, ""));
@@ -1917,7 +1920,19 @@
       const made = dateOf(a), exp = dateOf(b);
       return exp.key <= made.key ? [made.text, exp.text] : null;
     }
-    const UNIT_RE = "(таблет|капсул|саше|пакет|драже|порци|пастил|стик|мерн)";
+    // счётные единицы приёма — общий словарь rules.json → dose_units (как UNITS в textprep.js и labelcheck.py)
+    const DU = rules.dose_units;
+    const UNIT_RE = "(" + DU.adj + "(?:" + DU.units.flatMap(([, stems]) => stems).join("|") + "))";
+    const UNIT_KEYS = DU.units.map(([key, stems]) => [R("^(?:" + stems.join("|") + ")"), key]);
+    /** «мерной ложк» → «ложка», «капсул» → «капсула» (как unitKey в textprep.js). */
+    function doseUnitKey(word) {
+      const w = String(word || "").toLowerCase().replace(/ё/g, "е"), core = w.replace(R("^" + DU.adj), "");
+      for (const [rx, key] of UNIT_KEYS) if (rx.test(core) || rx.test(w)) {
+        const kind = key === "ложка" && /^(чайн|столов|десертн)/u.exec(w);
+        return kind ? `ложка (${{ "чайн": "чайная", "столов": "столовая", "десертн": "десертная" }[kind[1]]})` : key;
+      }
+      return w;
+    }
     function findCountry(text) {   // страна, названная первой: адрес импортёра идёт после
       let best = null;
       for (const [group, foreign] of [[EAEU, false], [FOREIGN, true]])
@@ -2122,7 +2137,11 @@
         for (const sent of t.split(/[.;\n]/u)) {
           if (!R("в день|в сутки|ежедневно|раз\\w* в день").test(sent)) continue;
           const m = R("по\\s*(\\d+)\\s*" + UNIT_RE).exec(sent);
-          if (m) { const k = R("(\\d+)\\s*раз").exec(sent); daily = +m[1] * (k ? +k[1] : 1); break; }
+          if (m) {
+            // основа и приём в разных единицах («в 2 мерных ложках», «по 1 саше») — сравнивать числа нельзя
+            if (doseUnitKey(m[2]) !== doseUnitKey(b[4])) return { status: "na" };
+            const k = R("(\\d+)\\s*раз").exec(sent); daily = +m[1] * (k ? +k[1] : 1); break;
+          }
         }
         if (daily == null) return { status: "na" };
         const n = +b[3];
