@@ -182,7 +182,7 @@ def test_a31_success_failed_cancelled_indexed_and_readable(zips, env):
     assert recs[R["failed"]]["error_count"] >= 1 and recs[R["failed"]]["finished_at"]
     latest = env.json("index/latest.json")
     assert latest["queue"]["verified"] == 3 and not latest["gaps"] and latest["last_success_at"]
-    assert latest["months"] == [{"month": "2026-12", "path": "index/2026/12/index.json", "unique_runs": 3, "unique_revisions": 3}]
+    assert latest["months"] == [{"month": "2026-12", "path": "index/2026/12/index.json", "unique_runs": 3, "unique_revisions": 1, "runs_without_revision": 2}]   # D18: упавший и отменённый — без ревизии, не «ревизия None»
     assert {x["run_id"] for x in latest["recent"]} == {R["ok"], R["failed"], R["cancelled"]}
     month = env.json("index/2026/12/index.json")
     assert month["days"]["2026-12-17"]["pages"][0]["path"] == PAGE and month["days"]["2026-12-17"]["pages"][0]["sha256"] == sha(files[PAGE])

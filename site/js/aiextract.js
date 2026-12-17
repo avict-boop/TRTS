@@ -237,6 +237,21 @@
     if (log) log.push(`  доля вещества из названия на этикетке: «${name}» → «${out}»`);
     return out;
   }
+  /** D15: ИИ сам пишет, что текст обрезан / неполный, или в расшифровке ≥2 оборванных слов («дозиров...») —
+   *  причина (для «отсутствие надписи не доказано»), иначе "". */
+  const PARTIAL_RE = /обрез|неполн|не\s+полност|не\s+попал|за\s+(?:пределами\s+)?кадр|оборван|часть\s+текста\s+не\s+(?:вид|чита)/iu;
+  function partialReason(data) {
+    const notes = [...((data && data.doubts) || []), ...(((data && data.packaging) || {}).legibility || [])].map(String).filter((x) => PARTIAL_RE.test(x));
+    if (notes.length) return notes[0].trim().slice(0, 140);
+    const frags = String((data && data.transcript) || "").match(/[а-яёa-z]{2,}(?:\.\.\.|…)(?=$|[\s),;:])/giu) || [];
+    return frags.length >= 2 ? `оборванные слова в распознанном тексте: ${frags.slice(0, 3).join(", ")}` : "";
+  }
+  /** Что видно на изображении (знак ЕАС, «Честный знак», маркировка материала) и неполнота текста — факты для проверки этикетки. */
+  function factsOf(data) {
+    const pk = data.packaging, part = partialReason(data);
+    if (!pk && !part) return null;
+    return { ...(pk ? { eac: pk.eac_mark, datamatrix: pk.datamatrix, pack: pk.pack_marks } : {}), ...(part ? { partial: part } : {}) };
+  }
   function toProduct(data, cfg, engine) {
     const log = [], d = data.dosing || {}, b = data.amount_basis || {};
     const db = doseBasis(data);
@@ -269,7 +284,7 @@
       dose_unverified: db.unresolved || null, dose_formula: db.formula,
       label_text: data.transcript || "", sections: data.sections || [], basisNote, log,
       // что видно на изображении упаковки — знак ЕАС и код «Честный знак» (для проверки этикетки)
-      facts: data.packaging ? { eac: data.packaging.eac_mark, datamatrix: data.packaging.datamatrix, pack: data.packaging.pack_marks } : null };
+      facts: factsOf(data) };
   }
 
   /** Вещества, которые правила нашли в тексте с количеством, а ИИ не вернул совсем (только нормируемые — по справочнику). */
@@ -369,5 +384,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, keepShare, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

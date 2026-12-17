@@ -111,7 +111,10 @@ def test_sgr_requires_number(sgr, status):
 def test_datamatrix_promise_and_sample():
     assert label("Состав: Витамин C 50 мг", B + "Здесь будет Data Matrix после печати.")["rf_datamatrix"] == "manual"
     assert label("Состав: Витамин C 50 мг", B + "Рекламный образец, не для продажи.", {"datamatrix": "нет"})["rf_datamatrix"] == "manual"
-    assert label("Состав: Витамин C 50 мг", B, {"datamatrix": "нет"})["rf_datamatrix"] == "fail"
+    # D16 (аудит 17.12): «нет» — ошибка, только если сняты все стороны упаковки; одно фото этикетки — не доказано
+    assert label("Состав: Витамин C 50 мг", B, {"datamatrix": "нет"})["rf_datamatrix"] == "manual"
+    full = {"datamatrix": "нет", "mode": "package", "slots": ["front", "back", "side1", "bottom"]}
+    assert label("Состав: Витамин C 50 мг", B, full)["rf_datamatrix"] == "fail"
 
 
 def test_dose_base_is_not_package_quantity_and_pct_required():

@@ -321,7 +321,7 @@ def test_label_placeholders_and_empty_values_not_ok():
 
 def test_label_negations():
     c = _checks("Data Matrix отсутствует. Не содержит источника фенилаланина. Не заменяет питание. Знак EAC не нанесен.",
-                comp="подсластитель Е951, витамин С 60 мг", facts={"datamatrix": "нет"})
+                comp="подсластитель Е951, витамин С 60 мг", facts={"datamatrix": "нет", "mode": "package", "slots": ["front", "back", "side1", "bottom"]})
     assert c["rf_datamatrix"] == "fail" and c["warn_aspartame"] == "fail"
     assert c["rf_misleading"] == "ok" and c["label_eac"] == "manual"
 

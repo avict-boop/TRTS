@@ -334,13 +334,19 @@
     а: "a", е: "e", о: "o", р: "p", с: "c", у: "y", х: "x" };
   const latinize = (t) => String(t).replace(/[АВЕКМНОРСТУХаеорсух]/g, (c) => LOOKALIKES[c]);
 
+  // «AM.01.01.01.003 R.000235.04.24» — пропущена точка перед литерой (аудит 17.12, D14): кандидат, цифры не меняются;
+  // номер считается найденным, только когда его подтвердит реестр
+  const SGR_GAP_RE = new RegExp(SGR_RE.source.replace(String.raw`(?<group>\d{3})\s*\.\s*`, String.raw`(?<group>\d{3})[ \t]+`), "giu");
   function findSgr(text) {
-    const out = [];
-    for (const m of latinize(text).matchAll(SGR_RE)) {
+    const out = [], t = latinize(text);
+    const one = (m, candidate) => {
       const g = m.groups;
-      out.push({ raw: m[0].replace(/\s+/g, ""), country: g.country.toUpperCase(), kind: g.kind,
-        letter: g.letter.toUpperCase(), number: g.num, month: +g.month, year: 2000 + +g.year });
-    }
+      const raw = candidate ? m[0].replace(/(\d{3})[ \t]+(?=[A-ZА-ЯЁ]\s*\.)/iu, "$1.").replace(/\s+/g, "") : m[0].replace(/\s+/g, "");
+      out.push({ raw, country: g.country.toUpperCase(), kind: g.kind, letter: g.letter.toUpperCase(), number: g.num, month: +g.month, year: 2000 + +g.year,
+        ...(candidate ? { candidate: true, printed: m[0].trim() } : {}) });
+    };
+    for (const m of t.matchAll(SGR_RE)) one(m, false);
+    for (const m of t.matchAll(SGR_GAP_RE)) one(m, true);
     return out;
   }
   function sgrProblems(n, today = new Date()) {
@@ -1820,6 +1826,23 @@
     };
     const wordAt = (text, m) => (m[0] + /^[а-яa-z0-9]*/u.exec(text.slice(m.index + m[0].length))[0]).trim();
     const pkgFacts = (p) => (p.facts && p.facts.mode === "package" ? p.facts : null);
+    /** D15: текст этикетки прочитан не полностью (обрезан кадр, оборванные слова) — причина или "". */
+    const textPartial = (p) => (p && p.facts && p.facts.partial ? String(p.facts.partial) : "");
+    /** D16: «на изображении нет» — отсутствие, только если сняты все стороны упаковки разными фото
+     *  (лицевая, оборотная, боковая, дно или крышка). Иначе — не доказано. */
+    const PKG_NEED = [["front", "лицевая"], ["back", "оборотная"], ["side", "боковая"], ["bottom", "дно или крышка"]];
+    function pkgMissingSides(p) {
+      const f = p.facts || {};
+      if (f.mode !== "package") return ["упаковка со всех сторон"];
+      const s = new Set((f.slots || []).map((x) => (/^side/.test(x) ? "side" : String(x))));
+      return PKG_NEED.filter(([k]) => !s.has(k)).map(([, t]) => t);
+    }
+    function absentOnImage(item, p) {
+      const miss = pkgMissingSides(p);
+      if (!miss.length) return { status: "fail" };
+      return { status: "manual", unproven: "sides",
+        message: `На снятых сторонах не найдено, но сняты не все стороны упаковки (нет фото: ${miss.join(", ")}) — отсутствие не доказано. ` + (item.manual_message || "Проверьте упаковку целиком.") };
+    }
     const LT = {
       require(item, t) {
         const hit = (item.none_is_value ? firstHit : firstAffirmed)(item.patterns, t);   // «Противопоказания: нет» — сведение, а не отрицание
@@ -1884,7 +1907,7 @@
           return { status: "manual", evidence: ev(t, hit, 40), message: "Текст упоминает обозначение, а на изображении его не видно — проверьте упаковку. " + item.manual_message };
         if (hit) return { status: "ok", evidence: ev(t, hit, 40) };
         if (item.exempt_pattern && R(item.exempt_pattern).test(t)) return { status: "manual", message: item.exempt_message };   // исключение заявлено — нужно подтверждение
-        if (v === "нет") return { status: "fail" };
+        if (v === "нет") return absentOnImage(item, p);
         return { status: "manual", message: item.manual_message };
       },
       /** Код материала по прил. 3 ТР ТС 005: пара «буквы — цифры» сверяется с таблицей; символы (бокал и вилка, петля Мёбиуса)
@@ -1921,7 +1944,7 @@
           return { status: "manual", evidence: ev(t, m, 40), message: item.symbols_message.replace("{hit}", m[0].toUpperCase()) };
         }
         if (v === "есть") return { status: "ok", evidence: "видно на изображении (ИИ)" };
-        if (v === "нет") return { status: "fail" };
+        if (v === "нет") return absentOnImage(item, p);
         return { status: "manual", message: item.manual_message };
       },
       name_components(item, t, comp, p) {
@@ -2058,7 +2081,7 @@
         const v = f[item.fact];
         if (v === "есть") return { status: "ok", evidence: "видно на фото упаковки (ИИ)" };
         if (item.exempt_pattern && R(item.exempt_pattern).test(t)) return { status: "manual", message: item.exempt_message };   // исключение заявлено — нужно подтверждение
-        if (v === "нет") return { status: "fail" };
+        if (v === "нет") return absentOnImage(item, p);
         return { status: "manual", message: item.manual_message };
       },
       pkg_images(item, t, comp, p) {
@@ -2103,9 +2126,20 @@
       const t = normalize(label);
       const comp = p.ingredients.length ? normalize(p.ingredients.map((i) => i.raw || i.name).join(" ; ")) : t;
       const ctx = { country: null, foreign: false, raw: String(label || "") };
+      const partial = textPartial(p);
       return LC.items.map((item) => {
         let res = skip.has(item.id) ? { status: "na" } : LT[item.type](item, t, comp, p, ctx);
         if (item.soft && res.status === "fail") res = { ...res, status: "advice" };   // документ не требует безусловно — рекомендация
+        // D15: текст прочитан не полностью — «надписи нет» не доказано: надпись могла остаться за кадром
+        if (partial && res.missing && (res.status === "fail" || res.status === "advice"))
+          res = { status: "manual", unproven: "text",
+            message: `В распознанном тексте не найдено, но текст этикетки прочитан не полностью (${partial}) — отсутствие не доказано. Переснимите этикетку целиком и проверьте заново.` };
+        // D14: номер напечатан без точки перед литерой — «номера нет» неверно: вероятный номер, подтвердить в реестре
+        if (item.id === "label_sgr" && res.status !== "ok" && res.status !== "na") {
+          const c = findSgr(label).find((n) => n.candidate);
+          if (c) res = { status: "manual", evidence: c.printed,
+            message: `Номер СГР напечатан без точки перед литерой («${c.printed}»): вероятный номер ${c.raw} — подтвердите его в Едином реестре ЕАЭС` };
+        }
         let msg = res.message;
         if (msg == null && ["fail", "advice", "manual", "info"].includes(res.status)) msg = item.message || "";
         return { id: item.id, group: item.group, title: item.title, status: res.status, message: msg || "", evidence: res.evidence || "",
@@ -2113,7 +2147,8 @@
           where: item.where || "none", verify: !!item.verify,
           // ответственность (КоАП РФ) — для ошибок и рекомендаций
           liability: ["fail", "advice"].includes(res.status) ? ("liability" in item ? item.liability : item.group !== "manual" ? LC.liability_default || "" : "") : "",
-          missing: (res.status === "fail" || res.status === "advice") && !!res.missing };   // сведений нет совсем — формулировку можно вставить в текст
+          missing: (res.status === "fail" || res.status === "advice") && !!res.missing,   // сведений нет совсем — формулировку можно вставить в текст
+          unproven: res.unproven || "" };   // «нет» не доказано: текст неполный (text) или сняты не все стороны (sides)
       });
     }
 
@@ -2133,6 +2168,13 @@
         if (it.status === "fail") add("warning", it.id, it.message, { basis: it.basis });
         else if (it.status === "advice" || it.status === "info") add("info", it.id, it.message, { basis: it.basis });
       }
+      const unpText = items.filter((it) => it.unproven === "text"), unpSides = items.filter((it) => it.unproven === "sides");
+      if (unpText.length)
+        add("info", "text_partial", `Текст этикетки прочитан не полностью (${textPartial(p)}): отсутствие надписей не доказано — ` +
+          `${unpText.map((it) => it.title).join("; ")}. Переснимите этикетку целиком (весь текст в кадре) и проверьте заново.`);
+      if (unpSides.length)
+        add("info", "pkg_coverage", `Сняты не все стороны упаковки (нет фото: ${pkgMissingSides(p).join(", ")}): отсутствие не доказано — ` +
+          `${unpSides.map((it) => it.title).join("; ")}. Сфотографируйте остальные стороны или проверьте упаковку.`);
       /** Таблица «Вещество | Содержание | % от …»: есть ли у вещества число в колонке процентов.
           true — есть, false — строка есть, колонка пустая, null — таблицы с процентами или строки вещества нет. */
       function tablePct(t, name) {
@@ -2191,7 +2233,11 @@
       for (const n of numbers) {
         const problems = sgrProblems(n), country = COUNTRIES[n.country] || n.country;
         const mm = String(n.month).padStart(2, "0");
-        if (problems.length)
+        if (n.candidate)
+          add("warning", "sgr_candidate", `Номер СГР напечатан как «${n.printed}» — без точки перед литерой. Вероятный номер ${n.raw} ` +
+            `(${country}, ${mm}.${n.year}); цифры не изменены. Номер считается найденным только после подтверждения в Едином реестре ЕАЭС: ${REGISTRY_URL}`,
+            { basis: "ТР ТС 021/2011, ст. 24" });
+        else if (problems.length)
           add("warning", "sgr_suspicious", `СГР ${n.raw} (${country}, ${mm}.${n.year}): ${problems.join("; ")}`,
             { basis: "ТР ТС 021/2011, ст. 24" });
         else

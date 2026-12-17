@@ -101,6 +101,33 @@ def _date_order(t):
     return (made[1], exp[1]) if exp[0] <= made[0] else None
 
 
+def text_partial(product) -> str:
+    """D15: текст этикетки прочитан не полностью (обрезан кадр, оборванные слова) — причина или ""."""
+    f = getattr(product, "facts", None) or {}
+    return str(f.get("partial") or "")
+
+
+# D16: «на изображении нет» — отсутствие, только если сняты все стороны упаковки разными фото
+_PKG_NEED = (("front", "лицевая"), ("back", "оборотная"), ("side", "боковая"), ("bottom", "дно или крышка"))
+
+
+def pkg_missing_sides(product) -> list[str]:
+    f = getattr(product, "facts", None) or {}
+    if f.get("mode") != "package":
+        return ["упаковка со всех сторон"]
+    s = {"side" if str(x).startswith("side") else str(x) for x in (f.get("slots") or [])}
+    return [t for k, t in _PKG_NEED if k not in s]
+
+
+def absent_on_image(item, product) -> dict:
+    miss = pkg_missing_sides(product)
+    if not miss:
+        return {"status": "fail"}
+    return {"status": "manual", "unproven": "sides",
+            "message": f"На снятых сторонах не найдено, но сняты не все стороны упаковки (нет фото: {', '.join(miss)}) — "
+                       "отсутствие не доказано. " + (item.get("manual_message") or "Проверьте упаковку целиком.")}
+
+
 class LabelChecker:
     def __init__(self, rules: dict, match_nutrient, tech_re: re.Pattern):
         self.cfg = rules["label_check"]
@@ -117,11 +144,25 @@ class LabelChecker:
         self._raw = label or ""                  # с регистром — для правил записи единиц («мг.» перед строчной буквой)
         comp = normalize(" ; ".join(i.raw or i.name for i in product.ingredients)) if product.ingredients else t
         ctx = {"country": None, "foreign": False}
+        partial = text_partial(product)
         out = []
         for item in self.cfg["items"]:
             res = {"status": "na"} if item["id"] in skip else getattr(self, "_" + item["type"])(item, t, comp, product, ctx)
             if item.get("soft") and res["status"] == "fail":   # документ не требует безусловно — рекомендация
                 res = {**res, "status": "advice"}
+            # D15: текст прочитан не полностью — «надписи нет» не доказано: надпись могла остаться за кадром
+            if partial and res.get("missing") and res["status"] in ("fail", "advice"):
+                res = {"status": "manual", "unproven": "text",
+                       "message": f"В распознанном тексте не найдено, но текст этикетки прочитан не полностью ({partial}) — "
+                                  "отсутствие не доказано. Переснимите этикетку целиком и проверьте заново."}
+            # D14: номер напечатан без точки перед литерой — «номера нет» неверно: вероятный номер, подтвердить в реестре
+            if item["id"] == "label_sgr" and res["status"] not in ("ok", "na"):
+                from .sgr import find_sgr
+                c = next((n for n in find_sgr(label or "") if n.candidate), None)
+                if c:
+                    res = {"status": "manual", "evidence": c.printed,
+                           "message": f"Номер СГР напечатан без точки перед литерой («{c.printed}»): вероятный номер {c.raw} — "
+                                      "подтвердите его в Едином реестре ЕАЭС"}
             msg = res.get("message")
             if msg is None and res["status"] in ("fail", "advice", "manual", "info"):
                 msg = item.get("message", "")
@@ -133,7 +174,9 @@ class LabelChecker:
                         "liability": (item["liability"] if "liability" in item else self.cfg.get("liability_default", "") if item["group"] != "manual" else "")
                         if res["status"] in ("fail", "advice") else "",
                         # сведений нет совсем — готовую формулировку можно вставить в текст этикетки
-                        "missing": res["status"] in ("fail", "advice") and bool(res.get("missing"))})
+                        "missing": res["status"] in ("fail", "advice") and bool(res.get("missing")),
+                        # «нет» не доказано: текст неполный (text) или сняты не все стороны (sides)
+                        "unproven": res.get("unproven") or ""})
         return out
 
     @staticmethod
@@ -236,7 +279,7 @@ class LabelChecker:
         if item.get("exempt_pattern") and re.search(item["exempt_pattern"], t):
             return {"status": "manual", "message": item["exempt_message"]}      # исключение заявлено — нужно подтверждение
         if v == "нет":
-            return {"status": "fail"}
+            return absent_on_image(item, product)
         return {"status": "manual", "message": item["manual_message"]}
 
     def _pack_marks(self, item, t, comp, product, ctx):
@@ -272,7 +315,7 @@ class LabelChecker:
         if v == "есть":
             return {"status": "ok", "evidence": "видно на изображении (ИИ)"}
         if v == "нет":
-            return {"status": "fail"}
+            return absent_on_image(item, product)
         return {"status": "manual", "message": item["manual_message"]}
 
     def _candidates(self, name):
@@ -469,7 +512,7 @@ class LabelChecker:
         if item.get("exempt_pattern") and re.search(item["exempt_pattern"], t):
             return {"status": "manual", "message": item["exempt_message"]}      # исключение заявлено — нужно подтверждение
         if v == "нет":
-            return {"status": "fail"}
+            return absent_on_image(item, product)
         return {"status": "manual", "message": item["manual_message"]}
 
     def _pkg_images(self, item, t, comp, product, ctx):

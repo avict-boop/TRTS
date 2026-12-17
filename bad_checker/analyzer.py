@@ -13,7 +13,7 @@ from pathlib import Path
 from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, fsum, pct, round_half_up, times
 from .parser import AMOUNT_RE, normalize, normalize_amounts, split_top_level
 from . import sgr
-from .labelcheck import LabelChecker
+from .labelcheck import LabelChecker, pkg_missing_sides, text_partial
 
 log = logging.getLogger("bad_checker.analyzer")
 
@@ -1900,6 +1900,16 @@ class Analyzer:
                 report.findings.append(Finding(Level.WARNING, it["id"], it["message"], basis=it["basis"]))
             elif it["status"] in ("advice", "info"):
                 report.findings.append(Finding(Level.INFO, it["id"], it["message"], basis=it["basis"]))
+        unp_text = [it for it in items if it.get("unproven") == "text"]
+        unp_sides = [it for it in items if it.get("unproven") == "sides"]
+        if unp_text:
+            report.findings.append(Finding(Level.INFO, "text_partial",
+                f"Текст этикетки прочитан не полностью ({text_partial(product)}): отсутствие надписей не доказано — "
+                f"{'; '.join(it['title'] for it in unp_text)}. Переснимите этикетку целиком (весь текст в кадре) и проверьте заново."))
+        if unp_sides:
+            report.findings.append(Finding(Level.INFO, "pkg_coverage",
+                f"Сняты не все стороны упаковки (нет фото: {', '.join(pkg_missing_sides(product))}): отсутствие не доказано — "
+                f"{'; '.join(it['title'] for it in unp_sides)}. Сфотографируйте остальные стороны или проверьте упаковку."))
         # БАД: для биологически активных компонентов — % от суточной потребности
         actives = [n for n in report.nutrients if (find_nutrient(n.ingredient) or {}).get("min_15")]
         if actives:
@@ -1951,7 +1961,14 @@ class Analyzer:
         for n in numbers:
             problems = n.problems()
             country = sgr.COUNTRIES.get(n.country, n.country)
-            if problems:
+            if n.candidate:
+                report.findings.append(Finding(
+                    Level.WARNING, "sgr_candidate",
+                    f"Номер СГР напечатан как «{n.printed}» — без точки перед литерой. Вероятный номер {n.raw} "
+                    f"({country}, {n.month:02d}.{n.year}); цифры не изменены. Номер считается найденным только после подтверждения "
+                    f"в Едином реестре ЕАЭС: {sgr.REGISTRY_URL}",
+                    basis="ТР ТС 021/2011, ст. 24"))
+            elif problems:
                 report.findings.append(Finding(
                     Level.WARNING, "sgr_suspicious",
                     f"СГР {n.raw} ({country}, {n.month:02d}.{n.year}): " + "; ".join(problems),

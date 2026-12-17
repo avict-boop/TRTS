@@ -29,6 +29,8 @@ SGR_RE = re.compile(
     rf"(?P<kind>\d{{2}})\s*\.\s*(?P<group>\d{{3}})\s*\.\s*(?P<letter>{_LETTER})\s*\.\s*"
     rf"(?P<num>\d{{6}})\s*\.\s*(?P<month>\d{{2}})\s*\.\s*(?P<year>\d{{2}})\b",
     re.IGNORECASE)
+# «AM.01.01.01.003 R.000235.04.24» — пропущена точка перед литерой: кандидат, цифры не меняются (как SGR_GAP_RE в engine.js)
+SGR_GAP_RE = re.compile(SGR_RE.pattern.replace(r"(?P<group>\d{3})\s*\.\s*", r"(?P<group>\d{3})[ \t]+"), re.IGNORECASE)
 # Что-то похожее на номер СГР, но не прошедшее полную проверку формата
 LOOSE_RE = re.compile(r"\b(RU|BY|KZ|AM|KG)\s*\.\s*\d{2}\s*\.\s*\d{2}[\d.\sA-ZА-Яa-zа-я]{6,30}", re.IGNORECASE)
 
@@ -43,6 +45,8 @@ class SGRNumber:
     number: str
     month: int
     year: int
+    candidate: bool = False          # точка перед литерой восстановлена — нужен ответ реестра (аудит 17.12, D14)
+    printed: str = ""
 
     @property
     def normalized(self) -> str:
@@ -71,17 +75,22 @@ _LOOKALIKES = str.maketrans("АВЕКМНОРСТУХаеорсух", "ABEKMHOPC
 def find_sgr(text: str) -> list[SGRNumber]:
     found = []
     text = text.translate(_LOOKALIKES)
-    for m in SGR_RE.finditer(text):
-        found.append(SGRNumber(
-            raw=re.sub(r"\s+", "", m.group(0)),
-            country=m.group("country").upper(),
-            region=m.group("region"),
-            kind=m.group("kind"),
-            letter=m.group("letter").upper(),
-            number=m.group("num"),
-            month=int(m.group("month")),
-            year=2000 + int(m.group("year")),
-        ))
+    for rx, candidate in ((SGR_RE, False), (SGR_GAP_RE, True)):
+        for m in rx.finditer(text):
+            raw = m.group(0)
+            if candidate:
+                raw = re.sub(r"(\d{3})[ \t]+(?=[A-ZА-ЯЁ]\s*\.)", r"\1.", raw, count=1, flags=re.IGNORECASE)
+            found.append(SGRNumber(
+                raw=re.sub(r"\s+", "", raw),
+                country=m.group("country").upper(),
+                region=m.group("region"),
+                kind=m.group("kind"),
+                letter=m.group("letter").upper(),
+                number=m.group("num"),
+                month=int(m.group("month")),
+                year=2000 + int(m.group("year")),
+                candidate=candidate, printed=m.group(0).strip() if candidate else "",
+            ))
     return found
 
 

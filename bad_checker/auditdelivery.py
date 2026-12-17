@@ -886,7 +886,7 @@ class Delivery:
                 continue
             y, m, d = day[:4], day[5:7], day[8:10]
             lst.sort(key=lambda r: (r.get("started_at") or "", r.get("run_id") or "", r.get("revision_id") or "", r.get("export_id") or ""))
-            mo = months.setdefault(f"{y}-{m}", {"days": {}, "runs": set(), "revisions": set(), "updates": []})
+            mo = months.setdefault(f"{y}-{m}", {"days": {}, "runs": set(), "revisions": set(), "no_revision": set(), "updates": []})
             pages = []
             for i in range(0, len(lst), PAGE_RECORDS):
                 chunk = lst[i:i + PAGE_RECORDS]
@@ -899,10 +899,16 @@ class Delivery:
             for r in lst:
                 if r.get("delivery_status") == "verified":
                     mo["runs"].add(r["run_id"])
-                    mo["revisions"].add((r["run_id"], r.get("revision_id")))
+                    # D18: ревизия — только непустой revision_id; запуск без ревизии (без заключения) считается отдельно
+                    if r.get("revision_id"):
+                        mo["revisions"].add((r["run_id"], r["revision_id"]))
+                    else:
+                        mo["no_revision"].add(r["run_id"])
                 mo["updates"].append({"updated_at": r.get("delivered_at") or r.get("updated_at"), "run_id": r.get("run_id"), "revision_id": r.get("revision_id"),
                                       "export_id": r.get("export_id"), "delivery_status": r.get("delivery_status"), "page": pages[-1]["path"] if pages else None})
             mo["days"][day] = {"pages": pages, "records": len(lst), "runs": len({r.get("run_id") for r in lst})}
+        for mo in months.values():                # запуск, у которого есть хотя бы одна ревизия, — не «без ревизии»
+            mo["no_revision"] -= {rid for rid, _ in mo["revisions"]}
         for key, mo in sorted(months.items()):
             y, m = key.split("-")
             upd = sorted(mo["updates"], key=lambda u: (u["updated_at"] or "", u["run_id"] or ""))
@@ -910,8 +916,10 @@ class Delivery:
             (w / f"index/{y}/{m}").mkdir(parents=True, exist_ok=True)
             (w / f"index/{y}/{m}/updates.jsonl").write_bytes(ub)
             idx = {"month": key, "generated_at": now_iso(), "unique_runs": len(mo["runs"]), "unique_revisions": len(mo["revisions"]),
+                   "runs_without_revision": len(mo["no_revision"]),
                    "days": mo["days"], "updates": {"path": f"index/{y}/{m}/updates.jsonl", "records": len(upd), "sha256": sha256(ub)},
-                   "note": "уникальные запуски и ревизии — по доставленным записям (повтор одной ревизии в нескольких пакетах считается один раз)"}
+                   "note": "уникальные запуски и ревизии — по доставленным записям (повтор одной ревизии в нескольких пакетах считается один раз); "
+                           "ревизии — пары run_id + непустой revision_id; запуски без ревизии (без заключения) — runs_without_revision"}
             (w / f"index/{y}/{m}/index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8")
             written += [f"index/{y}/{m}/index.json", f"index/{y}/{m}/updates.jsonl"]
         st = self.store.state()
@@ -921,7 +929,8 @@ class Delivery:
             "format": "trts-audit-index", "version": 1, "generated_at": now_iso(), "code_repository": self.cfg.code_repo,
             "how_to_read": "README.md: месяц → index/YYYY/MM/index.json → страницы дней (JSONL) → delivery_path/manifest_path/run_path в записи",
             "range": {"from": min((r["started_at"] for r in verified), default=None), "to": max((r["started_at"] for r in verified), default=None)},
-            "months": [{"month": k, "path": f"index/{k[:4]}/{k[5:]}/index.json", "unique_runs": len(v["runs"]), "unique_revisions": len(v["revisions"])}
+            "months": [{"month": k, "path": f"index/{k[:4]}/{k[5:]}/index.json", "unique_runs": len(v["runs"]), "unique_revisions": len(v["revisions"]),
+                        "runs_without_revision": len(v["no_revision"])}
                        for k, v in sorted(months.items())],
             "recent": [{k: r.get(k) for k in ("run_id", "revision_id", "export_id", "started_at", "run_status", "verdict", "delivery_status", "delivery_path",
                                                "is_final", "is_final_revision", "is_canonical", "has_conclusion", "process_state")}

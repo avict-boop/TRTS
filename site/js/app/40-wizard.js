@@ -128,7 +128,7 @@
       const ex = await extractWithAI({ files: list.map((x) => x.f), sides: list.map((x) => x.title), run }, status);
       if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run.id, reason_code: "NEW_INPUT" }); return; }
       const sides = [...new Set(list.map((x) => x.title.toLowerCase()))];
-      ex.pkg = { sides, photos: list.length };
+      ex.pkg = { sides, photos: list.length, slots: [...new Set(list.map((x) => x.id))] };
       ex.note = `Проверка упаковки: ${list.length} фото (${sides.join(", ")}). ${ex.note}`;
       ex.log.package = { photos: list.map((x) => ({ side: x.title, file: x.f.name || "фото", size_kb: Math.round(x.f.size / 1024) })) };
       pkgPhotos = list.map((x) => ({ url: pkgUrl(x.f), title: x.title }));
@@ -169,10 +169,12 @@
   }
   /** Что ИИ увидел на упаковке → факты для проверки этикетки (mode: package — фото всех сторон). */
   function factsFromAI(ex) {
+    const f = ex && ex.data ? BadAIExtract.factsOf(ex.data) : null;
     const pk = ex && ex.data && ex.data.packaging;
-    if (!pk) return null;
-    const f = { eac: pk.eac_mark, datamatrix: pk.datamatrix, pack: pk.pack_marks };
-    if (ex.pkg) Object.assign(f, { mode: "package", date_printed: pk.date_printed, images: pk.images || [], legibility: pk.legibility || [], names: pk.names || [] });
+    if (!f || !pk) return f;
+    // slots — какие стороны сняты отдельными фото: без всех сторон «на упаковке нет» не утверждается (D16)
+    if (ex.pkg) Object.assign(f, { mode: "package", date_printed: pk.date_printed, images: pk.images || [], legibility: pk.legibility || [], names: pk.names || [],
+      slots: ex.pkg.slots || [] });
     return f;
   }
 

@@ -269,7 +269,8 @@
   /** Полная проверка: номер с этикетки → реестр → сверка; без номера — поиск по названию. */
   async function check(ctx) {
     const { engine, text, product, fetchJson, latinize, findSgr } = ctx;
-    const nums = [...new Set(findSgr(text).map((n) => n.raw))];
+    const found = findSgr(text), nums = [...new Set(found.map((n) => n.raw))];
+    const cand = new Set(found.filter((n) => n.candidate).map((n) => n.raw));
     if (!nums.length) {
       const name = (quoted(product.name)[0] || product.name || "").trim();
       if (!name || name === "Без названия" || name.length < 3) return { status: "no_number", findings: [] };
@@ -287,6 +288,9 @@
           "другой номер. Если номер верный, продукция без действующего СГР не может находиться в обращении" }] };
       const c = compareAll(record, { engine, text, product });
       const findings = [...c.findings, ...await replacement(record, fetchJson)];
+      // номер с восстановленной точкой перед литерой (аудит 17.12, D14) — подтверждён записью реестра
+      if (cand.has(number)) findings.unshift({ level: "info", code: "sgr_candidate_confirmed", basis: BASIS,
+        message: `Номер ${number} (на этикетке без точки перед литерой) найден в Едином реестре ЕАЭС — сверка продукта ниже` });
       return { status: "found", number, record, findings, labelDiff: c.labelDiff };
     };
     const all = [], LIMIT = 4;

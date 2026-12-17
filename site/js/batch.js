@@ -32,7 +32,8 @@
     return { batch_id: batchId, created_at: batchAt, updated_at: new Date().toISOString(), mode: $("batch-mode").value,
       items: items.map((it, i) => ({ item_id: "I" + it.id, index: i + 1, name: it.name, state: it.state, run_id: it.run ? it.run.id : null,
         sources: it.sources.map((s) => ({ kind: s.kind, name: s.name || null, page: s.page || null, layout: !!s.layout })),
-        verdict: it.report ? it.report.verdict : null, error: it.error || null, registry: it.registry ? it.registry.status : null, history_id: it.histId || null })) };
+        verdict: it.report ? it.report.verdict : null, error: it.error || null, registry: it.registry ? it.registry.status : null, history_id: it.histId || null,
+        check_scope: it.scope || null })) };
   }
   function saveBatchManifest() {
     const m = batchManifest();
@@ -153,6 +154,26 @@
     return finishItem(it, product, report, run);
   }
   /** Реестр СГР, история, готово — общее для ИИ и старого способа. */
+  /** D17: что выполнено для позиции пакета — одинаково на экране, в таблице и в журнале аудита.
+   *  Проверка текста ИИ (корректор) и сверка с СГР с помощью ИИ в пакете не выполняются — только при открытии позиции. */
+  function scopeOf(it) {
+    const reg = it.registry ? it.registry.status : A().backend() ? "not_requested" : "no_server";
+    return { recognition: it.ai ? "ai" : it.sources.some((s) => s.kind === "image") ? "ocr" : "text", rules: "done",
+      registry: reg, text_check: it.textCheck ? "done" : "not_run", sgr_ai: it.sgrAI ? "done" : "not_run" };
+  }
+  const BATCH_SCOPE_NOTE = "В пакете выполняются: распознавание, проверка состава и маркировки по нормам, проверка номера СГР в реестре ЕАЭС " +
+    "и сверка этикетки с записью реестра по правилам. Не выполняются: проверка текста ИИ (корректор) и сверка с СГР с помощью ИИ — " +
+    "откройте продукт из очереди и запустите их, как при проверке по одному.";
+  const REC_TEXT = { ai: "ИИ (анкета)", ocr: "фото без ИИ", text: "текст без ИИ" };
+  const REG_TEXT = { found: "выполнена", not_found: "выполнена", no_number: "выполнена (номера нет)", error: "реестр не ответил",
+    manual: "не выполнялась (нет сервера)", no_server: "не выполнялась (нет сервера)", not_requested: "не выполнялась" };
+  function scopeText(s) {
+    if (!s) return "";
+    return [`распознавание — ${REC_TEXT[s.recognition] || s.recognition}`, "нормы и маркировка — выполнены",
+      `сверка с реестром СГР — ${REG_TEXT[s.registry] || s.registry}`,
+      `проверка текста ИИ (корректор) — ${s.text_check === "done" ? "выполнена" : "не выполнялась"}`,
+      `сверка с СГР с помощью ИИ — ${s.sgr_ai === "done" ? "выполнена" : "не выполнялась"}`].join("; ");
+  }
   async function finishItem(it, product, report, run = null) {
     const rd = () => A().readinessOf(report, aiDoubtsOf(it), it.doseFound === false);
     // ревизия ядра — предварительная, пока ждём реестр; итог журнала ИИ — ниже, после реестра
@@ -193,7 +214,9 @@
     if (it.ai) it.ai.log.final = { verdict: report.verdict, counts: report.counts, registry: it.registry ? it.registry.status : null,
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
     if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run);
+    it.scope = scopeOf(it);
     if (run) {
+      run.set({ check_scope: it.scope });
       if (run.meta.revision_id) run.set({ final_verdict: report.verdict, final_counts: report.counts });
       run.finish(it.registry && it.registry.status === "error" ? "partial" : "succeeded", it.registry && it.registry.status === "error" ? { reason_code: "REGISTRY_ERROR" } : {});
     }
@@ -274,6 +297,8 @@
         over.length ? `превышено: ${over.map((n) => `${n.name} ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`).join(", ")}` : "",
         it.registry && it.registry.status === "error" ? "реестр не ответил — СГР не проверен" : "",
         it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : "",
+        // D17: в пакете не выполнялись корректор и сверка с СГР моделью — итог не полный
+        it.scope && it.scope.text_check !== "done" && it.scope.sgr_ai !== "done" ? "без проверки текста ИИ и сверки с СГР ИИ" : "",
         // режим приёма не найден или взят наибольший из нескольких — пересчёт на сутки надо проверить
         it.doseFound === false ? "режим приёма не найден — принят 1 приём в сутки, проверьте" : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
@@ -386,10 +411,12 @@
       return [n + 1, it.product.name !== "Без названия" ? it.product.name : it.name, files(it), { v: KIND_TEXT[k], fill: k },
         r.counts.critical || 0, r.counts.warning || 0, over.join("\n"), prohibited.join("\n"), num, regStatus, crit.join("\n"), it.perDay,
         it.ai ? it.ai.checks.filter((c) => c.level === "warning").map((c) => "• " + c.message).join("\n") || "—" : "ИИ не применялся",
-        readiness(it)];
+        readiness(it), scopeText(it.scope || scopeOf(it))];
     });
     // таблица — тоже предварительный отчёт: пометка «не разрешение на печать» дословно, как в PDF и на экране
     if (summary.length) summary.push([], [null, "Важно", null, null, null, null, null, null, null, null, null, null, null, BadExport.PRINT_NOTE]);
+    // в пакете не выполняются проверка текста ИИ и сверка с СГР с помощью ИИ — сказать прямо, чтобы итог не выглядел полным
+    if (summary.length) summary.push([null, "Состав проверки", null, null, null, null, null, null, null, null, null, null, null, BATCH_SCOPE_NOTE]);
     const findings = [];
     done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, { v: levelName[f.level], fill: f.level === "info" ? null : f.level },
@@ -415,7 +442,7 @@
         { title: "Превышение норм", width: 42, wrap: true }, { title: "Запрещённые компоненты", width: 28, wrap: true },
         { title: "СГР", width: 30 }, { title: "Статус в реестре ЕАЭС", width: 24, wrap: true }, { title: "Нарушения", width: 70, wrap: true },
         { title: "Приёмов в сутки", width: 10, num: true }, { title: "Проверьте (ответ ИИ)", width: 60, wrap: true },
-        { title: "Готовность к печати (не разрешение на печать)", width: 60, wrap: true }] },
+        { title: "Готовность к печати (не разрешение на печать)", width: 60, wrap: true }, { title: "Состав проверки", width: 60, wrap: true }] },
       { name: "Замечания", rows: findings, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Уровень", width: 14 },
         { title: "Раздел", width: 24, wrap: true }, { title: "Замечание", width: 80, wrap: true }, { title: "Основание", width: 50, wrap: true }] },
       { name: "Дозы", rows: doses, columns: [{ title: "Продукт", width: 28, wrap: true }, { title: "Вещество", width: 22 }, { title: "Компонент на этикетке", width: 30, wrap: true },

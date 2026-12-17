@@ -235,3 +235,81 @@ def test_d11_changed_norm_is_not_fixed(js):
 
 def test_low_fixed_with_positive_check(js):
     assert js["recheck"]["lowFixed"]["items"] == [["low:magnesium", None, "fixed", "dose_above_15"]]
+
+
+# ---------- D14–D18 ----------
+def _py_full(prod):
+    from bad_checker.analyzer import analyze
+    from bad_checker.models import Ingredient, Product
+    from bad_checker.report import to_dict
+    ings = [Ingredient(name=i["name"], amount=i.get("amount"), unit=i.get("unit"), raw=i.get("raw"), label_pct=i.get("label_pct"))
+            for i in prod["ingredients"]]
+    return to_dict(analyze(Product(name=prod.get("name") or "Т", ingredients=ings, units_per_day=prod["units_per_day"],
+                                   label_text=prod["label_text"], facts=prod.get("facts"))))
+
+
+def test_d14_sgr_without_dot_is_candidate(js):
+    d = js["sgr_gap"]
+    assert d["found"] == [{"raw": "AM.01.01.01.003.R.000235.04.24", "candidate": True, "printed": "AM.01.01.01.003 R.000235.04.24"}]
+    assert "sgr_candidate" in d["codes"] and d["label_sgr"] == "manual" and "label_sgr" not in d["codes"]
+    from bad_checker.sgr import find_sgr
+    py = find_sgr(d["text"])
+    assert [(n.raw, n.candidate, n.printed) for n in py] == [("AM.01.01.01.003.R.000235.04.24", True, "AM.01.01.01.003 R.000235.04.24")]
+    r = _py_full({"label_text": d["text"], "units_per_day": 1, "ingredients": [{"name": "витамин C", "amount": 60, "unit": "мг"}]})
+    assert "sgr_candidate" in {f["code"] for f in r["findings"]} and "label_sgr" not in {f["code"] for f in r["findings"]}
+    assert next(x for x in r["label_checks"] if x["id"] == "label_sgr")["status"] == "manual"
+    # цифры не меняются: строгий номер с точкой — не кандидат
+    assert [(n.raw, n.candidate) for n in find_sgr("СГР AM.01.01.01.003.R.000235.04.24")] == [("AM.01.01.01.003.R.000235.04.24", False)]
+
+
+@pytest.mark.parametrize("case", ["doubts", "frags"])
+def test_d15_truncated_text_absence_not_proven(js, case):
+    d = js["partial"][case]
+    assert d["product"]["facts"]["partial"]
+    for k in ("label_not_drug", "label_manufacturer") + (("label_storage",) if case == "doubts" else ()):
+        assert d["label"][k] == ["manual", "text"], k
+        assert k not in d["codes"], k                       # не «надписи нет»
+    if case == "frags":                                  # «Хранить в сух...» — надпись есть, хоть и оборвана
+        assert d["label"]["label_storage"][0] == "ok"
+    assert d["levels"]["text_partial"] == "info" and "отсутствие надписей не доказано" in d["messages"]["text_partial"]
+    py = _py_full(d["product"])
+    lab = {x["id"]: [x["status"], x["unproven"]] for x in py["label_checks"]}
+    assert lab == d["label"]
+    assert sorted(f["code"] for f in py["findings"]) == sorted(d["codes"])
+
+
+def test_d15_complete_text_still_reports_absence(js):
+    d = js["partial"]["whole"]
+    assert d["product"]["facts"] is None
+    assert d["label"]["label_not_drug"] == ["fail", ""] and d["levels"]["label_not_drug"] == "warning"
+    assert "text_partial" not in d["codes"]
+
+
+@pytest.mark.parametrize("case,proven", [("two", False), ("label", False), ("all", True)])
+def test_d16_datamatrix_absence_needs_all_sides(js, case, proven):
+    d = js["sides"][case]
+    for k in ("rf_datamatrix", "label_eac"):
+        if proven:
+            assert d["label"][k] == ["fail", ""] and d["levels"][k] == "warning"
+        else:
+            assert d["label"][k] == ["manual", "sides"] and k not in d["codes"]
+    assert ("pkg_coverage" in d["codes"]) is not proven
+    py = _py_full(d["product"])
+    assert {x["id"]: [x["status"], x["unproven"]] for x in py["label_checks"]} == d["label"]
+    assert sorted(f["code"] for f in py["findings"]) == sorted(d["codes"])
+    if not proven:
+        assert next(f["message"] for f in py["findings"] if f["code"] == "pkg_coverage") == d["messages"]["pkg_coverage"]
+
+
+def test_d16_package_photos_record_sides():
+    src = (ROOT / "site/js/app/40-wizard.js").read_text("utf-8")
+    assert "slots: [...new Set(list.map((x) => x.id))]" in src and "slots: ex.pkg.slots || []" in src
+
+
+def test_d17_batch_states_check_scope():
+    src = (ROOT / "site/js/batch.js").read_text("utf-8")
+    assert 'run.set({ check_scope: it.scope })' in src
+    assert '{ title: "Состав проверки"' in src and "BATCH_SCOPE_NOTE" in src
+    assert "check_scope: it.scope || null" in src                        # манифест пакета
+    hint = (ROOT / "site/index.html").read_text("utf-8")
+    assert "сверка с СГР с помощью ИИ в пакете не выполняются" in hint

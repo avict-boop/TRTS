@@ -184,6 +184,33 @@ S.recheck = async () => {
   };
 };
 
+/** D14: номер СГР без точки перед литерой — кандидат «вероятный номер», не «номера нет». */
+S.sgr_gap = async () => {
+  const t = "Не является лекарством. СГР AM.01.01.01.003 R.000235.04.24 от 02.05.2024. Состав: витамин C 60 мг.";
+  const r = engine.analyze({ name: "Т", label_text: t, ingredients: [{ name: "витамин C", amount: 60, unit: "мг", raw: "витамин C 60 мг" }], units_per_day: 1 });
+  return { found: E.findSgr(t).map((n) => ({ raw: n.raw, candidate: !!n.candidate, printed: n.printed || "" })), codes: r.findings.map((f) => f.code),
+    label_sgr: (r.label_checks.find((x) => x.id === "label_sgr") || {}).status, text: t };
+};
+/** D15/D16: текст обрезан — «надписи нет» не доказано; сняты не все стороны — «знака нет» не доказано. */
+const LABEL_ONLY = "Состав: витамин C (аскорбиновая кислота) 60 мг. Рекомендации по применению: взрослым по 1 таблетке в день.";
+const partialAI = (extra) => ({ dosing: { units_per_intake: 1, intakes_per_day: 1, unit_name: "таблетка" }, amount_basis: { kind: "per_unit", units: 1 },
+  actives: [{ name: "Витамин C", name_ru: "витамин C", amount: 60, unit: "мг", evidence: "витамин C 60 мг" }], ingredients: [], ...extra });
+const lc = (r) => Object.fromEntries(r.label_checks.map((x) => [x.id, [x.status, x.unproven || ""]]));
+const runP = (p) => { const r = engine.analyze(p); return { product: p, codes: r.findings.map((f) => f.code), levels: Object.fromEntries(r.findings.map((f) => [f.code, f.level])),
+  label: lc(r), messages: Object.fromEntries(r.findings.filter((f) => /text_partial|pkg_coverage/.test(f.code)).map((f) => [f.code, f.message])) }; };
+S.partial = async () => ({
+  doubts: runP(X.toProduct(partialAI({ transcript: LABEL_ONLY, doubts: ["Изображение обрезано справа и снизу, текст неполный"] }), rules.ai_extract, engine)),
+  frags: runP(X.toProduct(partialAI({ transcript: LABEL_ONLY + " Хранить в сух... Срок годн... ", doubts: [] }), rules.ai_extract, engine)),
+  whole: runP(X.toProduct(partialAI({ transcript: LABEL_ONLY, doubts: ["цифра в строке витамина C читается неуверенно"] }), rules.ai_extract, engine)),
+});
+const sideP = (facts) => ({ name: "Т", label_text: LABEL_ONLY + " Не является лекарством.", units_per_day: 1,
+  ingredients: [{ name: "витамин C", amount: 60, unit: "мг", raw: "витамин C 60 мг" }], facts });
+S.sides = async () => ({
+  two: runP(sideP({ eac: "нет", datamatrix: "нет", pack: "не видно", mode: "package", slots: ["front", "back"] })),
+  all: runP(sideP({ eac: "нет", datamatrix: "нет", pack: "не видно", mode: "package", slots: ["front", "back", "side1", "bottom"] })),
+  label: runP(sideP({ eac: "нет", datamatrix: "нет", pack: "не видно" })),
+});
+
 (async () => {
   for (const [k, f] of Object.entries(S)) {
     if (ONLY && !ONLY.has(k)) continue;
