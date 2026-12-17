@@ -95,6 +95,17 @@ JS_STATE = """() => {
     batch_stats: t('#batch-stats')[0] || null,
   };
 }"""
+# Шаг «Текст»: поля состава как их увидел пользователь — с пометками (расхождение с текстом, повторное чтение строки)
+JS_REVIEW = """() => [...document.querySelectorAll('#comp-list .comp-row')].map(r => {
+  const v = (s) => { const e = r.querySelector(s); return e ? (e.value || '').trim() : null; };
+  const a = r.querySelector('.c-amount');
+  let rr = null; try { rr = r.dataset.reread ? JSON.parse(r.dataset.reread) : null; } catch (e) {}
+  return {name: v('.c-name'), amount: v('.c-amount'), unit: v('.c-unit'), flag: !!(a && a.classList.contains('c-flag')),
+          title: a && a.title ? a.title.slice(0, 300) : null, reread: rr ? {status: rr.status, first: rr.first, second: rr.second} : null};
+})"""
+# Итог: замечания по уровням (текст карточки)
+JS_FINDINGS = """() => [...document.querySelectorAll('#result li.finding')].map(f =>
+  (f.className.match(/f-(\\w+)/) || [])[1] + ': ' + f.textContent.replace(/\\s+/g, ' ').trim().slice(0, 260))"""
 
 
 def state(page):
@@ -150,10 +161,12 @@ def to_review(page, timeout=420):
 
 def check_and_ai(page, tag):
     """«Проверить состав» → реестр → сверка ИИ с СГР → проверка текста ИИ. Возвращает увиденное."""
+    review = page.evaluate(JS_REVIEW)
     page.click("#go")
     s = wait_for(page, lambda s: s["verdict"], 180, "результат")
     s = wait_for(page, lambda s: not s["registry_wait"], 240, "ответ реестра")
-    res = {"verdict": s["verdict"], "summary": s["summary"], "print": s["print"], "registry": s["registry"], "fixes": s["fixes"]}
+    res = {"verdict": s["verdict"], "summary": s["summary"], "print": s["print"], "registry": s["registry"], "fixes": s["fixes"],
+           "review": review, "findings": page.evaluate(JS_FINDINGS)}
     if AI_CHECKS:
         if page.evaluate(JS_CLICK, "Сверить с помощью ИИ"):
             s = wait_for(page, lambda s: not s["sgr_ai_busy"] and (s["sgr_ai"] or s["sgr_ai_button"]), 600, "сверка ИИ с СГР")
