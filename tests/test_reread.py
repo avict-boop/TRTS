@@ -112,7 +112,7 @@ CASES = [
     ("over_conflict", [{"name": "Цинк", "amount": 40, "unit": "мг", "block": 1,
                         "reread": {**RR, "first": {"amount": 40, "unit": "мг"}, "second": [{"amount": 4, "unit": "мг"}], "row_text": "Цинк | 4 мг", "coords": False}}]),
     ("over_confirmed", [{"name": "Цинк", "amount": 40, "unit": "мг", "block": 1,
-                         "reread": {**RR, "status": "confirmed", "first": {"amount": 40, "unit": "мг"}, "second": [{"amount": 40, "unit": "мг"}]}}]),
+                         "reread": {**RR, "status": "confirmed", "first": {"amount": 40, "unit": "мг"}, "second": [{"amount": 40, "unit": "мг"}]}}]),    ("full_retry", [{"name": "Таурин", "amount": 100, "unit": "мг", "label_pct": 3, "block": 1, "reread": {**RR, "coords": False, "full_retry": True}}]),
 ]
 ENGINE_JS = r"""
 const fs = require("fs"), path = require("path"), E = require(path.join(process.argv[1], "site/js/engine.js"));
@@ -151,6 +151,11 @@ def test_engine_conflict_not_final(engines):
     assert "рецептур" not in over["over_upper_possible:zinc"][2]
 
 
+def test_engine_full_retry_wording(engines):
+    msgs = " ".join(m for _, _, m in engines["full_retry"][1])
+    assert "по всему исходному фото" in msgs and "по фрагменту" not in msgs
+
+
 def test_engine_confirmed_is_established(engines):
     codes = {c[1]: c for c in engines["confirmed"][1]}
     assert "within:taurine" in codes and "dose_unconfirmed:taurine" not in codes        # число подтверждено — доза установлена
@@ -163,7 +168,7 @@ def _has_playwright():
     return NODE and subprocess.run([NODE, "-e", "require('playwright')"], capture_output=True, cwd=ROOT).returncode == 0
 
 
-@pytest.fixture(scope="module", params=["conflict", "confirmed", "fixed"])
+@pytest.fixture(scope="module", params=["conflict", "confirmed", "fixed", "box_miss"])
 def e2e(request):
     if not _has_playwright():
         pytest.skip("Playwright не установлен")
@@ -174,6 +179,18 @@ def e2e(request):
 
 
 def test_e2e_reread(e2e):
+    if e2e["scenario"] == "box_miss":
+        # рамка ИИ не попала на строку → второй запрос: то же вещество по всему изображению, без числа первого ответа
+        assert e2e["calls"] == ["bad_label", "bad_reread", "bad_reread"]
+        first, second = e2e["rereads"]
+        assert first["texts"][1:] == second["texts"][1:] == ["Фрагмент 1: вещество «Таурин»"]
+        w, h = second["size"]
+        assert second["images"] == 1 and abs(w / h - 1000 / 700) < 0.02     # всё изображение, а не полоса строки
+        assert not any("100" in t for t in second["texts"][1:])
+        taurine = e2e["flag"][0]
+        assert taurine["reread"] == "conflict" and taurine["flagged"] and "по всему фото" in taurine["title"]
+        assert "по всему исходному фото" in e2e["result"] and "Число не подтверждено: сверьте с фото" in e2e["result"]
+        return
     assert e2e["calls"] == ["bad_label", "bad_reread"]
     # в повторный запрос — задание и название вещества; ни числа, ни строки первого ответа
     assert e2e["reread_texts"][1:] == ["Фрагмент 1: вещество «Таурин»"]

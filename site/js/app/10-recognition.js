@@ -613,25 +613,22 @@
     const p0 = BadAIExtract.toProduct(data, RULES.ai_extract, engine);
     const targets = BadAIExtract.rereadTargets(data, p0, engine.analyze(p0), engine, cfg);
     if (!targets.length) { dbg("Повторное чтение строк: спорных строк нет"); log.reread = { rows: 0 }; return; }
-    const items = [], bitmaps = new Map();
-    for (const t of targets) {
-      // номер изображения — из анкеты; одно изображение — оно и есть; иначе без номера строку не найти
-      const at = Number.isInteger(t.image) && t.image >= 1 ? t.image - 1 : imageMap.length === 1 ? 0 : -1;
-      const m = imageMap[at];
-      if (!m || !m.region) { t.error = "ИИ не указал, на каком изображении строка"; continue; }
+    const bitmaps = new Map();
+    // вырезка строки по рамке ИИ (box = null — всё изображение) из исходного файла в полном разрешении
+    const crop = async (t, box) => {
+      const m = imageMap[t.at];
       if (!bitmaps.has(m.file)) bitmaps.set(m.file, await loadBitmap(m.file));
-      const img = bitmaps.get(m.file), r = BadAIExtract.rereadRect(m.region, t.box, cfg);
+      const img = bitmaps.get(m.file), r = BadAIExtract.rereadRect(m.region, box, cfg);
       const k = Math.min(cfg.max_scale || 2, (cfg.max_side || 1600) / Math.max(r.w, r.h));
       const c = el("canvas"); c.width = Math.max(1, Math.round(r.w * k)); c.height = Math.max(1, Math.round(r.h * k));
       const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
       t.coords = r.coords; t.rect = [r.x, r.y, r.w, r.h];
-      items.push({ t, name: t.name, url: c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality) });
-      dbg(`Повторное чтение: «${t.name}» (${t.reason}) — ${r.coords ? `строка по рамке ИИ, вырезка ${r.w}×${r.h} из (${r.x}, ${r.y})` : "рамки нет — всё изображение"}, ×${k.toFixed(2)}`);
-    }
-    const sent = items.map((x) => x.t);
-    let reply = null;
-    if (items.length) {
+      dbg(`Повторное чтение: «${t.name}» (${t.reason}) — ${r.coords ? `строка по рамке ИИ, вырезка ${r.w}×${r.h} из (${r.x}, ${r.y})` : "всё изображение"}, ×${k.toFixed(2)}`);
+      return { t, name: t.name, url: c.toDataURL("image/jpeg", RULES.ai_ocr.jpeg_quality) };
+    };
+    // один запрос: только названия веществ и вырезки — ни числа, ни цитаты первого ответа
+    const ask = async (items, note) => {
       status.textContent = `Перепроверяю спорные строки по фото (${items.length})…`;
       const call = auditAI(run, "reread", { model, template: "ai_reread", version: cfg.version, prompt: cfg.prompt, schema: cfg.schema,
         expected: "строки веществ на вырезках исходного фото — без первого ответа (D09)" });
@@ -644,12 +641,43 @@
       if (!r.res.ok || !r.data || r.data.error) { if (call) call.end("failed", { reason_code: `HTTP_${r.res.status}` }); throw new Error(aiErrorText(r.res, r.data, key)); }
       const parsed = BadAIExtract.parseReply(r.data.choices?.[0]?.message?.content || "");
       if (parsed.error) { if (call) call.end("failed", { reason_code: "PARSE", message: parsed.error }); throw new Error(`ответ не разобран (${parsed.error})`); }
-      reply = parsed.data;
       const u = r.data.usage || {};
-      dbg(`Повторное чтение: HTTP ${r.res.status} за ${r.ms} мс, токены ${u.prompt_tokens} → ${u.completion_tokens}, $${u.cost ?? "?"}; ответ ${JSON.stringify(reply).slice(0, 600)}`);
-      log.reread = { rows: items.length, ms: r.ms, cost: u.cost ?? null, reply };
-      if (call) { call.adoption({ targets: sent.map((t) => ({ index: t.index, name: t.name, reason: t.reason, coords: t.coords, rect_px: t.rect })), reply,
-        note: "в запросе — только название вещества и вырезка; число и цитата первого ответа не передавались" }); call.end("applied", { reason_code: "REREAD" }); }
+      dbg(`Повторное чтение: HTTP ${r.res.status} за ${r.ms} мс, токены ${u.prompt_tokens} → ${u.completion_tokens}, $${u.cost ?? "?"}; ответ ${JSON.stringify(parsed.data).slice(0, 600)}`);
+      if (call) { call.adoption({ targets: items.map((x) => ({ index: x.t.index, name: x.t.name, reason: x.t.reason, coords: x.t.coords, rect_px: x.t.rect })),
+        reply: parsed.data, note: `в запросе — только название вещества и вырезка; число и цитата первого ответа не передавались${note ? `; ${note}` : ""}` });
+        call.end("applied", { reason_code: "REREAD" }); }
+      return { reply: parsed.data, ms: r.ms, cost: u.cost ?? null };
+    };
+    const items = [];
+    for (const t of targets) {
+      // номер изображения — из анкеты; одно изображение — оно и есть; иначе без номера строку не найти
+      t.at = Number.isInteger(t.image) && t.image >= 1 ? t.image - 1 : imageMap.length === 1 ? 0 : -1;
+      const m = imageMap[t.at];
+      if (!m || !m.region) { t.error = "ИИ не указал, на каком изображении строка"; continue; }
+      items.push(await crop(t, t.box));
+    }
+    const sent = items.map((x) => x.t);
+    let reply = null;
+    if (items.length) {
+      const a = await ask(items, "");
+      reply = a.reply;
+      log.reread = { rows: items.length, ms: a.ms, cost: a.cost, reply };
+      // рамка ИИ неточна — строки на вырезке нет: ещё раз по всему изображению (тоже без первого ответа)
+      const rowOf = (rep, n) => ((rep && rep.rows) || []).find((x) => +x.fragment === n);
+      const miss = sent.map((t, k) => [t, k]).filter(([t, k]) => t.coords && !(rowOf(reply, k + 1) || {}).found);
+      if (miss.length) {
+        try {
+          const items2 = [];
+          for (const [t] of miss) { items2.push(await crop(t, null)); t.full_retry = true; }
+          const b = await ask(items2, "рамка ИИ не попала на строку — повтор по всему изображению");
+          miss.forEach(([, k], j) => {
+            const row = rowOf(b.reply, j + 1);
+            if (!row) return;
+            reply.rows = (reply.rows || []).filter((x) => +x.fragment !== k + 1).concat([{ ...row, fragment: k + 1 }]);
+          });
+          log.reread = { ...log.reread, full_image: miss.length, cost: (log.reread.cost || 0) + (b.cost || 0), reply };
+        } catch (e) { dbg(`Повторное чтение по всему изображению не удалось: ${e.message}`, "warn"); }
+      }
     }
     const all = [...sent, ...targets.filter((t) => t.error)];
     const res = BadAIExtract.applyReread(data, all, reply, cfg);

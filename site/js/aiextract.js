@@ -330,16 +330,42 @@
     for (const [k, p] of P) if (!A.has(k)) lines.push(`  − ${k}: только правила — ${list(p.items)}`);
     return lines;
   }
+  // строка вещества в тексте этикетки: от названия до конца строки таблицы (перенос, «. Заглавная»), до повтора
+  // названия или названия другого вещества → множества «число единица» (масса — в мкг) каждой такой строки
+  const ROW_PAIR = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г|mcg|mg|µg|μg|g)(?![\p{L}])/giu;
+  const ROW_UNIT = { "мкг": "мкг", mcg: "мкг", "µg": "мкг", "μg": "мкг", "мг": "мг", mg: "мг", "г": "г", g: "г" };
+  function rowAmounts(text, name, others) {
+    const src = String(text || ""), low = src.toLowerCase(), key = String(name || "").toLowerCase().trim(), out = [];
+    if (key.length < 3) return out;
+    for (let i = low.indexOf(key); i >= 0; i = low.indexOf(key, i + key.length)) {
+      let row = src.slice(i + key.length, i + key.length + 240);
+      const ends = [row.search(/\n|\.\s+(?=[A-ZА-ЯЁ])/u), row.toLowerCase().indexOf(key),
+        ...others.map((o) => row.toLowerCase().indexOf(o))].filter((j) => j >= 0);
+      if (ends.length) row = row.slice(0, Math.min(...ends));
+      out.push(new Set([...row.matchAll(ROW_PAIR)].map((m) => valueKey({ amount: +m[1].replace(",", "."), unit: ROW_UNIT[m[2].toLowerCase()] }))));
+    }
+    return out;
+  }
+  /** Количества ИИ и правил — разные столбцы ОДНОЙ строки вещества («Витамин Е | 25 мг | 50 мг»: 1 капсула | 2 капсулы):
+      это выбор столбца, а не ошибка чтения; верность столбца проверяют основа количеств и приём в сутки. */
+  function sameRowColumns(text, a, p, names) {
+    const own = new Set(p.items.concat(a.items).map((i) => i.name.toLowerCase().trim()));
+    const others = [...names].filter((n) => n.length >= 4 && !own.has(n) && ![...own].some((o) => o.includes(n)));
+    const want = [...new Set([...a.items, ...p.items].map(valueKey))];
+    return p.items.some((i) => rowAmounts(text, i.name, others).some((row) => want.every((v) => row.has(v))));
+  }
   /** Расхождения продукта из анкеты ИИ с разбором того же текста правилами: у вещества другие количества
       (другая колонка, единица, МЕ вместо мкг, пропущен повтор), другая основа количеств, другой приём в сутки.
       rulesDose — BadTextPrep.dosing(текст). → [{ kind: "amount" | "basis" | "dose", … }] */
   function mismatches(aiProduct, parsed, engine, rulesDose) {
     const out = [], A = amountsBy(aiProduct.ingredients, engine), P = amountsBy(parsed.ingredients, engine);
+    const names = new Set([...A.values(), ...P.values()].flatMap((x) => x.items.map((i) => i.name.toLowerCase().trim())));
     for (const [k, p] of P) {
       const a = A.get(k);
       if (!a || !engine.findNutrient(p.items[0].name)) continue;          // нет у ИИ совсем — см. missedActives
       const av = new Set(a.items.map(valueKey)), pv = new Set(p.items.map(valueKey));
       if (av.size === pv.size && [...av].every((v) => pv.has(v))) continue;
+      if (sameRowColumns(parsed.label_text, a, p, names)) continue;
       out.push({ kind: "amount", id: k, name: p.name, ai: a.items.map(showAmt).join(" + "), text: p.items.map(showAmt).join(" + ") });
     }
     if (rulesDose && rulesDose.found) {
@@ -386,7 +412,7 @@
     : REREAD_MASS[a.unit] && REREAD_MASS[b.unit] ? same(a.amount * REREAD_MASS[a.unit], b.amount * REREAD_MASS[b.unit]) : false;
   /** То, что движку нужно знать о повторном чтении строки: статус, первое и повторное значения, строка как прочитана. */
   function rereadMark(r) {
-    return { status: r.status, first: r.first, second: r.amounts || [], row_text: r.row_text || "", coords: !!r.coords };
+    return { status: r.status, first: r.first, second: r.amounts || [], row_text: r.row_text || "", coords: !!r.coords, ...(r.full_retry ? { full_retry: true } : {}) };
   }
   /** Какие строки перечитать: число расходится с % на этикетке (amount_check — в т.ч. «такое же число у соседней строки»),
       затем строки, по которым сделан вывод о нарушении (превышение ВДУ, превышение для детей). → [{ index, name, image, box, reason, nutrient }] */
@@ -464,10 +490,11 @@
         .map((x) => ({ amount: +x.amount, unit: normUnit(x.unit, cfg) || String(x.unit || "") }));
       const status = t.error ? "failed" : !row || row.found === false ? "not_found" : !amounts.length ? "no_amount"
         : amounts.some((x) => sameAmount(x, first)) ? "confirmed" : "conflict";
-      a.reread = { status, reason: t.reason, fragment: k + 1, coords: !!t.coords, row_text: row ? String(row.row_text || "") : "",
+      a.reread = { status, reason: t.reason, fragment: k + 1, coords: !!t.coords, ...(t.full_retry ? { full_retry: true } : {}), row_text: row ? String(row.row_text || "") : "",
         legible: row ? row.legible !== false : null, amounts, first, ...(t.error ? { error: t.error } : {}) };
       const nm = a.name_ru || a.name, firstTxt = `${dec(first.amount)} ${first.unit}`;
-      const where = t.coords ? "по фрагменту фото с этой строкой" : "по исходному фото (модель не дала координат строки)";
+      const where = t.full_retry ? "по всему исходному фото (рамка строки от ИИ на строку не попала)"
+        : t.coords ? "по фрагменту фото с этой строкой" : "по исходному фото (модель не дала координат строки)";
       if (status === "confirmed")
         checks.push({ level: "info", field: `actives[${t.index}] ${nm}`, message: `количество ${firstTxt} подтверждено повторным чтением строки ${where}` +
           (row && row.row_text ? `: «${String(row.row_text).slice(0, 80)}»` : "") });

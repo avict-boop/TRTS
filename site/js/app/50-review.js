@@ -52,7 +52,7 @@
       if (c.reread.status === "conflict") {
         amt.classList.add("c-flag");
         amt.title = `Прочитано по-разному: ${amt.value} ${c.unit || ""} (вся этикетка) и ${(c.reread.second || []).map((x) => `${String(x.amount).replace(".", ",")} ${x.unit}`).join(" / ")} ` +
-          `(повторно, по фрагменту фото${c.reread.row_text ? `: «${c.reread.row_text}»` : ""}) — сверьте с фото`;
+          `(повторно, ${c.reread.full_retry ? "по всему фото" : "по фрагменту фото"}${c.reread.row_text ? `: «${c.reread.row_text}»` : ""}) — сверьте с фото`;
       } else amt.title = amt.title || "Число подтверждено повторным чтением строки по фрагменту фото";
       const drop = () => { delete row.dataset.reread; if (!row.dataset.min && !row.dataset.neg && !c.textAmount) { amt.classList.remove("c-flag"); amt.title = ""; } };
       amt.addEventListener("input", drop, { once: true }); unit.addEventListener("change", drop, { once: true });

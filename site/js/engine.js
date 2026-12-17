@@ -1055,7 +1055,7 @@
     }
     /** Повторное чтение строки по фрагменту фото (аудит 17.12, D09): ing.reread = { status: confirmed | conflict, first, second, row_text, coords }. */
     const rereadAmt = (x) => `${fmt(x.amount)} ${x.unit}`;
-    const rereadWhere = (r) => (r.coords ? "по фрагменту фото с этой строкой" : "по исходному фото");
+    const rereadWhere = (r) => (r.full_retry ? "по всему исходному фото" : r.coords ? "по фрагменту фото с этой строкой" : "по исходному фото");
     function rereadIds(p, status) {
       return new Set((p.ingredients || []).filter((i) => i.reread && i.reread.status === status && i.amount != null)
         .map((i) => (findNutrient(i.name) || {}).id).filter(Boolean));
@@ -1423,7 +1423,7 @@
           `«${ing.name}»: ${n.name} нет в перечне веществ и их форм для специализированной пищевой продукции ` +
           "для питания спортсменов (прил. 11). Основание для внесения уточните по СГР",
           { ingredient: ing.name, basis: "Единые сан.-эпид. требования, гл. II, разд. 1, прил. 11" });
-      if (aud.kind === "child") checkChildAllowed(n, ing, add, aud);
+      if (aud.kind === "child" && aud.min_age < 14) checkChildAllowed(n, ing, add, aud);   // «только витамины и минеральные вещества…» — для детей от 3 до 14 лет
       if (ing.amount == null || !ing.unit) {
         if (withAmount.has(n.id)) { log("  количество указано в другом месте состава — пропускаю"); return; }
         if (n.min_15 === false) { log("  вспомогательное/пищевое вещество без количества — замечаний нет"); return; }

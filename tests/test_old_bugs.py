@@ -18,7 +18,12 @@ TABLE = ("Состав: масло подсолнечное, холина бит
          "1 рекомендуемый уровень суточного потребления\nГлава II\nПриложение 5")
 # хвост сноски склеен с названием: «²» перед точкой — не буква (в Python «²» считалось буквой — паритет с JS)
 FOOTNOTE = "Состав:\nдля кормящих женщин (1-12 месяцев)²·². Витамин D3 12,5 мкг"
-OLD_BUG_CASES = [{"text": t} for t in (THYME, OMEGA, GUMMY, TABLE, FOOTNOTE)]
+# «детям старше 14 лет»: запрет «только витамины и минеральные вещества…» — для детей от 3 до 14 лет (гл. II, разд. 1, п. 55)
+TEEN = ("Состав: масло подсолнечное, экстракт плодов расторопши, витамин Е.\n"
+        "Рекомендации по применению: детям старше 14 лет по 1 капсуле в день во время еды.\n"
+        "Содержание в 1 капсуле: Флаволигнаны (в пересчете на силибин) 50 мг, Витамин Е 10 мг ТЭ")
+KID12 = TEEN.replace("старше 14 лет", "с 12 лет")
+OLD_BUG_CASES = [{"text": t} for t in (THYME, OMEGA, GUMMY, TABLE, FOOTNOTE, TEEN, KID12)]
 
 
 def _run(text):
@@ -63,3 +68,12 @@ def test_table_layout_garbage_rows_dropped():
 
 def test_superscript_before_dot_is_not_a_letter():
     assert [(i.name, i.amount) for i in parse_composition_text(FOOTNOTE)] == [("Витамин D3", 12.5)]
+
+
+def test_children_over_14_not_limited_to_vitamins():
+    _, teen = _run(TEEN)
+    _, kid = _run(KID12)
+    tc, kc = {f.code for f in teen.findings}, {f.code for f in kid.findings}
+    assert not [c for c in tc if c.startswith("child_not_allowed")]          # старше 14 лет — вне «от 3 до 14 лет»
+    assert [c for c in kc if c.startswith("child_not_allowed")]              # с 12 лет — запрет действует
+    assert any(c.startswith(("child_", "within:", "over_")) for c in tc)     # дозы для детей по-прежнему проверяются

@@ -40,7 +40,10 @@ const EXTRACT = { page_type: "label", product: { name: "Аминотест" },
   packaging: { eac_mark: "не видно", datamatrix: "не видно", pack_marks: "не видно", claims: [], images: [], legibility: [], names: [], date_printed: "не видно" } };
 const REREAD = { fixed: { rows: [{ fragment: 1, found: true, row_text: "Таурин | 10 мг | 3", amounts: [{ amount: 10, unit: "мг" }], legible: true }] },
   conflict: { rows: [{ fragment: 1, found: true, row_text: "Таурин | 10 мг | 3", amounts: [{ amount: 10, unit: "мг" }], legible: true }] },
-  confirmed: { rows: [{ fragment: 1, found: true, row_text: "Таурин | 100 мг | 3", amounts: [{ amount: 100, unit: "мг" }], legible: true }] } };
+  confirmed: { rows: [{ fragment: 1, found: true, row_text: "Таурин | 100 мг | 3", amounts: [{ amount: 100, unit: "мг" }], legible: true }] },
+  // рамка ИИ не попала на строку: в вырезке строки нет → повтор по всему изображению находит её
+  box_miss: { rows: [{ fragment: 1, found: false, row_text: "", amounts: [], legible: true }] } };
+let rereadN = 0;
 
 (async () => {
   const server = await serve(), base = `http://127.0.0.1:${server.address().port}/`;
@@ -68,7 +71,7 @@ const REREAD = { fixed: { rows: [{ fragment: 1, found: true, row_text: "Таур
       const body = JSON.parse(r.request().postData());
       const kind = body.response_format?.json_schema?.name || "other";
       calls.push({ kind, body });
-      const content = kind === "bad_reread" ? REREAD[scenario] : kind === "bad_label" ? EXTRACT : null;
+      const content = kind === "bad_reread" ? (scenario === "box_miss" && ++rereadN > 1 ? REREAD.conflict : REREAD[scenario]) : kind === "bad_label" ? EXTRACT : null;
       r.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" },
         body: JSON.stringify({ model: "anthropic/claude-sonnet-5.5", choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }],
           usage: { prompt_tokens: 10, completion_tokens: 10, cost: 0 } }) });
@@ -91,6 +94,12 @@ const REREAD = { fixed: { rows: [{ fragment: 1, found: true, row_text: "Таур
       out.reread_images = imgs.length;
       // размер вырезки: по ширине — всё изображение, по высоте — строка с полями (не всё фото)
       out.crop = await page.evaluate(async (u) => { const i = new Image(); i.src = u; await i.decode(); return [i.naturalWidth, i.naturalHeight]; }, imgs[0]);
+    }
+    out.rereads = [];
+    for (const c of calls.filter((x) => x.kind === "bad_reread")) {
+      const parts = c.body.messages[0].content, imgs = parts.filter((p) => p.type === "image_url").map((p) => p.image_url.url);
+      out.rereads.push({ texts: parts.filter((p) => p.type === "text").map((p) => p.text), images: imgs.length,
+        size: await page.evaluate(async (u) => { const i = new Image(); i.src = u; await i.decode(); return [i.naturalWidth, i.naturalHeight]; }, imgs[0]) });
     }
     out.flag = await page.$$eval("#comp-list .comp-row", (rows) => rows.map((r) => ({ name: r.querySelector(".c-name").value,
       amount: r.querySelector(".c-amount").value, flagged: r.querySelector(".c-amount").classList.contains("c-flag"),

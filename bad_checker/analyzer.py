@@ -45,6 +45,8 @@ def _reread_amt(x) -> str:
 
 
 def _reread_where(r: dict) -> str:
+    if r.get("full_retry"):     # рамка строки от ИИ мимо строки — перечитано по всему фото
+        return "по всему исходному фото"
     return "по фрагменту фото с этой строкой" if r.get("coords") else "по исходному фото"
 
 
@@ -1703,7 +1705,7 @@ class Analyzer:
                 f"«{ing.name}»: {nutrient['name']} нет в перечне веществ и их форм для специализированной пищевой продукции "
                 f"для питания спортсменов (прил. 11). Основание для внесения уточните по СГР",
                 ingredient=ing.name, basis="Единые сан.-эпид. требования, гл. II, разд. 1, прил. 11"))
-        if aud["kind"] == "child":
+        if aud["kind"] == "child" and aud["min_age"] < 14:    # «только витамины и минеральные вещества…» — для детей от 3 до 14 лет
             self._check_child_allowed(nutrient, ing, report, aud)
         if ing.amount is None or ing.unit is None:
             if nutrient["id"] in getattr(self, "_with_amount", set()):
