@@ -328,3 +328,20 @@ def test_real_records_differences():
     assert not [m for x in r for m in x["messages"] if "[_" in m or "далее согласно приложению" in m]
     for x in r:
         assert "critical:sgr_registry_status" not in x["codes"] and "warning:sgr_registry_type" not in x["codes"]
+
+
+def test_registry_name_variants_and_short_i():
+    """Живой прогон .15: в СГР «Оушен Иодин / Ocean Iodine», распознавание фото читает то «Иодин», то «Йодин» —
+    замечание «название не найдено» не должно зависеть от кратки; варианты через «/» — каждый сам по себе."""
+    name = {"NAME_PROD": "Биологически активная добавка к пище «Оушен Иодин / Ocean Iodine»"}
+    plain = LABEL.replace("Просеив Ф", "Тест")
+    cases = [
+        {"text": plain + "\n«Оушен Йодин / Ocean Iodine»", "patch": name},     # 0 «Й» вместо «И»
+        {"text": plain + "\n«Оушен Иодин»", "patch": name},                    # 1 только русский вариант
+        {"text": plain + "\nOcean Iodine", "patch": name},                     # 2 только латинский вариант
+        {"text": plain + "\n«Оушен Магний»", "patch": name},                   # 3 другое название
+    ]
+    r = run_js(cases)
+    for i in (0, 1, 2):
+        assert "warning:sgr_registry_name" not in r[i]["codes"], (i, r[i])
+    assert "warning:sgr_registry_name" in r[3]["codes"]

@@ -248,3 +248,120 @@ def test_unverified_dose_blocks_positive_conclusion_python_and_js():
         assert not any(lvl in ("ok", "critical") and c.split(":")[0] in ("within", "over_upper") for lvl, c in res["codes"])
     dose = lambda res: sorted(x for x in res["codes"] if x[1].startswith(("dose_", "over_", "within", "child_")))
     assert dose(js) == dose(py)
+
+
+UNREAD_CASES = [
+    # (текст рекомендаций, доза не подтверждена?)
+    ("Рекомендации по применению: детям с 4 лет по... взрослым по 2 жевательные пастилки в день во в... "
+     "Продолжительность приема: 1 месяц. При необ...", True),
+    ("Рекомендации по применению: детям с 3 лет — по рекомендации врача, взрослым по 2 капсулы в день во время еды.", True),
+    ("Рекомендации по применению: детям с 3 лет — по рекомендации врача. Взрослым по 2 капсулы в день во время еды.", True),
+    ("Рекомендации по применению: взрослым по… детям с 6 лет по 1 таблетке в день.", True),
+    ("Рекомендации по применению: взрослым и детям старше 14 лет по 1 капсуле в день во время еды.", False),
+    ("Рекомендации по применению: детям старше 14 лет и взрослым по 1 капсуле 2 раза в день.", False),
+    ("Рекомендации по применению: детям с 4 лет по 1 жевательной пастилке, взрослым по 2 жевательные пастилки в день.", False),
+    ("Рекомендации по применению: взрослым по 2 капсулы в день. Хранить в недоступном для детей месте.", False),
+    ("Рекомендации по применению: по 1 капсуле 2 раза в день во время еды. Детям до 14 лет не рекомендуется.", False),
+    ("Рекомендации по применению: взрослым по 1 капсуле в день. Детям с 3 лет по 1/2 капсулы в день.", False),
+]
+
+
+@pytest.mark.parametrize("text,unread", UNREAD_CASES)
+def test_group_without_count_is_unverified(text, unread):
+    """Живой прогон .15, фото мармеладок с железом: «детям с 4 лет по... взрослым по 2» (текст обрезан) — у группы нет
+    числа, приём другой группы не должен молча сравниваться с её нормой."""
+    d = dosing([text])[0]
+    assert bool(d.get("unverified")) == unread, d
+    if unread:
+        assert "не прочитано" in d["unverified"] and "groups" not in d
+
+
+UNREAD_E2E = r"""
+const fs = require('fs'), path = require('path'), root = process.argv[1];
+const load = (n) => JSON.parse(fs.readFileSync(path.join(root, 'bad_checker/data', n + '.json'), 'utf8'));
+const e = require(path.join(root, 'site/js/engine.js')).createEngine(Object.fromEntries(['rules', 'special', 'prohibited', 'additives', 'nutrients'].map((n) => [n, load(n)])));
+const T = require(path.join(root, 'site/js/textprep.js'));
+const text = JSON.parse(fs.readFileSync(0, 'utf8'));
+const d = T.dosing(text);
+const p = e.productFromText(text, { units_per_day: d.perDay, amounts_per_unit: d.perUnit });
+if (d.unverified) p.dose_unverified = d.unverified;
+const r = e.analyze(p);
+process.stdout.write(JSON.stringify({ d, verdict: r.verdict, codes: r.findings.map((f) => [f.level, f.code]) }));
+"""
+
+
+def test_child_norm_not_compared_with_other_group_dose_python_and_js():
+    """Детская доза не прочитана, взрослая — 2 пастилки по 8,5 мг железа: не «НАРУШЕНИЕ» по детской норме, а «возможно»."""
+    text = ("Биологически активная добавка к пище «Тест Железо». Форма выпуска: жевательные пастилки. "
+            "Состав 1 жевательной пастилки: железо 8,5 мг. "
+            "Рекомендации по применению: детям с 4 лет по... взрослым по 2 жевательные пастилки в день во в...")
+    js = node(UNREAD_E2E, text)
+    assert js["d"]["perDay"] == 2 and js["d"].get("unverified")
+    p = product_from_text(text, label_text=text)
+    p.units_per_day, p.amounts_per_unit, p.dose_unverified = 2, True, js["d"]["unverified"]
+    r = analyze(p)
+    py = {"verdict": r.verdict, "codes": [[f.level.value, f.code] for f in r.findings]}
+    for res in (js, py):
+        assert not any(lvl == "critical" and c.startswith(("child_over", "over_upper")) for lvl, c in res["codes"]), res
+        assert any(c.startswith("child_over_possible") or c.startswith("over_upper_possible") for _, c in res["codes"]), res
+        assert ["warning", "dose_unverified"] in res["codes"]
+    dose = lambda res: sorted(x for x in res["codes"] if x[1].startswith(("dose_", "over_", "within", "child_")))
+    assert dose(js) == dose(py)
+
+
+BASIS_MISMATCH = r"""
+const fs = require('fs'), path = require('path'), root = process.argv[1];
+const load = (n) => JSON.parse(fs.readFileSync(path.join(root, 'bad_checker/data', n + '.json'), 'utf8'));
+const e = require(path.join(root, 'site/js/engine.js')).createEngine(Object.fromEntries(['rules', 'special', 'prohibited', 'additives', 'nutrients'].map((n) => [n, load(n)])));
+const T = require(path.join(root, 'site/js/textprep.js')), X = require(path.join(root, 'site/js/aiextract.js'));
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(cases.map(([text, ai]) => {
+  const parsed = e.productFromText(text);
+  return X.mismatches({ ...parsed, ...ai }, parsed, e, T.dosing(text)).filter((m) => m.kind === "basis").length;
+})));
+"""
+
+
+def test_daily_portion_basis_not_reported_as_mismatch():
+    """Живой прогон .15, коллаген: «Содержание в суточной порции (10 г)», 10 г 1 раз в день. ИИ — «на суточную дозу»,
+    правила — «на 1 порцию, 1 в сутки»: множитель один, замечания «количества на суточную дозу, а по тексту — на порцию» нет."""
+    daily = ("Состав: коллаген. Биологически активные вещества | Содержание в суточной порции (10 г) | витамин C | 250 мг. "
+             "Рекомендации по применению: взрослым 10 г порошка растворить в стакане (200 мл) воды, принимать 1 раз в день.")
+    caps = ("Содержание в 1 капсуле: витамин C 250 мг. Рекомендации по применению: взрослым по 1 капсуле 2 раза в день.")
+    r = node(BASIS_MISMATCH, [[daily, {"amounts_per_unit": False, "units_per_day": 1}],
+                              [caps, {"amounts_per_unit": False, "units_per_day": 1}]])
+    assert r == [0, 1]
+
+
+COLUMNS = r"""
+const fs = require('fs'), path = require('path'), root = process.argv[1];
+const load = (n) => JSON.parse(fs.readFileSync(path.join(root, 'bad_checker/data', n + '.json'), 'utf8'));
+const e = require(path.join(root, 'site/js/engine.js')).createEngine(Object.fromEntries(['rules', 'special', 'prohibited', 'additives', 'nutrients'].map((n) => [n, load(n)])));
+const T = require(path.join(root, 'site/js/textprep.js')), X = require(path.join(root, 'site/js/aiextract.js'));
+const [text, cases] = JSON.parse(fs.readFileSync(0, 'utf8'));
+const parsed = e.productFromText(text), dose = T.dosing(text);
+process.stdout.write(JSON.stringify(cases.map((ai) => {
+  const p = { ...parsed, ingredients: [{ name: "витамин E", amount: ai.e, unit: "мг", raw: `витамин E ${ai.e} мг` }],
+              amounts_per_unit: ai.per_unit, units_per_day: ai.per_day, audience: { kind: "adult" } };
+  const extra = X.textFindings(p, parsed, e, dose);
+  const rep = e.analyze(p);
+  X.demoteDisputed(rep.findings, extra);
+  return { codes: extra.map((f) => f.code), crit: rep.findings.filter((f) => f.level === "critical").map((f) => f.code),
+           possible: rep.findings.filter((f) => /_possible:/.test(f.code)).map((f) => f.code) };
+})));
+"""
+
+
+def test_second_column_with_per_unit_basis_is_mismatch():
+    """Живой прогон .15, Хепалекс на фото: «Содержание в суточной порции 1 капсула / 2 капсулы», строка «Витамин Е | 25 мг |
+    50 мг». ИИ взял колонку «2 капсулы» (50 мг), но ответил «на 1 капсулу, 2 в сутки» — 100 мг/сут вместо 50. Это не «выбор
+    колонки», а расхождение: пометка, превышение по спорному числу — только «возможно». Колонка «2 капсулы» с основой
+    «на суточную порцию» — то же суточное количество: расхождения нет."""
+    text = ("Рекомендации по применению: взрослым по 2 капсулы в день во время еды. "
+            "Содержание в суточной порции 1 капсула / 2 капсулы\nВитамин Е | 25 мг | 50 мг\n")
+    r = node(COLUMNS, [text, [{"e": 50, "per_unit": True, "per_day": 2}, {"e": 50, "per_unit": False, "per_day": 1},
+                              {"e": 25, "per_unit": True, "per_day": 2}, {"e": 500, "per_unit": True, "per_day": 2}]])
+    assert "ai_text_mismatch:vit_e" in r[0]["codes"]
+    assert "ai_text_mismatch:vit_e" not in r[1]["codes"] and "ai_text_mismatch:vit_e" not in r[2]["codes"]
+    # 500 мг × 2 — превышение; число расходится с текстом → «возможно», не нарушение
+    assert "ai_text_mismatch:vit_e" in r[3]["codes"] and not r[3]["crit"] and "over_upper_possible:vit_e" in r[3]["possible"]

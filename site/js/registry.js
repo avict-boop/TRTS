@@ -26,7 +26,9 @@
   const compact = (s) => norm(s).replace(/\s+/g, "");
   /** Название продукта из записи: в кавычках или после «Биологически активная добавка к пище» (до скобки, запятой, «/»). */
   function prodNames(nameProd) {
-    const q = quoted(nameProd).filter((n) => !/^(?:бад|биологически)/i.test(n) && compact(n).length >= 3);
+    // «Оушен Иодин / Ocean Iodine» — два варианта одного названия: на этикетке достаточно любого
+    const q = quoted(nameProd).flatMap((n) => n.split("/")).map((x) => x.trim())
+      .filter((n) => !/^(?:бад|биологически)/i.test(n) && compact(n).length >= 3);
     if (q.length) return q;
     const rest = String(nameProd || "").replace(/^\s*(?:биологически\s+активн\S*\s+добавк\S*(?:\s+к\s+пище)?|бад(?:\s+к\s+пище)?)\s*[:.\-–—]?\s*/iu, "");
     const head = rest.split(/[(,.]|\s[-–—]\s|\bформа\s+выпуска/iu)[0];
@@ -132,7 +134,8 @@
   function compare(record, ctx) { return compareAll(record, ctx).findings; }
   // латиница и кириллица одинакового начертания («B6» и «В6», «Omega» и «Оmega») — для поиска названия
   const LOOK = { a: "а", b: "в", c: "с", e: "е", h: "н", k: "к", m: "м", o: "о", p: "р", t: "т", x: "х", y: "у" };
-  const fold = (s) => norm(s).replace(/[abcehkmoptxy]/g, (ch) => LOOK[ch]);
+  // «й» и «и» — одна буква для поиска названия: распознавание фото теряет кратку («Йодин» / «Иодин»), как «ё» / «е»
+  const fold = (s) => norm(s).replace(/й/g, "и").replace(/[abcehkmoptxy]/g, (ch) => LOOK[ch]);
   const isBad = (s) => /(?<![а-яё])бад(?![а-яё])|биологически\s+активн/i.test(String(s || ""));
   // рекомендация детям: «детям с 3 лет», «для детей от 7 лет», «детям старше 14 лет»; не «не рекомендуется детям до 14 лет»
   const KIDS = /(?<![а-я])(?<!не рекомендуется )(?<!не рекомендовано )(?<!противопоказано )(детям|для детей|дети|подросткам|для подростков)( в возрасте)? (?:(?:с|от|старше)(?![а-я])|\d)/u;

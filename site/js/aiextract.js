@@ -361,6 +361,18 @@
     const want = [...new Set([...a.items, ...p.items].map(valueKey))];
     return p.items.some((i) => rowAmounts(text, i.name, others).some((row) => want.every((v) => row.has(v))));
   }
+  /** Суточное количество вещества у ИИ и у правил одно и то же (количество × множитель основы). Без приёма по тексту
+      (rulesDose нет или не найден) — сравнить нечем: выбор колонки принимается, как раньше. */
+  function sameDaily(a, p, aiProduct, rulesDose) {
+    if (!rulesDose || !rulesDose.found) return true;
+    const mass = (i) => (MASS[i.unit] ? +i.amount * MASS[i.unit] : null);
+    const sum = (items) => (items.every((i) => mass(i) != null) ? items.reduce((t, i) => t + mass(i), 0) : null);
+    const av = sum(a.items), pv = sum(p.items);
+    if (av == null || pv == null) return true;
+    const ka = aiProduct.amounts_per_unit ? +aiProduct.units_per_day : 1, kp = rulesDose.perUnit ? +rulesDose.perDay : 1;
+    if (!(ka > 0) || !(kp > 0)) return true;
+    return Math.abs(av * ka - pv * kp) <= 0.02 * Math.max(av * ka, pv * kp);
+  }
   /** Расхождения продукта из анкеты ИИ с разбором того же текста правилами: у вещества другие количества
       (другая колонка, единица, МЕ вместо мкг, пропущен повтор), другая основа количеств, другой приём в сутки.
       rulesDose — BadTextPrep.dosing(текст). → [{ kind: "amount" | "basis" | "dose", … }] */
@@ -372,12 +384,20 @@
       if (!a || !engine.findNutrient(p.items[0].name)) continue;          // нет у ИИ совсем — см. missedActives
       const av = new Set(a.items.map(valueKey)), pv = new Set(p.items.map(valueKey));
       if (av.size === pv.size && [...av].every((v) => pv.has(v))) continue;
-      if (sameRowColumns(parsed.label_text, a, p, names)) continue;
+      // другая колонка той же строки («1 капсула | 2 капсулы») — не ошибка чтения, если суточное количество то же:
+      // ИИ 100 мг «на 2 капсулы, 1 порция в сутки» = правила 50 мг «на 1 капсулу, 2 в сутки». Колонка «2 капсулы» при
+      // основе «на 1 капсулу, 2 в сутки» — удвоенная доза (живой прогон .15, Хепалекс): это расхождение
+      if (sameRowColumns(parsed.label_text, a, p, names) && sameDaily(a, p, aiProduct, rulesDose)) continue;
       out.push({ kind: "amount", id: k, name: p.name, ai: a.items.map(showAmt).join(" + "), text: p.items.map(showAmt).join(" + ") });
     }
     if (rulesDose && rulesDose.found) {
       const from = rulesDose.from ? ` («${String(rulesDose.from).slice(0, 80)}»)` : "";
-      if (aiProduct.amounts_per_unit !== rulesDose.perUnit) out.push({ kind: "basis", ai: aiProduct.amounts_per_unit, text: rulesDose.perUnit });
+      // «на суточную дозу» и «на 1 порцию, 1 порция в сутки» («Содержание в суточной порции (10 г)», 10 г 1 раз в день) —
+      // один и тот же множитель: расхождения нет
+      const mult = (perUnit, perDay) => (perUnit ? +perDay : 1);
+      if (aiProduct.amounts_per_unit !== rulesDose.perUnit
+          && Math.abs(mult(aiProduct.amounts_per_unit, aiProduct.units_per_day) - mult(rulesDose.perUnit, rulesDose.perDay)) > 1e-9)
+        out.push({ kind: "basis", ai: aiProduct.amounts_per_unit, text: rulesDose.perUnit });
       else if (aiProduct.amounts_per_unit) {
         const r = rulesDose.perDay, x = aiProduct.units_per_day;
         if (Math.abs(r - x) > 1e-6 * Math.max(1, r)) out.push({ kind: "dose", ai: x, text: r, from, note: rulesDose.note || "" });
@@ -412,6 +432,21 @@
         : { level: "warning", code: "ai_text_mismatch:dose", basis,
             message: `Приём в сутки в проверке — ${fmtFrac(m.ai)}, а по тексту этикетки — ${fmtFrac(m.text)}${m.from}${m.note ? ` (${m.note})` : ""}. ` +
               "Дозы посчитаны по значению из проверки — сверьте режим приёма и группу потребителей" });
+  }
+  /** Число вещества расходится с текстом этикетки (ai_text_mismatch:<id>): превышение, посчитанное из спорного числа, —
+      «возможно», а не нарушение (как при неподтверждённой дозе, но только для этого вещества). Меняет findings на месте. */
+  function demoteDisputed(findings, extra) {
+    const ids = new Set((extra || []).map((f) => /^ai_text_mismatch:(.+)$/.exec(f.code)).filter((m) => m && m[1] !== "basis" && m[1] !== "dose").map((m) => m[1]));
+    if (!ids.size) return 0;
+    let n = 0;
+    for (const f of findings) {
+      const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code || "");
+      if (!m || !ids.has(m[2])) continue;
+      f.level = "warning"; f.code = `${m[1]}_possible:${m[2]}`;
+      f.message += ". Число этого вещества расходится с текстом этикетки — превышение возможно, но не установлено: сверьте количество и колонку таблицы";
+      n++;
+    }
+    return n;
   }
   // ---------- D09: повторное чтение спорных строк по координатам (вырезка из исходного фото, без первого ответа) ----------
   const REREAD_MASS = { "г": 1e6, "мг": 1e3, "мкг": 1 };
@@ -522,5 +557,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, demoteDisputed, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

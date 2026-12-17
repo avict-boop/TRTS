@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.15";
-  const APP_BUILD = "8fad66d2d67b";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.16";
+  const APP_BUILD = "c9c2a772b3ae";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -2268,9 +2268,10 @@
     const p = productFromAI(ex);
     const raw = String(ex.data.transcript || "").replace(/\r\n?/g, "\n");
     // вещество, у которого ИИ прочитал не то количество, что в тексте этикетки, — пометка у поля количества
-    const differ = new Map(BadAIExtract.mismatches(p, engine.productFromText(raw), engine, null).filter((m) => m.kind === "amount").map((m) => [m.id, m.text]));
-    const mark = (i) => { const n = i.amount != null && engine.findNutrient(i.name); return n && differ.has(n.id) ? { ...i, textAmount: differ.get(n.id) } : i; };
     const prep = BadTextPrep.stripWebNoise(raw).text;
+    // приём по тексту — чтобы колонка «2 капсулы» при основе «на 1 капсулу» тоже получила пометку
+    const differ = new Map(BadAIExtract.mismatches(p, engine.productFromText(raw), engine, BadTextPrep.dosing(prep)).filter((m) => m.kind === "amount").map((m) => [m.id, m.text]));
+    const mark = (i) => { const n = i.amount != null && engine.findNutrient(i.name); return n && differ.has(n.id) ? { ...i, textAmount: differ.get(n.id) } : i; };
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
@@ -2294,7 +2295,11 @@
       → { groups, perDay?, perUnit?, unbound? } */
   function aiGroups(data, p, prep) {
     const gs = BadTextPrep.groups(prep);
-    if (!gs.length || p.dose_unverified) return { groups: null };
+    if (p.dose_unverified) return { groups: null };
+    // у одной из групп число приёма не прочитано («детям с 4 лет по... взрослым по 2») — доза не подтверждена
+    const miss = BadTextPrep.unreadGroups(prep);
+    if (miss) return { groups: null, unbound: miss };
+    if (!gs.length) return { groups: null };
     const td = BadTextPrep.dosing(prep);
     if (p.amounts_per_unit && td.groups && Math.abs(td.perDay - p.units_per_day) < 1e-9) return { groups: td.groups };
     const d = (data && data.dosing) || {}, b = (data && data.amount_basis) || {};
@@ -2442,6 +2447,8 @@
     if (ex && ex.data) {
       const text = String(ex.data.transcript || "");
       extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+      // превышение по числу, которое расходится с текстом этикетки, — «возможно» (Хепалекс, колонка «2 капсулы»)
+      if (extra.length) BadAIExtract.demoteDisputed(rep.findings, extra);
       if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
     }
     auditAnalyzeEnd(run, sp, product, rep, ex, extra);

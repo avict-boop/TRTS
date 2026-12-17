@@ -218,6 +218,40 @@
     return out.length > 1 && out.some((g) => g.who.kind === "child") && new Set(out.map((g) => g.n)).size > 1 ? out : [];
   }
 
+  /** Группа приёма без прочитанного числа: «детям с 4 лет по... взрослым по 2 пастилки в день» (текст обрезан на
+      фото), «детям с 3 лет — по рекомендации врача, взрослым по 2 капсулы в день». Доза такой группы неизвестна, и
+      норму этой группы нельзя сравнивать с приёмом другой группы молча. «Взрослым и детям старше 14 лет по 1 капсуле»
+      — общий приём, не пропуск. → причина для «доза не подтверждена» или null. */
+  const WHO_ANY = new RegExp(`${WHO_CHILD.source}|${WHO_ADULT.source}`, "giu");
+  const TRUNC = "⋯";
+  function unreadGroups(text) {
+    const t = expandAbbr(String(text)).replace(/\s*\n\s*/g, " ").replace(/\.{3,}|…/g, TRUNC);
+    const sents = t.split(/[.;]/);
+    const missing = [];
+    let read = false;
+    sents.forEach((sent, si) => {
+      const s = sent.toLowerCase().replace(/(\d)\s*,\s*(\d)/g, "$1,$2");
+      const daily = /(в день|в сутки|ежедневно|daily|per day|a day|сутки)/.test(s);
+      // фраза без «в день» — только если следующая фраза с приёмом («Детям — по рекомендации врача. Взрослым по 2 в день»)
+      const next = (sents[si + 1] || "").toLowerCase();
+      if (!daily && !(/(?<![\p{L}])по(?![\p{L}])/u.test(s) && /(в день|в сутки|ежедневно|сутки)/.test(next))) return;
+      const ms = [...s.matchAll(WHO_ANY)];
+      ms.forEach((m, i) => {
+        const end = ms[i + 1] ? ms[i + 1].index : s.length;
+        const seg = s.slice(m.index, end), rest = s.slice(m.index + m[0].length, end);
+        if (intakeHits(seg).length) { read = true; return; }
+        if (/^[\s,]*(?:и|или|а также|,)?[\s,]*$/u.test(rest)) return;      // «взрослым и детям…» — общий приём со следующей группой
+        if (!/(?<![\p{L}])по(?![\p{L}])/u.test(rest) && !rest.includes(TRUNC)) return;   // «детям» в другом смысле
+        const who = whoOf(seg);
+        if (who) missing.push(seg.replace(new RegExp(`\\s*${TRUNC}`, "g"), "…").replace(/[\s,—–-]+$/u, "").trim());
+      });
+      if (!ms.length && intakeHits(s).length) read = true;
+    });
+    if (!missing.length || !read) return null;
+    return `для группы «${missing[0]}» число единиц приёма не прочитано — для проверки взят приём другой группы; ` +
+      "дозу и нормы для этой группы сверьте вручную";
+  }
+
   // таблица пищевой ценности («Пищевая ценность в 100 г»), форма выпуска и фасовка («жидкость в 30 мл флаконе») —
   // не основа количеств БАД
   const NOT_BASIS_BEFORE = /(?:пищев\p{L}*\s+(?:и\s+энергетическ\p{L}*\s+)?ценност\p{L}*|энергетическ\p{L}*\s+ценност\p{L}*|калорийност\p{L}*|nutrition|форм\p{L}*\s+выпуска|фасовк\p{L}*|масс\p{L}*\s+нетто|объ[её]м\p{L}*)[^.;\n|]{0,25}$/iu;
@@ -302,6 +336,13 @@
       const k = r.perDay / g.n;
       r.groups = gs.map((x) => ({ ...x.who, units_per_day: x.n * k, ...(k !== 1 ? { units: x.n } : {}), from: x.from }));
     }
+    // у одной из групп число приёма не прочитано — доза не подтверждена (превышение только «возможно»)
+    const miss = !r.unverified && r.found ? unreadGroups(text) : null;
+    if (miss) {
+      r.unverified = miss;
+      delete r.groups;
+      r.note = [r.note, `Доза не подтверждена: ${miss}`].filter(Boolean).join("; ");
+    }
     return r;
   }
   /** Итог для проверки: сколько «основ таблицы» в сутки. Основа и приём в одной единице — делением; в разных —
@@ -345,6 +386,6 @@
       note: `Количества указаны на ${fmtN(b.n)} ${unitWord(b.unit)} («${b.from}»), а приём — ${fmtN(g.n)} ${unitWord(g.unit)} в сутки: пересчитать без напечатанного соотношения нельзя — в поле ${fmtN(g.n)}, укажите число вручную${gNote}` };
   }
 
-  return { stripWebNoise, perDay, doseBasis, dosing, volumeBasis, mlPerDrop, groups, whoOf, bases, unitKey, sameUnit, unitFactor,
+  return { stripWebNoise, perDay, doseBasis, dosing, volumeBasis, mlPerDrop, groups, unreadGroups, whoOf, bases, unitKey, sameUnit, unitFactor,
     UNIT_ALT, UNITS: UNITS.map(([key, kind, stem]) => ({ key, kind, stem })) };
 });
