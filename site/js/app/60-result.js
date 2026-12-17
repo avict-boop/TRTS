@@ -737,6 +737,7 @@
         const ranged = (n.daily_min ?? n.daily_amount) < n.daily_amount;
         return (el("li", { class: "dose" + (isOver ? " is-over" : st === "maybe" ? " is-maybe" : "") },
           el("a", { class: "nm", href: `#ref/n/${encodeURIComponent(n.nutrient_id)}`, title: "Нормы в справочнике" }, n.name),
+          n.group ? el("div", { class: "src" }, n.group) : null,
           el("div", { class: "amt" }, BadEngine.doseText(n, fmtNum)),
           ranged ? el("div", { class: "src" }, "диапазон: доля вещества зависит от формы, не названной на этикетке") : null,
           // как написано на этикетке — только если отличается от названия нормы

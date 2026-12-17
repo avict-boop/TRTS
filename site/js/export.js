@@ -54,7 +54,7 @@
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
     const doses = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper).map((n) => {
       const st = root.BadEngine.overState(n), over = st === "over";
-      return { name: n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)),
+      return { name: n.group ? `${n.name} — ${n.group}` : n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)),
         adequate: n.adequate == null ? "не уст." : root.BadEngine.adequateText(n, (x) => num(x)),
         upper: n.upper == null ? "не уст." : root.BadEngine.limitText(n, (x) => num(x)) + (/^детям /.test(n.limit_note || "") ? " (дет.)" : ""),
         pctUpper: n.upper == null ? "—" : root.BadEngine.pctText(n) + "%", over, maybe: st === "maybe",

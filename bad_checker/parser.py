@@ -208,6 +208,39 @@ def join_hyphenated(text: str) -> str:
     return re.sub(r"([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])", r"\1", text)
 
 
+_WRAP_NAME_RE = re.compile(r"[А-ЯЁA-Z](?:[^\W\d_]|[\s-]){2,40}")
+_WRAP_CLOSED_RE = re.compile(r"^(\([^()\d]*\))\s+(\d.*)$")
+_WRAP_OPEN_RE = re.compile(r"^(\([^()\d]*?)\s+(\d.*)$")
+_WRAP_CLOSE_RE = re.compile(r"^[^()\d:]{1,40}\)$")
+
+
+def join_wrapped_names(lines: list[str]) -> list[str]:
+    """Название строки таблицы, перенесённое на несколько строк макета (аудит 17.12, D07), как joinWrappedNames в engine.js:
+    «Флаволигнаны» / «(в пересчете   50 мг   100 мг» / «на силибин)» → «Флаволигнаны (в пересчете на силибин) 50 мг 100 мг»."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        a = lines[i].strip()
+        b = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if _WRAP_NAME_RE.fullmatch(a) and b.startswith("("):
+            closed, opened = _WRAP_CLOSED_RE.match(b), _WRAP_OPEN_RE.match(b)
+            if closed:
+                out.append(f"{a} {closed.group(1)} {closed.group(2)}")
+                log.debug("  перенос названия: «%s» + «%s»", a, closed.group(1))
+                i += 2
+                continue
+            if opened:
+                c = lines[i + 2].strip() if i + 2 < len(lines) else ""
+                close = c if _WRAP_CLOSE_RE.match(c) else None
+                out.append(f"{a} {opened.group(1)}{' ' + close if close else ')'} {opened.group(2)}")
+                log.debug("  перенос названия: «%s» + «%s%s»", a, opened.group(1), " " + close if close else "")
+                i += 3 if close else 2
+                continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def parse_composition_text(text: str) -> list[Ingredient]:
     """Разбить текст состава на компоненты.
 
@@ -217,7 +250,7 @@ def parse_composition_text(text: str) -> list[Ingredient]:
     * Иначе каждый компонент — отдельная строка или часть строки через «;».
     """
     text = join_hyphenated(text)
-    lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in text.splitlines()]
+    lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in join_wrapped_names(text.splitlines())]
     result: list[Ingredient] = []
     block = 0
 

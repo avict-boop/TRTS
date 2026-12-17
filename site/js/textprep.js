@@ -86,6 +86,48 @@
     return { n: best.n, from: best.from, note: notes.join("; "), unit: best.unit };
   }
 
+  // для кого приём: «взрослым», «детям с 4 лет», «детям старше 14 лет, беременным» (аудит 17.12, D05/D06)
+  const WHO_CHILD = /(?<![\p{L}])(?:дет\p{L}*|ребен\p{L}*|подрост\p{L}*)(?:[\s,]+\p{L}+){0,3}?[\s,]+(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(лет|года|год|мес)|(?<![\p{L}])(?:дет\p{L}*|ребен\p{L}*|подрост\p{L}*)/iu;
+  const WHO_ADULT = /(?<![\p{L}])(?:взросл\p{L}*|adults?)(?![\p{L}])/iu;
+  /** Для кого фрагмент: { kind: "adult" } / { kind: "child", min_age } / null. «Взрослым и детям старше 14 лет» — взрослые. */
+  function whoOf(seg) {
+    const c = WHO_CHILD.exec(seg), a = WHO_ADULT.test(seg);
+    if (a) return { kind: "adult" };
+    if (!c) return null;
+    const age = c[1] != null ? +c[1].replace(",", ".") / (/^мес/.test(c[2]) ? 12 : 1) : null;
+    return age != null && age >= 18 ? { kind: "adult" } : { kind: "child", min_age: age ?? 3, age_assumed: age == null };
+  }
+  /** Приём по группам: «взрослым по 2 пастилки в день, детям с 4 лет — по 1» → [{who, n, from}, …] (наибольший приём в каждой группе).
+      Меньше двух групп — []. */
+  function groups(text) {
+    const by = new Map();
+    // перенос строки внутри фразы («…кормящим женщинам» / «по 1 капсуле в день, взрослым по 2…») — не конец фразы
+    for (const sent of String(text).replace(/\s*\n\s*/g, " ").split(/[.;]/)) {
+      const s = sent.toLowerCase().replace(/(\d)\s*,\s*(\d)/g, "$1,$2");
+      if (!/(в день|в сутки|ежедневно|daily|per day|a day|сутки)/.test(s)) continue;
+      const hits = [...s.matchAll(COUNT_RE)].filter((m) => !/(содерж|в\s*$)/u.test(s.slice(Math.max(0, m.index - 12), m.index)));
+      const use = hits.some((m) => m[1]) ? hits.filter((m) => m[1]) : hits;
+      let who = whoOf(s.slice(0, use[0] ? use[0].index : 0)), prevEnd = 0;
+      use.forEach((m, i) => {
+        const before = whoOf(s.slice(prevEnd, m.index));
+        if (before) who = before;
+        prevEnd = m.index + m[0].length;
+        if (!who) return;
+        if (/(не\s+более|не\s+больше|не\s+превыша\p{L}*|максимум)\s*$/u.test(s.slice(Math.max(0, m.index - 20), m.index))) return;
+        const hi = m[3] != null ? toNum(m[3]) : toNum(m[2]);
+        if (!(hi > 0)) return;
+        const seg = s.slice(prevEnd, use[i + 1] ? use[i + 1].index : s.length);
+        const k = TIMES_RE.exec(seg) || (i === 0 ? TIMES_RE.exec(s.slice(0, m.index)) : null);
+        const kHi = !k ? 1 : k[1] ? +(k[2] || k[1]) : k[3] ? 1 : k[4] ? 2 : k[5] ? 3 : 4;
+        const key = who.kind === "child" ? `child:${who.min_age}` : "adult";
+        const n = hi * kHi;
+        if (!by.has(key) || by.get(key).n < n) by.set(key, { who, n, unit: unitKind(m[4]), from: sent.trim() });
+      });
+    }
+    const out = [...by.values()];
+    return out.length > 1 && out.some((g) => g.who.kind === "child") && new Set(out.map((g) => g.n)).size > 1 ? out : [];
+  }
+
   /** На сколько единиц указаны количества: «Содержание в 2 капсулах» → 2, «в суточной дозе» → daily. */
   function doseBasis(text) {
     const t = String(text);
@@ -121,6 +163,16 @@
     return v.length && v.every((x) => Math.abs(x - v[0]) <= 0.02 * v[0]) ? v[0] : null;
   }
   function dosing(text) {
+    const r = dosingOne(text);
+    const gs = groups(text), g = perDay(text);
+    // приём по группам — с тем же пересчётом на основу таблицы, что и наибольший приём
+    if (gs.length && g && !r.unverified && r.perUnit && gs.every((x) => x.unit === (g.unit || "шт"))) {
+      const k = r.perDay / g.n;
+      r.groups = gs.map((x) => ({ ...x.who, units_per_day: x.n * k, from: x.from }));
+    }
+    return r;
+  }
+  function dosingOne(text) {
     const g = perDay(text), b = doseBasis(text), gNote = g && g.note ? `; ${g.note}` : "";
     const vb = volumeBasis(text);
     if (g && vb && g.unit !== "шт") {
@@ -147,5 +199,5 @@
     return { perDay: g.n, perUnit: true, note: g.note ? g.note[0].toUpperCase() + g.note.slice(1) : "", from: g.from, found: true };
   }
 
-  return { stripWebNoise, perDay, doseBasis, dosing, volumeBasis, mlPerDrop };
+  return { stripWebNoise, perDay, doseBasis, dosing, volumeBasis, mlPerDrop, groups, whoOf };
 });

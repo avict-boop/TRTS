@@ -87,7 +87,7 @@
     $("comp-more").hidden = !$("comp-list-2").children.length;
   };
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
-  let doseGuess = false, doseUnverified = null;
+  let doseGuess = false, doseUnverified = null, reviewRegimens = null, reviewPerDayAuto = null;
   $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; });   // число подтвердил человек
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
@@ -143,9 +143,11 @@
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
     doseGuess = (d.found === false && !d.note.startsWith("Количества")) || !!d.unverified; doseUnverified = d.unverified || null;
+    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
       : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
+    $("perday-hint").textContent += groupHint();
     const cleaned = prep.removed.length ? ` Убраны блоки сайта с другими товарами: ${prep.removed.join(", ")}.` : "";
     $("review-note").textContent = `${layoutNote ? layoutNote + " " : ""}${note || ""}${cleaned} Проверьте названия и числа — особенно количества и единицы. Исправьте прямо в полях, затем нажмите «Проверить состав».`;
     showError("");
@@ -177,7 +179,8 @@
     return { rawText: raw, name, compBlock, dose,
       rows: [...product.ingredients.filter((i) => i.amount != null), ...product.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: splitSections(text, compBlock).map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })),
-      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || null, percentLines: [], facts: null };
+      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || null, percentLines: [], facts: null,
+      regimens: dose.groups || null, perDayAuto: dose.perDay ?? null };
   }
   function fieldsFromAI(ex) {
     const p = productFromAI(ex);
@@ -189,13 +192,29 @@
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
+    // приём по группам (взрослые/дети) — по тексту этикетки, если наибольший приём совпал с приёмом из анкеты ИИ
+    const td = BadTextPrep.dosing(prep), groups = td.groups && !p.dose_unverified && Math.abs(td.perDay - p.units_per_day) < 1e-9 ? td.groups : null;
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
       rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
       perDay: num(String(p.units_per_day ?? "")), perUnit: !!p.amounts_per_unit, doseUnverified: p.dose_unverified || null,
+      regimens: groups, perDayAuto: p.units_per_day ?? null,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
     };
+  }
+  /** Подсказка о группах приёма под полем «приёмов в сутки». */
+  function groupHint() {
+    if (!reviewRegimens || reviewRegimens.length < 2) return "";
+    const fmtN = (x) => String(Math.round(x * 1000) / 1000).replace(".", ",");
+    return ` Разный приём по группам: ${reviewRegimens.map((r) => `${r.kind === "child" ? `дети с ${fmtN(r.min_age)} лет` : "взрослые"} — ${fmtN(r.units_per_day)}`).join(", ")}` +
+      " в сутки: дозы проверяются для каждой группы по её нормам; в поле — наибольший приём.";
+  }
+  /** Группы приёма с учётом правки поля «приёмов в сутки»: новое значение — для группы с наибольшим приёмом. */
+  function regimensFor(f) {
+    if (!Array.isArray(f.regimens) || f.regimens.length < 2 || !(f.perDay > 0)) return null;
+    const auto = f.perDayAuto;
+    return f.regimens.map((r) => (auto != null && Math.abs(r.units_per_day - auto) < 1e-9 ? { ...r, units_per_day: f.perDay } : r));
   }
   /** Поля шага «Текст» → продукт для движка (тот же расчёт для экрана и для пакета). */
   function productFromFields(f) {
@@ -219,6 +238,8 @@
       label_text: [...labelText, ...f.percentLines].join("\n"),
       // приём и таблица в несвязанных единицах (капли и мл без соотношения на этикетке): превышение — «возможно» (D01)
       ...(f.doseUnverified ? { dose_unverified: f.doseUnverified } : {}),
+      // разный приём для взрослых и детей — дозы по каждой группе (D05/D06); правка поля «приёмов в сутки» — для наибольшего
+      ...(regimensFor(f) ? { regimens: regimensFor(f) } : {}),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
       facts: f.facts };
   }
@@ -236,9 +257,10 @@
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
     doseGuess = !!f.doseUnverified; doseUnverified = f.doseUnverified;
+    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
-      (p.dose_formula ? ` Расчёт: ${p.dose_formula}.` : "") + (f.doseUnverified ? " Единицы приёма и таблицы не связаны — укажите число вручную." : " Проверьте.");
+      (p.dose_formula ? ` Расчёт: ${p.dose_formula}.` : "") + (f.doseUnverified ? " Единицы приёма и таблицы не связаны — укажите число вручную." : " Проверьте.") + groupHint();
     const warn = ex.checks.filter((c) => c.level === "warning");
     // сомнения ИИ — списком в заметном блоке, а не одним абзацем
     const msgs = [...new Set(warn.map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
@@ -334,6 +356,7 @@
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
       rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified,
+      regimens: reviewRegimens, perDayAuto: reviewPerDayAuto,
       percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
 

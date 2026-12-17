@@ -138,6 +138,10 @@ def _handle_analyze(payload: dict) -> dict:
     product.amounts_per_unit = per_unit
     # приём в единицах, не связанных с таблицей (капли и мл без соотношения): превышение — «возможно»
     product.dose_unverified = _text(payload, "dose_unverified") or None
+    regs = payload.get("regimens")
+    if regs is not None and not (isinstance(regs, list) and all(isinstance(r, dict) for r in regs)):
+        raise ValueError("regimens — список объектов {kind, min_age, units_per_day}")
+    product.regimens = regs or None
     report = analyze(product)
     result = to_dict(report)
     result["ocr_text"] = ocr_text

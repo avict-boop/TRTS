@@ -586,8 +586,61 @@ def _table_pct(text: str, name: str):
     cells = row.split("|")
     return any(k < len(cells) and re.search(r"\d", cells[k]) for k in cols)
 
+_GROUP_DOSE = re.compile(r"^(?:over_upper|over_upper_possible|over_upper_sex|child_over|child_over_possible|child_dose_unchecked"
+                         r"|low_content|low_possible|within|no_upper|amount_conflict|group_conflict|child_under3_excluded):")
+
+
+def _regimens(product: Product) -> list[dict]:
+    """Группы приёма для раздельного расчёта: две и больше, среди них дети, у каждой — приёмов в сутки > 0."""
+    out = []
+    for r in product.regimens or []:
+        try:
+            n = float(r.get("units_per_day"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if math.isfinite(n) and n > 0 and r.get("kind") in ("adult", "child"):
+            out.append({**r, "units_per_day": n})
+    return out if len(out) > 1 and any(r["kind"] == "child" for r in out) else []
+
+
 class Analyzer:
     def analyze(self, product: Product) -> Report:
+        """Анализ. Разный приём для взрослых и детей — дозы по каждой группе с её нормами (аудит 17.12, D05/D06):
+        взрослую дозу не сравнивать с детской нормой и наоборот."""
+        regs = _regimens(product) if product.ingredients else []
+        base = (product.audience or detect_audience(product.label_text)) if regs else None
+        if not regs or base["kind"] == "sport":
+            return self._analyze_one(product)
+        keep = {k: base[k] for k in ("sex", "category_conflict") if k in base}
+        runs = []
+        for r in sorted(regs, key=lambda r: (r["kind"] != "adult", -r["units_per_day"])):
+            if r["kind"] == "child":
+                age = float(r.get("min_age") or 3)
+                aud = {"kind": "child", "min_age": age, "age_assumed": bool(r.get("age_assumed")),
+                       "max_age": 18.0 if age >= 14 else 14.0, "evidence": str(r.get("from") or "")[:120], **keep}
+                label = f"Дети с {_fmt(age)} лет"
+            else:
+                aud, label = {"kind": "adult", **keep}, "Взрослые"
+            label += f" ({_fmt(r['units_per_day'])} в сутки)"
+            log.debug("Группа приёма «%s»", label)
+            rep = self._analyze_one(dataclasses.replace(product, regimens=None, audience=aud, units_per_day=r["units_per_day"]))
+            runs.append((label, r, rep))
+        findings, nutrients, seen = [], [], set()
+        for label, _, rep in runs:
+            for f in rep.findings:
+                dose = bool(_GROUP_DOSE.match(f.code))
+                key = (f.code, label if dose else None)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(dataclasses.replace(f, message=f"{label}: {f.message}", group=label) if dose else f)
+            nutrients += [dataclasses.replace(n, group=label) for n in rep.nutrients]
+        main = runs[0][2]
+        return Report(product=main.product, findings=findings, nutrients=nutrients, label_checks=main.label_checks,
+                      regimens=[{"label": label, "kind": r["kind"], "min_age": r.get("min_age"), "units_per_day": r["units_per_day"],
+                                 "from": r.get("from")} for label, r, _ in runs])
+
+    def _analyze_one(self, product: Product) -> Report:
         report = Report(product=product)
         log.debug("Анализ «%s»: %d компонентов, %g приёмов/сут, количества %s; текст этикетки %d символов",
                   product.name, len(product.ingredients), product.units_per_day,

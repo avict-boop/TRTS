@@ -96,6 +96,21 @@ S.dose_volume = async () => ({
     basis: { kind: "per_serving", units: 0.15, evidence: "Содержание в 0,15 мл:" } }),
 });
 
+/** D05/D06: разный приём взрослых и детей — дозы по каждой группе со своими нормами. */
+const GROUP_TEXTS = {
+  iron: "Гаммис Железо. Биологически активная добавка к пище. Пастилка содержит: железо (фумарат железа) 8,5 мг. Рекомендации по применению: взрослым по 2 пастилки в день, детям с 4 лет — по 1 пастилке в день во время еды.",
+  hepalex: "Гепалекс. БАД. Содержание в 1 капсуле: витамин Е 25 мг. Рекомендации: взрослым по 2 капсулы в день. Детям старше 14 лет, беременным и кормящим женщинам — по 1 капсуле в день.",
+  adults14: "БАД. Содержание в 1 капсуле: витамин Е 25 мг. Взрослым и детям старше 14 лет по 1 капсуле 2 раза в день.",
+};
+S.groups = async () => Object.fromEntries(Object.entries(GROUP_TEXTS).map(([k, t]) => {
+  const d = T.dosing(t), p = { ...engine.productFromText(t), units_per_day: d.perDay, label_text: t, ...(d.groups ? { regimens: d.groups } : {}) };
+  const r = engine.analyze(p), single = engine.analyze({ ...p, regimens: null });
+  return [k, { product: p, groups: d.groups || null, verdict: r.verdict, single_verdict: single.verdict,
+    findings: r.findings.map((f) => ({ level: f.level, code: f.code, group: f.group || null })),
+    nutrients: r.nutrients.map((n) => ({ id: n.nutrient_id, daily: n.daily_amount, group: n.group || null })),
+    single_codes: single.findings.filter((f) => f.level === "critical").map((f) => f.code), regimens: r.regimens || null, md: E.toMarkdown(r) }];
+}));
+
 (async () => {
   for (const [k, f] of Object.entries(S)) {
     if (ONLY && !ONLY.has(k)) continue;

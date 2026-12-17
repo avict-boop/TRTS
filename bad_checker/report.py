@@ -110,7 +110,7 @@ def to_markdown(report: Report) -> str:
         out += ["| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|"]
         for n in report.nutrients:
             over = f"**{over_text(n)}**" if over_text(n) else "—"
-            out.append(f"| {n.name} | {dose_text(n)} | {pct_text(n, 'adequate')}% | {'не уст.' if n.upper is None else pct_text(n) + '%'} | {over} |")
+            out.append(f"| {n.name}{f' ({n.group})' if n.group else ''} | {dose_text(n)} | {pct_text(n, 'adequate')}% | {'не уст.' if n.upper is None else pct_text(n) + '%'} | {over} |")
         out.append("")
     out.append("## Результаты проверки\n")
     label_ids = {i["id"] for i in report.label_checks}
@@ -134,6 +134,7 @@ def to_dict(report: Report) -> dict:
         "findings": [f.to_dict() for f in _sorted(report)],
         "label_checks": report.label_checks,
         "disclaimer": DISCLAIMER,
+        **({"regimens": report.regimens} if report.regimens else {}),
     }
 
 

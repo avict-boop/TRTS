@@ -195,9 +195,28 @@
       return out;
     }
 
+    /** Название строки таблицы, перенесённое на несколько строк макета (аудит 17.12, D07):
+     *  «Флаволигнаны» / «(в пересчете   50 мг   100 мг» / «на силибин)» → «Флаволигнаны (в пересчете на силибин) 50 мг 100 мг». */
+    function joinWrappedNames(lines) {
+      const out = [];
+      for (let i = 0; i < lines.length; i++) {
+        const a = lines[i].trim(), b = (lines[i + 1] || "").trim();
+        if (/^[А-ЯЁA-Z][\p{L}\s-]{2,40}$/u.test(a) && b.startsWith("(")) {
+          const closed = /^(\([^()\d]*\))\s+(\d.*)$/u.exec(b), open = /^(\([^()\d]*?)\s+(\d.*)$/u.exec(b);
+          if (closed) { out.push(`${a} ${closed[1]} ${closed[2]}`); i += 1; L(`  перенос названия: «${a}» + «${closed[1]}»`); continue; }
+          if (open) {
+            const c = (lines[i + 2] || "").trim(), close = /^[^()\d:]{1,40}\)$/u.test(c) ? c : null;
+            out.push(`${a} ${open[1]}${close ? " " + close : ")"} ${open[2]}`); i += close ? 2 : 1;
+            L(`  перенос названия: «${a}» + «${open[1]}${close ? " " + close : ""}»`); continue;
+          }
+        }
+        out.push(lines[i]);
+      }
+      return out;
+    }
     function parseCompositionText(text) {
       text = joinHyphenated(String(text));
-      const lines = text.split(/\r?\n/).map((l) => l.replace(headSticky, ""));
+      const lines = joinWrappedNames(text.split(/\r?\n/)).map((l) => l.replace(headSticky, ""));
       const result = [];
       // раздел этикетки: 0 — перечень «Состав», дальше — таблицы содержания (см. Ingredient.block в models.py)
       let block = 0;
@@ -823,7 +842,48 @@
       return null;
     }
 
+    const GROUP_DOSE = /^(?:over_upper|over_upper_possible|over_upper_sex|child_over|child_over_possible|child_dose_unchecked|low_content|low_possible|within|no_upper|amount_conflict|group_conflict|child_under3_excluded):/;
+    /** Группы приёма для раздельного расчёта: две и больше, среди них дети, у каждой — приёмов в сутки > 0. */
+    function regimensOf(product) {
+      const out = (Array.isArray(product.regimens) ? product.regimens : [])
+        .filter((r) => r && (r.kind === "adult" || r.kind === "child") && Number.isFinite(+r.units_per_day) && +r.units_per_day > 0)
+        .map((r) => ({ ...r, units_per_day: +r.units_per_day }));
+      return out.length > 1 && out.some((r) => r.kind === "child") ? out : [];
+    }
+    /** Анализ. Разный приём для взрослых и детей — дозы по каждой группе с её нормами (аудит 17.12, D05/D06):
+     *  взрослую дозу не сравнивать с детской нормой и наоборот. Как Analyzer.analyze в analyzer.py. */
     function analyze(product) {
+      const regs = (product.ingredients || []).length ? regimensOf(product) : [];
+      const base = regs.length ? product.audience || detectAudience(product.label_text) : null;
+      if (!regs.length || base.kind === "sport") return analyzeOne(product);
+      const keep = Object.fromEntries(["sex", "category_conflict"].filter((k) => k in base).map((k) => [k, base[k]]));
+      const runs = [...regs].sort((a, b) => (a.kind !== "adult") - (b.kind !== "adult") || b.units_per_day - a.units_per_day).map((r) => {
+        let aud, label;
+        if (r.kind === "child") {
+          const age = +(r.min_age || 3);
+          aud = { kind: "child", min_age: age, age_assumed: !!r.age_assumed, max_age: age >= 14 ? 18 : 14, evidence: String(r.from || "").slice(0, 120), ...keep };
+          label = `Дети с ${fmt(age)} лет`;
+        } else { aud = { kind: "adult", ...keep }; label = "Взрослые"; }
+        label += ` (${fmt(r.units_per_day)} в сутки)`;
+        log(`Группа приёма «${label}»`);
+        return { label, r, rep: analyzeOne({ ...product, regimens: null, audience: aud, units_per_day: r.units_per_day }) };
+      });
+      const findings = [], nutrients = [], seen = new Set();
+      for (const { label, rep } of runs) {
+        for (const f of rep.findings) {
+          const dose = GROUP_DOSE.test(f.code), key = `${f.code}\u0000${dose ? label : ""}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          findings.push(dose ? { ...f, message: `${label}: ${f.message}`, group: label } : f);
+        }
+        nutrients.push(...rep.nutrients.map((n) => ({ ...n, group: label })));
+      }
+      const main = runs[0].rep;
+      const out = buildReport({ name: main.product, ingredients: main.ingredients }, findings, nutrients, main.label_checks);
+      out.regimens = runs.map(({ label, r }) => ({ label, kind: r.kind, min_age: r.min_age ?? null, units_per_day: r.units_per_day, from: r.from ?? null }));
+      return out;
+    }
+    function analyzeOne(product) {
       const p = { name: "Без названия", ingredients: [], units_per_day: 1, amounts_per_unit: true,
         unit_name: "порция", label_text: "", ...product };
       const findings = [], nutrientsOut = [], labelOut = [];
@@ -2119,7 +2179,7 @@
     if (r.nutrients.length) {
       out.push("| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|");
       for (const n of r.nutrients)
-        out.push(`| ${n.name} | ${doseText(n)} | ${pctText(n, "adequate")}% | ${n.upper == null ? "не уст." : pctText(n) + "%"} | ` +
+        out.push(`| ${n.name}${n.group ? ` (${n.group})` : ""} | ${doseText(n)} | ${pctText(n, "adequate")}% | ${n.upper == null ? "не уст." : pctText(n) + "%"} | ` +
           `${overState(n) ? "**" + overText(n) + "**" : "—"} |`);
       out.push("");
     }

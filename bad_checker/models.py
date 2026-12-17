@@ -58,6 +58,9 @@ class Product:
     facts: Optional[dict] = None
     # Суточная доза не подтверждена (приём и таблица в несвязанных единицах): причина; превышение — «возможно»
     dose_unverified: Optional[str] = None
+    # Приём по группам: [{"kind": "adult"|"child", "min_age": …, "units_per_day": …, "from": "…"}]; два и больше
+    # (есть дети) — дозы считаются отдельно для каждой группы по её нормам (аудит 17.12, D05/D06)
+    regimens: Optional[list] = None
 
 
 @dataclass
@@ -67,10 +70,13 @@ class Finding:
     message: str
     ingredient: Optional[str] = None
     basis: Optional[str] = None
+    group: Optional[str] = None           # для какой группы приёма (если их несколько): «Дети с 4 лет (1 в сутки)»
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["level"] = self.level.value
+        if d["group"] is None:
+            del d["group"]
         return d
 
 
@@ -90,6 +96,7 @@ class NutrientResult:
     limit_note: Optional[str] = None      # чей предел применён, если не ВДУ взрослых: «детям 7–10 лет (девочки), 100% потребности»
     # потребность — диапазоном (детям 11–14 лет фолаты 300–350 мкг): adequate — нижняя граница, adequate_max — верхняя
     adequate_max: Optional[float] = None
+    group: Optional[str] = None           # группа приёма, если их несколько
 
     @property
     def low(self) -> float:
@@ -126,6 +133,8 @@ class NutrientResult:
         d["ratio_adequate"] = round(self.ratio_adequate, 2)
         d["daily_min"] = self.low
         d["ratio_upper_min"] = round(self.ratio_upper_min, 2)
+        if d["group"] is None:
+            del d["group"]
         return d
 
 
@@ -169,6 +178,8 @@ class Report:
     nutrients: list[NutrientResult] = field(default_factory=list)
     # проверка этикетки по списку требований (labelcheck.py)
     label_checks: list[dict] = field(default_factory=list)
+    # группы приёма, если дозы считались по каждой отдельно
+    regimens: list[dict] = field(default_factory=list)
 
     @property
     def verdict(self) -> str:
