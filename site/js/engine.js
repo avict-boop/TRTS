@@ -129,12 +129,29 @@
     return m ? parseFloat(m[1].replace(",", ".")) : null;
   }
 
+  // ячейка таблицы о норме, а не название: «АУП не установлен», «% от АУП**» (аудит 17.12, D04)
+  const NORM_CELL = /^\s*(?:\d+(?:[.,]\d+)?\s*%\s*)?(?:от\s+)?(?:ауп|русп|нфп|рсп|вду)(?:\s+не\s+(?:установлен|определ)\S*)?[\s*]*$/iu;
+  const INCL_TAIL = /,\s*в\s+(?:том\s+числе|т\.\s?ч\.?)\s*:?\s*(?:\||\d)/iu;
+  /** Текст без переносов склеен в одну строку: в название попал хвост предыдущей ячейки — «52². Другие омега-3» → «Другие омега-3». */
+  function lastSentence(name) {
+    let depth = 0, cut = -1;
+    for (let i = 0; i < name.length; i++) {
+      const ch = name[i];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+      else if (ch === "." && depth === 0 && !/(?:^|[^\p{L}])\p{L}$/u.test(name.slice(0, i))) {
+        const m = /^\s+(?=[А-ЯЁA-Z])/u.exec(name.slice(i + 1));
+        if (m) cut = i + 1 + m[0].length;
+      }
+    }
+    return cut > 0 && name.length - cut >= 3 ? name.slice(cut) : name;
+  }
   function cleanName(name) {
     if (name.includes("|")) {
-      const cells = name.split("|").filter((c) => strip(c, " \t*%.,;:_-"));
+      const cells = name.split("|").filter((c) => strip(c, " \t*%.,;:_-") && !NORM_CELL.test(c));
       name = cells.length ? cells[cells.length - 1] : "";
     }
-    name = name.replace(/\|/g, " ").replace(NAME_JUNK_LEAD, "").replace(NAME_JUNK_TAIL, "").replace(NAME_LONE_DIGIT, "");
+    name = lastSentence(name.replace(/\|/g, " ")).replace(NAME_JUNK_LEAD, "").replace(NAME_JUNK_TAIL, "").replace(NAME_LONE_DIGIT, "");
     return name.replace(/\s+/g, " ").trim();
   }
   const joinHyphenated = (t) => t.replace(/([а-яёa-z])[-‐]\s*\n\s*(?=[а-яёa-z])/gu, "$1");
@@ -154,6 +171,8 @@
         «сахар, подсластитель E955, витамин C — 60 мг» → три компонента. */
     function listWithLastAmount(part) {
       const amounts = splitTopLevel(part).map((x) => AMOUNT_RE.test(normalizeAmounts(x)));
+      // «ПНЖК Омега-3, в том числе | 320 мг» — итоговая строка таблицы, а не перечень (аудит 17.12, D08)
+      if (INCL_TAIL.test(part)) return false;
       return amounts.length > 1 && amounts.filter(Boolean).length <= 1 && !amounts.slice(0, -1).some(Boolean);
     }
     function splitTopLevel(text) {
@@ -176,7 +195,7 @@
         const ing = parseIngredient(segment);
         if (!ing) return [];
         ing.name = cleanName(ing.name) || ing.name;
-        if (!strip(ing.name, " \t.;,|*")) return [];
+        if (!strip(ing.name, " \t.;,|*") || NORM_CELL.test(ing.name.replace(/\|/g, " "))) return [];
         ing.label_pct = matches.length ? pctAfter(segment, matches[0].index + matches[0][0].length) : null;
         return [ing];
       }
@@ -214,9 +233,12 @@
       }
       return out;
     }
+    const PORTION_HEAD = /^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:капел|капл|мл(?![а-я])|таблет|капсул|саше|пакет|порци|драже|пастил|ложк|мерн|ед(?![а-я]))[^:\d]*(?:\(\s*\d+(?:[.,]\d+)?\s*\S+\s*\))?[^:\d]*$/iu;
     function parseCompositionText(text) {
       text = joinHyphenated(String(text));
-      const lines = joinWrappedNames(text.split(/\r?\n/)).map((l) => l.replace(headSticky, ""));
+      const orig = joinWrappedNames(text.split(/\r?\n/)), lines = orig.map((l) => l.replace(headSticky, ""));
+      // «Состав 8 капель (2 мл)» — заголовок таблицы на порцию (аудит 17.12, D04), а не компонент
+      const portionHead = (k) => PORTION_HEAD.test(orig[k]);
       const result = [];
       // раздел этикетки: 0 — перечень «Состав», дальше — таблицы содержания (см. Ingredient.block в models.py)
       let block = 0;
@@ -230,7 +252,8 @@
         // Делим по «;» и по запятым вне скобок (не «1,5»): OCR часто путает «;» и «,»
         for (const part of region.split(/;|,(?!\d)(?![^();]*\))/u)) push(splitSegment(part));
         newBlock();                               // строки после перечня — таблица содержания: другой раздел
-        for (const line of rest) {
+        for (const [r, line] of rest.entries()) {
+          if (portionHead(end + 1 + r)) { newBlock(); continue; }
           if (contentHead.test(line)) newBlock();
           for (const ing of splitSegment(line)) {
             if (ing.amount != null) push([ing]);
@@ -239,7 +262,8 @@
         }
       } else {
         L(`Состав построчно: ${lines.length} строк`);
-        for (let line of lines) {
+        for (let [k, line] of lines.entries()) {
+          if (portionHead(k)) { newBlock(); L(`  заголовок таблицы на порцию: «${orig[k].trim().slice(0, 60)}»`); continue; }
           if (contentHead.test(line)) {
             newBlock();                           // таблица содержания — другой раздел этикетки
             if (!AMOUNT_RE.test(normalizeAmounts(line))) continue;
@@ -669,7 +693,10 @@
     const isElemental = (ing) => { const t = nameText(ing); return rules.elemental_markers.some((m) => t.includes(m)); };
     // строка — уточнение предыдущей; итоговая строка «всего/итого»; вода в названии соли; витамин E в МЕ
     const CHILD_LEAD = /^(?:\(|(?:в т\.?\s?ч\.?|в том числе|в пересчете на|из них|из которых|including|of which|incl\.)(?![а-яa-z]))/u;
-    const TOTAL_RE = /(?<![а-яa-z])(всего|итого|общее содержание|суммарно|в сумме|total)(?![а-яa-z])/u;
+    const TOTAL_RE = /(?<![а-яa-z])(всего|итого|общ(?:ее|ая|ий|ие|их)|суммарно|в сумме|total)(?![а-яa-z])|(?:,|\s)\s*в\s+(?:том\s+числе|т\.\s?ч\.?)\s*:?\s*$/u;
+    // «Другие омега-3 жирные кислоты 121 мг» — часть итога группы (ЭПК + ДГК + другие), а не ещё одна омега-3 (аудит 17.12, D08)
+    const OTHER_RE = /^[\s–—-]*(?:другие|прочие|остальные|иные|other|remaining)(?![а-яa-z])/u;
+    const isOther = (ing, n) => OTHER_RE.test(normalize(ing.name)) && GROUP_SUMS.some(([g]) => g.id === n.id && (g.members || []).length);
     const M_H2O = 18.015;
     const HYDRATE_RE = new RegExp(
       "(?<![а-яa-z])(моно|ди|три|тетра|пента|гекса|гепта|окта|нона|дека|mono|di|tri|tetra|penta|hexa|hepta|octa|nona|deca)-?(?:гидрат|hydrat)" +
@@ -757,6 +784,19 @@
     /** Строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «(куркуминоиды 475 мг)», «в т.ч. магний 80 мг».
         «Магний (as magnesium bisglycinate) 100 мг» — не уточнение, а сам источник. */
     const childRow = (ing) => CHILD_LEAD.test(normalize(ing.name));
+    /** Доля вещества, указанная на этикетке у носителя (аудит 17.12, D03): «Эвкалиптовое масло (лимонен 12,15%) 269 мг»
+     *  — в масле 269 мг лимонена 12,15%, т. е. 32,68 мг. Сама строка — не это вещество (иначе % — это % АУП или доля в смеси). */
+    const DECLARED_SHARE = /\(\s*([^()%\d][^()%]*?)\s*[-–—:]?\s*(\d{1,2}(?:[.,]\d+)?)\s*%\s*\)/gu;
+    function declaredShare(n, ing) {
+      if (!(ing.unit in MASS)) return null;
+      const outer = outerName(ing.name);
+      if (!outer || findNutrient(outer)?.id === n.id) return null;
+      for (const m of normalize(ing.name).matchAll(DECLARED_SHARE)) {
+        const p = parseFloat(m[2].replace(",", "."));
+        if (p > 0 && p < 100 && findNutrient(m[1])?.id === n.id) return p / 100;
+      }
+      return null;
+    }
     /** Один источник вещества: количество на приём [от, до] с учётом доли в соли и МЕ витамина E. */
     function source(i, ing, n, v) {
       const s = ing.unit in MASS ? saltInfo(n, ing) : null;     // доля соли — только для массы, не для МЕ
@@ -767,8 +807,10 @@
         const k = VIT_E_SYNTH.test(t) ? [VIT_E_IU[0], VIT_E_IU[0]] : VIT_E_NATURAL.test(t) ? [VIT_E_IU[1], VIT_E_IU[1]] : VIT_E_IU;
         lo = ing.amount * k[0]; hi = ing.amount * k[1];
       }
+      const share = s ? null : declaredShare(n, ing);
+      if (share != null) { lo = v * share; hi = lo; }
       const total = TOTAL_RE.test(normalize(ing.name));
-      return { i, ing, n, v, salt: s, lo, hi, role: total ? "total" : "count", pair: null, parents: [],
+      return { i, ing, n, v, salt: s, share, lo, hi, role: total ? "total" : isOther(ing, n) ? "other" : "count", pair: null, parents: [],
         label: ing.name.replace(/^[ (]+|[ (]+$/g, ""), block: ing.block || 0, secondary: false };
     }
     /** Источники каждого вещества и роли строк: count / parent / part / total (см. _sources в analyzer.py). */
@@ -946,9 +988,11 @@
         limitUnsupportedAge(findings, nutrientsOut, aud);
         reportPctBasis(add);
         checkFullText(p, add, findings);
+        checkScopeDoses(p, add);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
         else add("warning", "label_missing", "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам");   // итог без маркировки — не «соответствует»
       }
+      unconfirmedByPct(findings);
       if (p.dose_unverified) unverifiedDose(findings, p.dose_unverified);
       const rep = buildReport(p, findings, nutrientsOut, labelOut);
       log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +
@@ -956,6 +1000,19 @@
       return rep;
     }
 
+    /** Количество расходится с % на этикетке (amount_check): вывод «в пределах нормы» по этому числу не делается —
+     *  доза не подтверждена, пока число не сверено с фото (аудит 17.12, D09). Превышение остаётся нарушением. */
+    function unconfirmedByPct(findings) {
+      const ids = new Set(findings.filter((f) => f.code.startsWith("amount_check:")).map((f) => f.code.slice("amount_check:".length)));
+      if (!ids.size) return;
+      for (const f of findings) {
+        const m = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
+        if (!m || !ids.has(m[2])) continue;
+        f.level = "info"; f.code = `dose_unconfirmed:${m[2]}`;
+        f.message = `Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. По прочитанному числу: ${f.message}`;
+        log(`Доза ${m[2]} не подтверждена: количество расходится с % на этикетке`);
+      }
+    }
     /** Суточная доза не подтверждена (приём и таблица в несвязанных единицах — капли и мл без соотношения на этикетке):
      *  превышение по такой дозе — «возможно», а не нарушение (аудит 17.12, D01). */
     function unverifiedDose(findings, why) {
@@ -1298,15 +1355,22 @@
             `«${ing.name}»: ${ing.label_pct}% на этикетке посчитаны от массы соли (${fmt(ing.amount)} ${ing.unit}), ` +
             `а не от количества вещества «${n.name}» (${amountRange(loV, hiV, n.unit, true)}). % нужно пересчитать`,
             { ingredient: ing.name, basis: SALT_BASIS });
-        else if (dev > OCR_CHECK_TOLERANCE)
+        else if (dev > OCR_CHECK_TOLERANCE) {
+          // то же число у другой строки раздела — возможно, прочитана соседняя строка (аудит 17.12, D09: таурин 100 мг — это аргинин)
+          const all = p.ingredients || [], at = all.indexOf(ing);
+          const twin = all.map((o, j) => [o, Math.abs(j - at)]).filter(([o]) => o !== ing && o.amount === ing.amount && o.unit === ing.unit &&
+            (o.block || 0) === (ing.block || 0) && findNutrient(o.name)?.id !== n.id).sort((a, b) => a[1] - b[1]).map(([o]) => o)[0];
           add("warning", `amount_check:${n.id}`,
             `«${ing.name}»: распознано ${fmt(ing.amount)} ${ing.unit}, но указанные рядом ${ing.label_pct}% АУП ` +
-            `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст`, { ingredient: ing.name });
+            `соответствуют ≈${fmt(expected)} ${n.unit}. Проверьте число на фото и исправьте текст` +
+            (twin ? `; такое же число у строки «${twin.name}» — возможно, прочитана соседняя строка` : ""), { ingredient: ing.name });
+        }
         else if (loV === hiV) checkLabelPct(n, ing, loV, legal, other, add);
       } else if (ing.label_pct === 0 && legal.length && loV === hiV && loV > 0) checkLabelPct(n, ing, loV, legal, other, add);   // «0%» у ненулевого количества
       if (e.role === "parent") { if (e.salt) checkSaltPair(n, e, add); log("  масса соли — в сумму идёт указанный пересчёт"); }
       else if (e.role === "part") log(`  часть строки «${e.pair.ing.name}» — уже входит в неё`);
       else if (e.role === "total") log("  итоговая строка — сверяется с суммой, а не прибавляется");
+      else if (e.role === "other") log("  «другие» — часть итога группы вместе с её веществами, к самому веществу не прибавляется");
     }
     /** От чего считать «% от суточной потребности» на этикетке БАД (ТР ТС 022, ст. 4.9, п. 9–10) — как _pct_refs в analyzer.py. */
     function pctRefs(n, aud) {
@@ -1465,7 +1529,8 @@
         // берётся раздел с наибольшей суммой; строка-итог группы («Метионин + цистин 2 г») — это own, не часть
         const byBlock = new Map();
         for (const ing of p.ingredients)
-          if (ing.amount != null && ing.unit in MASS && groupMember(ing.name) === g && !findNutrient(ing.name)) {
+          if (ing.amount != null && ing.unit in MASS && (groupMember(ing.name) === g && !findNutrient(ing.name) ||
+              findNutrient(ing.name)?.id === g.id && isOther(ing, nutrientById.get(g.id)))) {
             const v = (ing.amount * MASS[ing.unit]) / MASS[unit] * k, b = ing.block || "";
             if (!byBlock.has(b)) byBlock.set(b, []);
             byBlock.get(b).push([ing.name, v, v]);
@@ -1644,6 +1709,38 @@
           `${n.name}: ${amountStr} — ${pctRange(res)}% адекватного уровня (<15%); ` +
           "заявлять продукт «источником» этого вещества нельзя",
           { ingredient: ing.name, basis: "ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)" });
+    }
+    /** Вещества, названные в области применения («источника ментола и лимонена»), должны иметь количество в составе:
+     *  иначе доза не проверена — обычно таблица содержания не распознана (аудит 17.12, D04). */
+    const SCOPE_RE = /(?:област\S*\s+применения|в\s+качестве)[^.;]{0,120}?(?<![а-я])источник\S*\s+([^.;:]{3,200})/u;
+    function scopeNutrients(label) {
+      const m = SCOPE_RE.exec(normalize(label).replace(/\s+/g, " "));
+      if (!m) return [];
+      const list = m[1].split(/\s+(?:содержащ|в\s+виде|для\s|при\s|с\s+целью|в\s+составе)/u)[0];
+      const out = new Map();
+      for (let piece of list.split(/,|\s+и\s+|\s+а\s+также\s+/u)) {
+        piece = piece.replace(/^\s*(?:дополнительн\S*|натуральн\S*|растительн\S*)\s+/u, "").trim();
+        if (piece.length < 3 || piece.length > 40) continue;
+        const n = findNutrient(piece);
+        if (n && !out.has(n.id)) out.set(n.id, { n, piece });
+      }
+      return [...out.values()];
+    }
+    function checkScopeDoses(p, add) {
+      if (!p.label_text) return;
+      const have = new Set();
+      for (const ing of p.ingredients || []) {
+        if (ing.amount == null) continue;
+        const n = findNutrient(ing.name);
+        if (n) have.add(n.id);
+      }
+      for (const { n, piece } of scopeNutrients(p.label_text)) {
+        if (have.has(n.id)) continue;
+        log(`Область применения называет «${piece}» (${n.id}), а количества в составе нет`);
+        add("warning", `scope_no_dose:${n.id}`,
+          `В области применения указано «источника ${piece}», но количество вещества «${n.name}» в составе не найдено — доза не проверена. ` +
+          "Проверьте, распознана ли таблица содержания, и укажите количество");
+      }
     }
     function checkFullText(p, add, findings) {
       if (!p.label_text) return;

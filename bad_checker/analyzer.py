@@ -408,7 +408,15 @@ def is_elemental(ing: Ingredient) -> bool:
 # строка — уточнение предыдущей: «(в пересчете на магний 80 мг)», «в т.ч. магний 80 мг», «из них …»
 _CHILD_LEAD = re.compile(r"^(?:\(|(?:в т\.?\s?ч\.?|в том числе|в пересчете на|из них|из которых|including|of which|incl\.)(?![а-яa-z]))")
 # итоговая строка: сверяется с суммой, а не прибавляется к ней
-_TOTAL_RE = re.compile(r"(?<![а-яa-z])(всего|итого|общее содержание|суммарно|в сумме|total)(?![а-яa-z])")
+_TOTAL_RE = re.compile(r"(?<![а-яa-z])(всего|итого|общ(?:ее|ая|ий|ие|их)|суммарно|в сумме|total)(?![а-яa-z])"
+                       r"|(?:,|\s)\s*в\s+(?:том\s+числе|т\.\s?ч\.?)\s*:?\s*$")
+# «Другие омега-3 жирные кислоты 121 мг» — часть итога группы (ЭПК + ДГК + другие), а не ещё одна омега-3 (аудит 17.12, D08)
+_OTHER_RE = re.compile(r"^[\s–—-]*(?:другие|прочие|остальные|иные|other|remaining)(?![а-яa-z])")
+
+
+def _is_other(ing: Ingredient, n: dict) -> bool:
+    return bool(_OTHER_RE.search(normalize(ing.name))) and any(
+        g["id"] == n["id"] and g.get("members") for g in load_db("special").get("group_sums", []))
 M_H2O = 18.015
 _HYDRATE_RE = re.compile(
     r"(?<![а-яa-z])(моно|ди|три|тетра|пента|гекса|гепта|окта|нона|дека|mono|di|tri|tetra|penta|hexa|hepta|octa|nona|deca)-?(?:гидрат|hydrat)"
@@ -471,6 +479,44 @@ def _also_fraction(s: dict, a: dict, ing: Ingredient) -> list:
         return a["fraction"]
     r = a["fraction"][1] / s["fraction"][1]
     return [round(f[0] * r, 4), round(f[1] * r, 4)]
+
+
+_SCOPE_RE = re.compile(r"(?:област\S*\s+применения|в\s+качестве)[^.;]{0,120}?(?<![а-я])источник\S*\s+([^.;:]{3,200})")
+
+
+def _scope_nutrients(label: str) -> list[tuple[dict, str]]:
+    """Нормируемые вещества, названные в области применения: «…источника ментола и лимонена» → ментол, лимонен."""
+    m = _SCOPE_RE.search(re.sub(r"\s+", " ", normalize(label)))
+    if not m:
+        return []
+    lst = re.split(r"\s+(?:содержащ|в\s+виде|для\s|при\s|с\s+целью|в\s+составе)", m.group(1))[0]
+    out: dict[str, tuple[dict, str]] = {}
+    for piece in re.split(r",|\s+и\s+|\s+а\s+также\s+", lst):
+        piece = re.sub(r"^\s*(?:дополнительн\S*|натуральн\S*|растительн\S*)\s+", "", piece).strip()
+        if not 3 <= len(piece) <= 40:
+            continue
+        n = find_nutrient(piece)
+        if n and n["id"] not in out:
+            out[n["id"]] = (n, piece)
+    return list(out.values())
+
+
+# Доля вещества, указанная у носителя (аудит 17.12, D03): «Эвкалиптовое масло (лимонен 12,15%) 269 мг» — 32,68 мг лимонена
+_DECLARED_SHARE_RE = re.compile(r"\(\s*([^()%\d][^()%]*?)\s*[-–—:]?\s*(\d{1,2}(?:[.,]\d+)?)\s*%\s*\)")
+
+
+def _declared_share(n: dict, ing: Ingredient) -> float | None:
+    """Доля вещества n в строке-носителе; сама строка — не это вещество (как declaredShare в engine.js)."""
+    if ing.unit not in MASS_FACTORS:
+        return None
+    outer = outer_name(ing.name)
+    if not outer or (find_nutrient(outer) or {}).get("id") == n["id"]:
+        return None
+    for m in _DECLARED_SHARE_RE.finditer(normalize(ing.name)):
+        p = float(m.group(2).replace(",", "."))
+        if 0 < p < 100 and (find_nutrient(m.group(1)) or {}).get("id") == n["id"]:
+            return p / 100
+    return None
 
 
 def salt_info(nutrient: dict, ing: Ingredient) -> dict | None:
@@ -719,6 +765,8 @@ class Analyzer:
         self._report_pct_basis(report)
 
         self._check_full_text(product, report)
+        self._check_scope_doses(product, report)
+        self._unconfirmed_by_pct(report)
         if product.dose_unverified:
             self._unverified_dose(report, product.dose_unverified)
         if product.label_text:
@@ -731,6 +779,22 @@ class Analyzer:
                   report.count(Level.CRITICAL), report.count(Level.WARNING), report.count(Level.INFO),
                   report.count(Level.OK))
         return report
+
+    @staticmethod
+    def _unconfirmed_by_pct(report: Report) -> None:
+        """Количество расходится с % на этикетке: «в пределах нормы» по нему не выводится (аудит 17.12, D09; как unconfirmedByPct)."""
+        ids = {f.code.split(":", 1)[1] for f in report.findings if f.code.startswith("amount_check:")}
+        if not ids:
+            return
+        for f in report.findings:
+            m = re.match(r"^(within|low|low_possible|no_upper):(.+)$", f.code)
+            if not m or m.group(2) not in ids:
+                continue
+            f.level = Level.INFO
+            f.code = f"dose_unconfirmed:{m.group(2)}"
+            f.message = ("Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. "
+                         f"По прочитанному числу: {f.message}")
+            log.debug("Доза %s не подтверждена: количество расходится с %% на этикетке", m.group(2))
 
     @staticmethod
     def _unverified_dose(report: Report, why: str) -> None:
@@ -779,8 +843,12 @@ class Analyzer:
             k = ((VIT_E_IU[0], VIT_E_IU[0]) if _VIT_E_SYNTH.search(t) else
                  (VIT_E_IU[1], VIT_E_IU[1]) if _VIT_E_NATURAL.search(t) else VIT_E_IU)
             lo, hi = ing.amount * k[0], ing.amount * k[1]
+        share = None if s else _declared_share(n, ing)
+        if share is not None:
+            lo = hi = v * share
         total = bool(_TOTAL_RE.search(normalize(ing.name)))
-        return {"i": i, "ing": ing, "n": n, "v": v, "salt": s, "lo": lo, "hi": hi, "role": "total" if total else "count",
+        return {"i": i, "ing": ing, "n": n, "v": v, "salt": s, "share": share, "lo": lo, "hi": hi,
+                "role": "total" if total else "other" if _is_other(ing, n) else "count",
                 "pair": None, "parents": [], "label": ing.name.strip(" ("), "block": ing.block, "secondary": False}
 
     def _sources(self, ings: list[Ingredient]) -> dict:
@@ -1011,8 +1079,9 @@ class Analyzer:
             # берётся раздел с наибольшей суммой; строка-итог группы («Метионин + цистин 2 г») — это own, не часть
             by_block: dict = {}
             for ing in product.ingredients:
-                if (ing.amount is not None and ing.unit in MASS_FACTORS and _group_member(ing.name) is g
-                        and not find_nutrient(ing.name)):
+                if ing.amount is not None and ing.unit in MASS_FACTORS and (
+                        _group_member(ing.name) is g and not find_nutrient(ing.name)
+                        or (find_nutrient(ing.name) or {}).get("id") == g["id"] and _is_other(ing, find_nutrient(ing.name))):
                     v = ing.amount * MASS_FACTORS[ing.unit] / MASS_FACTORS[unit] * k
                     by_block.setdefault(ing.block or "", []).append((ing.name, v, v))
             if by_block:
@@ -1564,10 +1633,17 @@ class Analyzer:
                     f"а не от количества вещества «{nutrient['name']}» ({amount_range(lo_v, hi_v, nutrient['unit'], True)}). % нужно пересчитать",
                     ingredient=ing.name, basis=SALT_BASIS))
             elif dev > OCR_CHECK_TOLERANCE:
+                # то же число у другой строки раздела — возможно, прочитана соседняя строка (аудит 17.12, D09)
+                at = next((j for j, o in enumerate(product.ingredients) if o is ing), -1)
+                twins = [(abs(j - at), o) for j, o in enumerate(product.ingredients)
+                         if o is not ing and o.amount == ing.amount and o.unit == ing.unit and (o.block or 0) == (ing.block or 0)
+                         and (find_nutrient(o.name) or {}).get("id") != nutrient["id"]]
+                twin = min(twins, key=lambda x: x[0])[1] if twins else None
                 report.findings.append(Finding(
                     Level.WARNING, f"amount_check:{nutrient['id']}",
                     f"«{ing.name}»: распознано {_fmt(ing.amount)} {ing.unit}, но указанные рядом {ing.label_pct:g}% АУП "
-                    f"соответствуют ≈{_fmt(expected)} {nutrient['unit']}. Проверьте число на фото и исправьте текст",
+                    f"соответствуют ≈{_fmt(expected)} {nutrient['unit']}. Проверьте число на фото и исправьте текст"
+                    + (f"; такое же число у строки «{twin.name}» — возможно, прочитана соседняя строка" if twin else ""),
                     ingredient=ing.name))
             elif lo_v == hi_v:
                 self._check_label_pct(nutrient, ing, lo_v, legal, other, report)
@@ -1581,6 +1657,8 @@ class Analyzer:
             log.debug("  часть строки «%s» — уже входит в неё", e["pair"]["ing"].name)
         elif e["role"] == "total":
             log.debug("  итоговая строка — сверяется с суммой, а не прибавляется")
+        elif e["role"] == "other":
+            log.debug("  «другие» — часть итога группы вместе с её веществами, к самому веществу не прибавляется")
 
     # --- формы веществ и детские БАД ------------------------------------------
     def _check_form(self, nutrient, ing, report, aud) -> None:
@@ -1765,6 +1843,21 @@ class Analyzer:
                 f"{nutrient['name']}: {amount_str} — {pct_range(res)}% адекватного уровня (<15%); "
                 f"заявлять продукт «источником» этого вещества нельзя",
                 ingredient=ing.name, basis="ТР ТС 022/2011, ст. 4.10, п. 3, прил. 5 («источник» — не менее 15% суточной потребности)"))
+
+    def _check_scope_doses(self, product: Product, report: Report) -> None:
+        """Вещества из области применения («источника ментола и лимонена») без количества в составе — доза не проверена
+        (аудит 17.12, D04; как checkScopeDoses в engine.js)."""
+        if not product.label_text:
+            return
+        have = {n["id"] for ing in product.ingredients if ing.amount is not None for n in [find_nutrient(ing.name)] if n}
+        for n, piece in _scope_nutrients(product.label_text):
+            if n["id"] in have:
+                continue
+            log.debug("Область применения называет «%s» (%s), а количества в составе нет", piece, n["id"])
+            report.findings.append(Finding(
+                Level.WARNING, f"scope_no_dose:{n['id']}",
+                f"В области применения указано «источника {piece}», но количество вещества «{n['name']}» в составе не найдено — "
+                "доза не проверена. Проверьте, распознана ли таблица содержания, и укажите количество"))
 
     def _check_full_text(self, product: Product, report: Report) -> None:
         """Ищет запрещённые компоненты в тексте этикетки, если их нет в списке состава."""

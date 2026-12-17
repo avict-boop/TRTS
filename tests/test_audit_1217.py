@@ -144,3 +144,67 @@ console.log(JSON.stringify({groups:d.groups,n:r.nutrients.filter(n=>n.nutrient_i
     out = json.loads(subprocess.run(["node", "-e", code, str(ROOT), str(src)], capture_output=True, text=True, check=True).stdout)
     assert sorted((g["kind"], g["units_per_day"]) for g in out["groups"]) == [("adult", 2), ("child", 1)]
     assert sorted(out["n"]) == [[50, "Дети с 14 лет (1 в сутки)"], [100, "Взрослые (2 в сутки)"]]
+
+
+TABLE_CASES = ["oil", "scope_only", "omega_total", "omega_flat", "omega_incl", "omega_general", "neighbour"]
+
+
+def _py_text(js_case, text):
+    from bad_checker.analyzer import analyze
+    from bad_checker.parser import product_from_text
+    from bad_checker.report import to_dict
+    p = product_from_text(text, units_per_day=js_case["units_per_day"])
+    p.amounts_per_unit = js_case["amounts_per_unit"]
+    return p, to_dict(analyze(p))
+
+
+def test_d03_active_share_not_carrier_mass(js):
+    d = js["tables"]["oil"]
+    assert d["nutrients"]["x_лимонен"] == pytest.approx(32.68 + 10.57, abs=0.05)   # 269 × 12,15% + 134 × 7,89%
+    assert d["nutrients"]["menthol"] == pytest.approx(29.7, abs=0.01)                # 72 × 41,25%, не 72
+    codes = {f["code"] for f in d["findings"]}
+    assert not any(c.startswith(("over_upper", "amount_check")) for c in codes)
+    names = [i[0] for i in d["ingredients"]]
+    assert not any("АУП" in n or "капель" in n for n in names)                      # D04: ячейка нормы и заголовок порции — не компоненты
+    assert {b for n, a, b in d["ingredients"] if "лимонен" in n} == {1}              # таблица — отдельный раздел
+
+
+def test_d04_scope_substance_without_amount(js):
+    codes = {f["code"]: f["level"] for f in js["tables"]["scope_only"]["findings"]}
+    assert codes["scope_no_dose:menthol"] == "warning" and codes["scope_no_dose:x_лимонен"] == "warning"
+    assert not any(c.startswith("scope_no_dose") for c in (f["code"] for f in js["tables"]["oil"]["findings"]))
+
+
+@pytest.mark.parametrize("case,omega3", [("omega_total", 0.781), ("omega_flat", 1.05), ("omega_incl", 0.32), ("omega_general", 1.56)])
+def test_d08_total_and_other_rows(js, case, omega3):
+    d = js["tables"][case]
+    assert d["nutrients"]["omega3"] == pytest.approx(omega3)
+    codes = {f["code"] for f in d["findings"]}
+    assert not any(c.startswith(("amount_conflict:omega3", "group_conflict:omega3")) for c in codes)
+
+
+def test_d09_neighbour_row_not_ok(js):
+    f = {x["code"]: x for x in js["tables"]["neighbour"]["findings"]}
+    assert "«Аргинин»" in f["amount_check:taurine"]["message"]
+    assert f["dose_unconfirmed:taurine"]["level"] == "info" and "within:taurine" not in f
+
+
+@pytest.mark.parametrize("case", TABLE_CASES)
+def test_tables_python_parity(js, case):
+    d = js["tables"][case]
+    text = d["text"]
+    p, rep = _py_text(d, text)
+    assert [[i.name, i.amount, i.block or 0] for i in p.ingredients] == d["ingredients"]
+    py_n = {n["nutrient_id"]: n["daily_amount"] for n in rep["nutrients"]}
+    assert py_n.keys() == d["nutrients"].keys()
+    for k, v in d["nutrients"].items():
+        assert py_n[k] == pytest.approx(v), k
+    assert sorted((f["level"], f["code"]) for f in rep["findings"]) == sorted((f["level"], f["code"]) for f in d["findings"])
+
+
+def test_d03_d08_ai_names_keep_share_and_markers(js):
+    d = js["ai_names"]
+    assert d["names"][:3] == ["эвкалиптовое масло (лимонен 12,15%)", "мятное масло (ментол 41,25%)", "Всего омега-3 ПНЖК"]
+    assert d["names"][5].startswith("Другие")
+    assert d["nutrients"]["x_лимонен"] == pytest.approx(32.68, abs=0.01) and d["nutrients"]["menthol"] == pytest.approx(29.7)
+    assert d["nutrients"]["omega3"] == pytest.approx(0.781)

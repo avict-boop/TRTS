@@ -63,7 +63,8 @@ def _to_float(num: str, unit: str = "") -> float:
     m = re.match(r"([\d.]+)[x×х]10\^?(\d+)", num)
     if m:
         return float(m.group(1)) * 10 ** int(m.group(2))
-    return float(num)
+    m = re.match(r"\d*\.?\d*", num)       # как parseFloat в engine.js: «02.05.2024» → 2.05
+    return float(m.group(0)) if m and m.group(0) not in ("", ".") else float("nan")
 
 
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
@@ -119,15 +120,38 @@ _NAME_JUNK_TAIL = re.compile(r"[\s|*'\"‘’“”`~^°•·_\-–—:;,(\[{<!\
 _NAME_LONE_DIGIT = re.compile(r"^\d\s+(?=[A-ZА-ЯЁ])")  # «1 Магний» — рамка таблицы, распознанная как цифра
 
 
+# ячейка таблицы о норме, а не название: «АУП не установлен», «% от АУП**» (аудит 17.12, D04; как NORM_CELL в engine.js)
+_NORM_CELL_RE = re.compile(r"^\s*(?:\d+(?:[.,]\d+)?\s*%\s*)?(?:от\s+)?(?:ауп|русп|нфп|рсп|вду)(?:\s+не\s+(?:установлен|определ)\S*)?[\s*]*$",
+                           re.IGNORECASE)
+
+
+_INCL_TAIL_RE = re.compile(r",\s*в\s+(?:том\s+числе|т\.\s?ч\.?)\s*:?\s*(?:\||\d)", re.IGNORECASE)
+
+
+def _last_sentence(name: str) -> str:
+    """Текст склеен в одну строку: в название попал хвост предыдущей ячейки — «52². Другие омега-3» → «Другие омега-3»."""
+    depth, cut = 0, -1
+    for i, ch in enumerate(name):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif ch == "." and depth == 0 and not re.search(r"(?:^|[^\w])[^\W\d_]$", name[:i]):
+            m = re.match(r"\s+(?=[А-ЯЁA-Z])", name[i + 1:])
+            if m:
+                cut = i + 1 + m.end()
+    return name[cut:] if cut > 0 and len(name) - cut >= 3 else name
+
+
 def clean_name(name: str) -> str:
     """Убрать мусор таблиц и OCR вокруг названия: «| 400% *|| Астаксантин |» → «Астаксантин».
 
     Если есть границы ячеек «|», название — последняя непустая ячейка.
     """
     if "|" in name:
-        cells = [c for c in name.split("|") if c.strip(" \t*%.,;:_-")]
+        cells = [c for c in name.split("|") if c.strip(" \t*%.,;:_-") and not _NORM_CELL_RE.match(c)]
         name = cells[-1] if cells else ""
-    name = _NAME_JUNK_TAIL.sub("", _NAME_JUNK_LEAD.sub("", name.replace("|", " ")))
+    name = _NAME_JUNK_TAIL.sub("", _NAME_JUNK_LEAD.sub("", _last_sentence(name.replace("|", " "))))
     name = _NAME_LONE_DIGIT.sub("", name)
     return re.sub(r"\s+", " ", name).strip()
 
@@ -145,7 +169,7 @@ def split_segment(segment: str) -> list[Ingredient]:
         ing = parse_ingredient(segment)
         if ing:
             ing.name = clean_name(ing.name) or ing.name
-            if not ing.name.strip(" \t.;,|*"):
+            if not ing.name.strip(" \t.;,|*") or _NORM_CELL_RE.match(ing.name.replace("|", " ")):
                 return []
             if matches:
                 ing.label_pct = _pct_after(segment, matches[0].end())
@@ -182,6 +206,8 @@ _LIST_SPLIT_RE = re.compile(r";|,(?!\d)(?![^();]*\))")
 def _list_with_last_amount(part: str) -> bool:
     """Перечень через запятую, где количество (одно) — только у последнего компонента или его нет вовсе:
     «сахар, подсластитель E955, витамин C — 60 мг» → три компонента."""
+    if _INCL_TAIL_RE.search(part):     # «ПНЖК Омега-3, в том числе | 320 мг» — итоговая строка, не перечень (D08)
+        return False
     pieces = split_top_level(part)
     amounts = [bool(AMOUNT_RE.search(normalize_amounts(x))) for x in pieces]
     return len(pieces) > 1 and sum(amounts) <= 1 and not any(amounts[:-1])
@@ -250,7 +276,8 @@ def parse_composition_text(text: str) -> list[Ingredient]:
     * Иначе каждый компонент — отдельная строка или часть строки через «;».
     """
     text = join_hyphenated(text)
-    lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in join_wrapped_names(text.splitlines())]
+    orig = join_wrapped_names(text.splitlines())
+    lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in orig]
     result: list[Ingredient] = []
     block = 0
 
@@ -275,7 +302,10 @@ def parse_composition_text(text: str) -> list[Ingredient]:
         for part in _LIST_SPLIT_RE.split(region):
             add(split_segment(part))
         new_block()                              # строки после перечня — таблица содержания: другой раздел
-        for line in rest:
+        for r, line in enumerate(rest):
+            if _PORTION_HEAD_RE.match(orig[end + 1 + r]):
+                new_block()
+                continue
             if _CONTENT_HEAD_RE.match(line):
                 new_block()
             for ing in split_segment(line):
@@ -286,7 +316,10 @@ def parse_composition_text(text: str) -> list[Ingredient]:
                     break
     else:
         log.debug("Состав построчно: %d строк", len(lines))
-        for line in lines:
+        for k, line in enumerate(lines):
+            if _PORTION_HEAD_RE.match(orig[k]):  # «Состав 8 капель (2 мл)» — заголовок таблицы на порцию, не компонент
+                new_block()
+                continue
             if _CONTENT_HEAD_RE.match(line):
                 new_block()                      # таблица содержания — другой раздел этикетки
                 if not AMOUNT_RE.search(normalize_amounts(line)):
@@ -321,6 +354,10 @@ _RULES = json.loads((Path(__file__).parent / "data" / "rules.json").read_text(en
 _LABEL_SECTION_RE = re.compile(_RULES["label_section"], re.IGNORECASE)
 _COMPOSITION_HEAD_RE = re.compile(_RULES["composition_head"], re.IGNORECASE)
 _CONTENT_HEAD_RE = re.compile(_RULES["content_head"], re.IGNORECASE)
+# «Состав 8 капель (2 мл)» — заголовок таблицы на порцию (аудит 17.12, D04), как PORTION_HEAD в engine.js
+_PORTION_HEAD_RE = re.compile(
+    r"^\s*состав\s+(?:на\s+)?\d+(?:[.,]\d+)?\s*(?:капел|капл|мл(?![а-я])|таблет|капсул|саше|пакет|порци|драже|пастил|ложк|мерн|ед(?![а-я]))"
+    r"[^:\d]*(?:\(\s*\d+(?:[.,]\d+)?\s*\S+\s*\))?[^:\d]*$", re.IGNORECASE)
 _CONTENT_SKIP_RE = re.compile(_RULES["content_skip"], re.IGNORECASE)
 _OCR_FIXES = [(re.compile(f["pattern"], re.IGNORECASE if "i" in f.get("flags", "") else 0), f["replace"], f.get("flags", ""))
               for f in _RULES["ocr_fixes"]]

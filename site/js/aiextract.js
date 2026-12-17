@@ -220,6 +220,23 @@
       note: `количества — на ${basisText}; приём ${show} — ${why}; в поле ${fmtFrac(guess)} — предположение, проверьте`, formula: null };
   }
   /** Анкета → продукт для движка: вещества с количеством, перечень состава, приёмов в сутки, на что указаны количества. */
+  /** Доля вещества у носителя из названия на этикетке (аудит 17.12, D03): ИИ перевёл «Эвкалиптовое масло (лимонен 12,15%)»
+   *  как «эвкалиптовое масло (лимонен)» — без доли правила посчитали бы массу масла (269 мг) как лимонен. */
+  const SHARE_IN_NAME = /\(([^()%\d][^()%]*?\s*[-–—:]?\s*\d{1,2}(?:[.,]\d+)?\s*%)\s*\)/u;
+  // «Всего Омега-3 ПНЖК» → ИИ: «омега-3 ПНЖК»; «Другие омега-3» — часть итога (аудит 17.12, D08): метку строки сохраняем
+  const TOTAL_WORD = /(?<![а-яa-z])(?:всего|итого|общ(?:ее|ая|ий|ие|их)|суммарно|total)(?![а-яa-z])|,\s*в\s+(?:том\s+числе|т\.\s?ч\.?)\s*:?\s*$/iu;
+  const OTHER_WORD = /^[\s–—-]*(?:другие|прочие|остальные|иные|other)(?![а-яa-z])/iu;
+  function keepShare(name, original, log) {
+    const before = name;
+    if (TOTAL_WORD.test(String(original || "")) && !TOTAL_WORD.test(name)) name = `Всего ${name}`;
+    else if (OTHER_WORD.test(String(original || "")) && !OTHER_WORD.test(name)) name = `Другие ${name}`;
+    if (name !== before && log) log.push(`  метка строки из названия на этикетке: «${before}» → «${name}»`);
+    const m = SHARE_IN_NAME.exec(String(original || ""));
+    if (!m || /%/.test(name)) return name;
+    const out = /\([^()]*\)\s*$/u.test(name) ? name.replace(/\([^()]*\)\s*$/u, `(${m[1]})`) : `${name} (${m[1]})`;
+    if (log) log.push(`  доля вещества из названия на этикетке: «${name}» → «${out}»`);
+    return out;
+  }
   function toProduct(data, cfg, engine) {
     const log = [], d = data.dosing || {}, b = data.amount_basis || {};
     const db = doseBasis(data);
@@ -229,7 +246,7 @@
     const ingredients = [];
     for (const a of data.actives || []) {
       const unit = normUnit(a.unit, cfg), amount = a.amount != null && unit ? +a.amount : null;
-      const name = a.name_ru || a.name;
+      const name = keepShare(a.name_ru || a.name, a.name, log);
       const label_pct = a.percent != null && a.percent_basis === "АУП" ? +a.percent : null;
       const n = engine && engine.findNutrient(name) || engine && engine.findNutrient(a.name);
       log.push(`  вещество «${a.name}» → «${name}» ${amount ?? "—"} ${unit || a.unit || ""}${a.alt ? ` (${a.alt})` : ""}` +
@@ -352,5 +369,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, keepShare, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });
