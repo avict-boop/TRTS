@@ -63,7 +63,7 @@
   const LATIN_UNITS = new Set(["mg", "mcg", "µg", "μg", "ug", "g", "iu", "ui", "ie", "i.e.", "cfu", "㎎", "㎍"]);
   const UNIT_RE = Object.keys(UNIT_ALIASES).sort((a, b) => b.length - a.length).map(esc).join("|");
   const AMOUNT_RE = new RegExp(
-    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])` +
+    `(?<num>(?<![\\p{L}\\d.,])\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d+)?|(?<!\\d)\\d+(?:[.,]\\d+)*(?:\\s*[x×х]\\s*10\\^?\\d+)?)\\s*(?<unit>${UNIT_RE})\\.?(?![а-яa-z])` +
     "(?!\\s*/\\s*(?:кг|л|дм|kg|l)(?![а-яa-z])|\\s*/\\s*100\\s*(?:г|мл|g|ml)(?![а-яa-z]))", "iu");   // «2000 мг/кг», «160 мг/л» — концентрация, а не количество
 
   function toFloat(num, unit = "") {
@@ -146,6 +146,20 @@
     }
     return cut > 0 && name.length - cut >= 3 ? name.slice(cut) : name;
   }
+  /** Компонент без количества в склеенном в одну строку тексте: «экстракт токоферола. При употреблении БАД…» —
+   *  компонент — первая фраза, дальше начинается следующий раздел (у строки с количеством — наоборот, lastSentence). */
+  const IN_HEAD_RE = /(?:^|[.!?]\s+)состав(?:\s+[^.:;,]{1,40})?\s*:\s*(?=\S)/iu;
+  function firstSentence(name) {
+    let depth = 0;
+    for (let i = 0; i < name.length; i++) {
+      const ch = name[i];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+      else if (ch === "." && depth === 0 && !/(?:^|[^\p{L}])\p{L}$/u.test(name.slice(0, i)) && /^\s+[А-ЯЁA-Z]/u.test(name.slice(i + 1)))
+        return name.slice(0, i).trim().length >= 3 ? name.slice(0, i) : name;
+    }
+    return name;
+  }
   function cleanName(name) {
     if (name.includes("|")) {
       const cells = name.split("|").filter((c) => strip(c, " \t*%.,;:_-") && !NORM_CELL.test(c));
@@ -193,6 +207,8 @@
     function splitSegment(segment) {
       segment = strip(normalizeAmounts(segment).replace(UNIT_QUALIFIER, "$1"), " \t.;,");
       const matches = [...segment.matchAll(AMOUNT_RE_G)];
+      // без количества: после заголовка «Состав:» внутри фразы («…к пище. Состав: мальтит E965») — компонент, иначе — первая фраза
+      if (!matches.length) { const h = IN_HEAD_RE.exec(segment); segment = h ? segment.slice(h.index + h[0].length) : firstSentence(segment); }
       if (matches.length <= 1) {
         const ing = parseIngredient(segment);
         if (!ing) return [];
@@ -439,6 +455,11 @@
     const text = makeTextTools(rules, log, (s) => !!findNutrient(s));
     const minerals = new Set(rules.minerals);
     const techFunction = pyRe(rules.tech_function.pattern, "i");
+    const ENZYME_ACTIVITY_RE = /(?<![\d.,])(?<!\d\s)\d+(?:[.,\s]\d+)*\s*(?:(?:FCC|LacU|HUT|SKB|FIP)(?![A-Za-z])|(?:ед\.?|единиц[а-яё]*)\s*(?:активност[а-яё]*|акт\.))/u;
+    const ENZYME_MESSAGE = "Активность фермента указана в единицах активности («{match}»): нормы массы к ней не применяются. " +
+      "Сверьте массу и активность фермента в суточной дозе отдельно (с рецептурой и СГР), а также возрастные группы и диапазон приёма";
+    const TOCO_EXTRACT = /(?:экстракт|смес|концентрат)[а-яё]*\s+(?:(?:с\s+)?(?:высоким\s+)?(?:содержани[а-яё]*\s+)?)?токоферол|токоферол[а-яё]*\s+(?:экстракт|смес|концентрат)|(?<![a-zа-я0-9])[eе]\s?-?306(?![0-9])/iu;
+    const TOCO_MESSAGE = "Назначение не указано: {items} — антиокислитель (E306: укажите технологическую функцию) или источник витамина E (укажите количество в суточной дозе). Сверьте с рецептурой и СГР";
     /** Пищевая добавка без количества («красители: оксид железа», «сорбит (Е420, эмульгатор)») — не источник вещества. */
     const ADDITIVE_USE = pyRe(rules.additive_use_pattern, "i");
     const additiveUse = (ing) => ing.amount == null && (techFunction.test(ing.name) || ADDITIVE_USE.test(normalize(`${ing.name} ${ing.raw || ""}`)));
@@ -1001,6 +1022,8 @@
       const add = (level, code, message, extra = {}) =>
         findings.push({ level, code, message, ingredient: extra.ingredient ?? null, basis: extra.basis ?? null });
 
+      const act = ENZYME_ACTIVITY_RE.exec(p.label_text || "");
+      if (act) add("warning", "enzyme_activity", ENZYME_MESSAGE.replace("{match}", act[0].trim()));   // активность фермента — не масса
       if (!p.ingredients.length) add("critical", "no_ingredients", "Состав не распознан или пуст");
       else if (!(p.units_per_day > 0)) add("critical", "bad_dose", "Суточная доза должна быть больше нуля");
       else {
@@ -1044,6 +1067,7 @@
         checkAdditiveSums(p, add);
         limitUnsupportedAge(findings, nutrientsOut, aud);
         reportPctBasis(add);
+        pctGroupColumns(p, findings, add);
         checkFullText(p, add, findings);
         checkScopeDoses(p, add);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
@@ -1215,7 +1239,7 @@
     /** «2000 мг/кг», «0,4 г/кг», «160 мг/л» → мг/кг (литр жидкости приравнивается к килограмму). */
     /** «2000 мг/кг», «0,4 г/кг», «160 мг/л» → [мг, «кг» или «л»]. */
     function concentration(text) {
-      const m = /(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*\/\s*(кг|л)(?![а-яa-z])/u.exec(text);
+      const m = /(?<!\d)(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*\/\s*(кг|л)(?![а-яa-z])/u.exec(text);
       return m ? [parseFloat(m[1].replace(",", ".")) * { мкг: 0.001, мг: 1, г: 1000 }[m[2]], m[3]] : null;
     }
     /** Плотность продукта, кг/л: «плотность 1,20 г/мл» → 1.2 (для пересчёта мг/л в мг/кг). Плотность другого объекта
@@ -1562,6 +1586,24 @@
           `% от суточной потребности на этикетке посчитаны от ${src[used]}. По ТР ТС 022, ст. 4.9, п. 9–10 основание — ` +
           `${need[key]}; правильные значения: ${rows.join("; ")}`, { basis: mm[key] });
       }
+    }
+    // строка таблицы с несколькими колонками % («12,5 мкг (500 МЕ) | 250 | 83 | 83») и заголовок с разными группами
+    const PCT_ROW_RE = /(?<![\d.,])\d+(?:[.,]\d+)?\s*(?:мкг|мг|г|МЕ)(?![а-яёa-z])(?:\s*\([^)|]{0,25}\))?\s*(?:\|\s*\d{1,4}(?:[.,]\d+)?\s*[¹²³⁴⁵⁶⁷⁸⁹*%]*\s*){2,}/giu;
+    const PCT_SPLIT_RE = /для\s+взросл[а-яё]*[^|\n]{0,40}\|[^|\n]{0,65}для\s+дет|для\s+дет[а-яё]*[^|\n]{0,40}\|[^|\n]{0,65}для\s+взросл/iu;
+    const PCT_GROUPS = [/взросл/iu, /(?<![а-яё])дет(?:ей|ям|и|ск)/iu, /беремен|кормящ/iu];
+    /** % суточной потребности для разных групп в разных колонках: программа сверяет одно число на строку — замечания
+     *  о «неверном %» по первой колонке не доказаны; вместо них — сверка каждой колонки со своим основанием. */
+    function pctGroupColumns(p, findings, add) {
+      const t = String(p.label_text || "");
+      const row = [...t.matchAll(PCT_ROW_RE)].find((m) => PCT_GROUPS.filter((re) => re.test(t.slice(Math.max(0, m.index - 500), m.index))).length >= 2);
+      if (!row) return;
+      // отдельные колонки «для взрослых» и «для детей»: детская колонка не сверена — «Проверить»; иначе (беременные, кормящие) — справка
+      const split = PCT_SPLIT_RE.test(t.slice(Math.max(0, row.index - 500), row.index));
+      const moved = findings.filter((f) => /^label_pct_mismatch:|^label_pct_basis$/.test(f.code));
+      for (const f of moved) findings.splice(findings.indexOf(f), 1);
+      add(moved.length || split ? "warning" : "info", "label_pct_groups", `Проценты суточной потребности указаны в нескольких колонках для разных групп («${row[0].replace(/\s+/g, " ").trim()}»): ` +
+        "программа сверяет одно число на строку — сверьте каждую колонку со своим основанием (взрослые — прил. 2 ТР ТС 022, дети, беременные и кормящие — " +
+        "нормы физиологической потребности своей группы)" + (moved.length ? `; замечания о % по первой колонке не выводятся (${moved.length})` : ""));
     }
     /** Масса соли и рядом её пересчёт на вещество: сверить пересчёт с долей вещества в соли. */
     function checkSaltPair(n, e, add) {
@@ -2127,13 +2169,18 @@
         return { status: "ok", evidence: fmtList(named) };
       },
       bav_amounts(item, t, comp, p) {
-        const withAmount = new Set(), without = [];
+        const withAmount = new Set(), without = [], role = [];
         for (const i of p.ingredients) { const n = findNutrient(i.name); if (n && i.amount != null) withAmount.add(n.id); }
         for (const i of p.ingredients) {
           const n = findNutrient(i.name);
-          if (n && i.amount == null && n.min_15 !== false && !withAmount.has(n.id) && !techFunction.test(i.name) && i.role !== "excipient") without.push(n.name);
+          if (!(n && i.amount == null && n.min_15 !== false && !withAmount.has(n.id) && !techFunction.test(i.name)
+            // роль «вспомогательное» от ИИ не заменяет функцию на этикетке: у E306 её надо указать (антиокислитель)
+            && (i.role !== "excipient" || TOCO_EXTRACT.test(i.name)))) continue;
+          // экстракт токоферолов (E306) без количества и функции: антиокислитель или источник витамина E — по названию не решить
+          if (TOCO_EXTRACT.test(i.name)) role.push(i.name.replace(/\s+/g, " ").trim()); else without.push(n.name);
         }
         if (without.length) return { status: "fail", message: item.message.replace("{items}", fmtList(without)), items: fmtList(without) };
+        if (role.length) return { status: "manual", message: TOCO_MESSAGE.replace("{items}", fmtList([...new Set(role)])) };
         return withAmount.size ? { status: "ok", evidence: `указано для ${withAmount.size}` } : { status: "na" };
       },
       tech_function(item, t) {
@@ -2215,8 +2262,8 @@
       // Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ
       units(item, t, comp, p, ctx) {
         const raw = ctx.raw, uniq = (a) => [...new Set(a)].slice(0, 3);
-        const nospace = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])/gu)].map((m) => m[0]));
-        const dots = uniq([...raw.matchAll(/\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])/gu)].map((m) => m[0]));
+        const nospace = uniq([...raw.matchAll(/(?<!\d)\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])/gu)].map((m) => m[0]));
+        const dots = uniq([...raw.matchAll(/(?<!\d)\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])/gu)].map((m) => m[0]));
         // только МЕ — если у того же вещества нет количества в мкг/мг («5 мкг (200 МЕ)» — достаточно)
         const si = new Set(p.ingredients.filter((i) => i.unit && i.unit !== "МЕ" && i.amount != null).map((i) => findNutrient(i.name)).filter(Boolean).map((n) => n.id));
         const iu = p.ingredients.filter((i) => i.unit === "МЕ" && i.amount != null && !si.has((findNutrient(i.name) || {}).id)).map((i) => i.name);
@@ -2323,6 +2370,7 @@
       for (const it of items) {
         log(`Этикетка ${it.id}: ${it.status}${it.evidence ? ` («${it.evidence}»)` : ""}`);
         if (it.status === "fail") add("warning", it.id, it.message, { basis: it.basis });
+        else if (it.status === "manual" && it.id === "bav_amounts") add("warning", "ingredient_role", it.message, { basis: it.basis });   // назначение вещества не установлено (E306)
         else if (it.status === "advice" || it.status === "info") add("info", it.id, it.message, { basis: it.basis });
       }
       const unpText = items.filter((it) => it.unproven === "text"), unpSides = items.filter((it) => it.unproven === "sides");
@@ -2415,10 +2463,65 @@
       };
     }
 
+    // Копия текста только для разбора состава (как composition_source в parser.py); проверки маркировки видят исходный текст.
+    const DATE_RE = /(?<![\d.,])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})(?![\d.,])(?:\s*г\.?(?![а-яёa-z]))?/giu;
+    const NUTRI_HEAD_RE = /(?:пищев[а-яё]*\s+(?:и\s+энергетическ[а-яё]*\s+)?|энергетическ[а-яё]*\s+)ценност[а-яё]*/giu;
+    const NUTRI_END_RE = /\n|\.(?=\s+[А-ЯЁA-Z]|\s*$)/gu;
+    const NUTRI_TERM_RE = new RegExp("^(?:(?:в\\s*т\\.?\\s*ч\\.?|в\\s+том\\s+числе|из\\s+них)\\s*:?\\s*)?(?:\\d|жир|белк|белок|углевод|сахар|сол[ьи]|пищев[а-яё]*\\s+волок|клетчатк|" +
+      "насыщ|мононенасыщ|полиненасыщ|жирн[а-яё]*\\s+кислот|холестерин|натри|энергетическ|калорийност|ккал|кдж|kcal|kj)", "iu");
+    const TITLE_RE = /(добавк[а-яё]*\s+к\s+пище\s*)«[^»\n]{1,150}»(?:\s*\(\s*«[^»\n]{1,150}»\s*\))?/giu;
+    const SIDE_COPY_RE = /(?:текст|надпис[а-яё]*|информаци[а-яё]*)\s+(?:идентич|аналогич|совпада|повторя)[а-яё]*\s+(?:с\s+)?(?:текст[а-яё]*\s+)?(?:на\s+)?(?:лицев|оборот|передн|задн|друг|перв)[а-яё]*\s+сторон[а-яё]*/iu;
+    /** «Пищевая ценность на 1 капсулу: жиры – 0,01 г, … соль – 0,00 г.» — декларация пищевой ценности, не вещества БАД:
+     *  фраза убирается, только если в ней одни показатели пищевой ценности. */
+    function dropNutrition(t) {
+      const out = [];
+      let pos = 0;
+      for (const m of t.matchAll(NUTRI_HEAD_RE)) {
+        if (m.index < pos) continue;
+        NUTRI_END_RE.lastIndex = m.index + m[0].length;
+        const e = NUTRI_END_RE.exec(t), end = e ? e.index : t.length;
+        let body = t.slice(m.index + m[0].length, end);
+        const colon = body.indexOf(":");
+        if (colon >= 0 && colon <= 60) body = body.slice(colon + 1);
+        const parts = body.split(/[,;]/).map((x) => x.replace(/^[\s|–—:-]+|[\s|–—:-]+$/gu, "")).filter(Boolean);
+        if (parts.length && parts.every((x) => NUTRI_TERM_RE.test(x))) {
+          out.push(t.slice(pos, m.index));
+          pos = end + (t[end] === "." ? 1 : 0);
+        }
+      }
+      out.push(t.slice(pos));
+      return out.join("");
+    }
+    /** Текст для разбора состава: дата («от 02.05.2024 г.» — не «02.05 г»), декларация пищевой ценности и название продукта
+     *  в кавычках («Витамин D3 500 МЕ» — не строка состава) убираются. */
+    // склеенный текст (этикетка или её часть одной строкой): перенос перед заголовком раздела после конца предложения — чтобы
+    // блок состава кончался на «Рекомендации…», «Изготовитель…», как в многострочном тексте
+    const FLAT_BREAK = pyRe("([.!?;])\\s+(?=(?:" + [rules.composition_head, rules.label_section, rules.content_head]
+      .map((x) => x.replace(/^\^\\s\*/, "")).join("|") + "))", "gi");
+    const unflatten = (t) => t.replace(FLAT_BREAK, "$1\n");
+    // индекс с буквой в скобках («E161(b)») — тот же индекс E161b: иначе буква теряется, а скобка рвёт «(E161(b), краситель)»
+    const E_PAREN_RE = /(?<![a-zа-яё0-9])([eе]\s?-?\d{3,4})\(([a-z]{1,2})\)/giu;
+    function compositionSource(t) {
+      return unflatten(dropNutrition(String(t).replace(DATE_RE, (m) => (m.endsWith(".") ? " ." : " "))).replace(TITLE_RE, (m, head) => head))
+        .replace(E_PAREN_RE, "$1$2");
+    }
+    const amountKeys = (items) => items.filter((i) => i.amount != null).map((i) => [i.name.replace(/\s+/g, " ").trim().toLowerCase(), i.amount, i.unit].join("\u0001"));
+    /** Состав из текста этикетки. Сторона, помеченная как копия другой («[Оборотная сторона] Текст идентичен тексту
+     *  лицевой стороны: …»), не разбирается второй раз, если все её строки с количеством уже есть до пометки. */
+    function compositionFromText(t) {
+      const src = compositionSource(t), m = SIDE_COPY_RE.exec(src);
+      if (m) {
+        const head = text.parseCompositionText(text.extractComposition(src.slice(0, m.index)));
+        const tail = text.parseCompositionText(text.extractComposition(src.slice(m.index + m[0].length)));
+        const have = amountKeys(head), rest = amountKeys(tail);
+        if (rest.length && rest.every((k) => have.includes(k))) return head;
+      }
+      return text.parseCompositionText(text.extractComposition(src));
+    }
     function productFromText(src, opts = {}) {
       return {
         name: opts.name || "Без названия",
-        ingredients: text.parseCompositionText(text.extractComposition(src)),
+        ingredients: compositionFromText(src),
         units_per_day: opts.units_per_day ?? 1,
         amounts_per_unit: opts.amounts_per_unit ?? true,
         label_text: opts.label_text ?? src,
@@ -2434,7 +2537,7 @@
       const t = normalize(name), hit = SALTS.find(([s, re]) => s.nutrient === n.id && re.test(t));
       return hit ? hit[0].name : null;
     };
-    return { analyze, productFromText, findNutrient, additiveName, saltOf, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
+    return { analyze, productFromText, compositionSource, findNutrient, additiveName, saltOf, setLogger: (fn) => { L = typeof fn === "function" ? fn : () => {}; }, ...text };
   }
 
   // ---------- доза в отчёте: диапазон [daily_min, daily_amount] и превышение ВДУ — несомненное или возможное ----------

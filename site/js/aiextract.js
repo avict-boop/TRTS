@@ -182,7 +182,9 @@
     // «1 нажатие на дозатор-распылитель (0,15 мл)» — между единицей и скобкой до двух слов, в т. ч. через дефис
     const re = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])(?:[\\s-]+[\\p{L}-]+){0,2}?\\s*(?:\\(|=|—|–)\\s*(?:около|примерно|≈|~)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])`, "giu");
     const out = new Map();
-    for (const t of texts) for (const m of String(t || "").matchAll(re)) {
+    // число словом: «0,15 мл (одно нажатие дозатора)», «одна капля (0,03 мл)»
+    const WORD_NUM = [[/(?<![\p{L}\d])(?:одн(?:о|а|у|ой|ого|ому|им)|один)(?=\s+\p{L})/giu, "1"], [/(?<![\p{L}\d])(?:два|две|двух)(?=\s+\p{L})/giu, "2"]];
+    for (const t of texts) for (const m of WORD_NUM.reduce((s, [r, n]) => s.replace(r, n), String(t || "")).matchAll(re)) {
       const a = unitClass(m[2]), b = unitClass(m[4]), x = numOf(m[1]), y = numOf(m[3]);
       if (!a || !b || sameClass(a[0], b[0]) || !(x > 0) || !(y > 0)) continue;
       const k = (y * b[1]) / (x * a[1]);

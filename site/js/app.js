@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.17";
-  const APP_BUILD = "bceb6af5ad36";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.18";
+  const APP_BUILD = "40df02a8f8fe";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -2273,9 +2273,11 @@
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
     const g = aiGroups(ex.data, p, prep);
+    // ИИ взял не последнюю колонку («1 капсула | 2 капсулы | %»): % строки — от другой колонки, не от числа ИИ
+    const pct = (i) => (g.pctOther && i.label_pct != null ? { ...i, label_pct: null } : i);
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
-      rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(fieldRow),
+      rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(pct).map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
       perDay: num(String(g.perDay ?? p.units_per_day ?? "")), perUnit: g.perUnit ?? !!p.amounts_per_unit, doseUnverified: p.dose_unverified || g.unbound || null,
       regimens: g.groups, perDayAuto: g.perDay ?? p.units_per_day ?? null,
@@ -2299,6 +2301,10 @@
     if (!gs.length) return { groups: null };
     const td = BadTextPrep.dosing(prep);
     if (p.amounts_per_unit && td.groups && Math.abs(td.perDay - p.units_per_day) < 1e-9) return { groups: td.groups };
+    // таблица в колонках «1 капсула | 2 капсулы», а числа ИИ — одной колонки: порция = единицы этой колонки (Hepalex)
+    const col = aiColumn(data, gs);
+    if (col) return { groups: gs.map((x) => ({ ...x.who, units_per_day: x.n / col.n, units: x.n, from: x.from })), perDay: Math.max(...gs.map((x) => x.n)) / col.n, perUnit: true,
+      pctOther: col.pctOther };
     const d = (data && data.dosing) || {}, b = (data && data.amount_basis) || {};
     const daily = d.units_per_intake != null || d.intakes_per_day != null ? (d.units_per_intake || 1) * (d.intakes_per_day || 1) : null;
     const max = Math.max(...gs.map((x) => x.n));
@@ -2308,6 +2314,27 @@
       return { groups: gs.map((x) => ({ ...x.who, units_per_day: x.n / daily, units: x.n, from: x.from })), perDay: 1, perUnit: true };
     const who = gs.map((x) => `${x.who.kind === "child" ? `детям с ${String(x.who.min_age).replace(".", ",")} лет` : "взрослым"} — ${String(x.n).replace(".", ",")}`).join(", ");
     return { groups: null, unbound: `на этикетке разный приём для групп (${who}), а связать его с колонкой таблицы не удалось — дозу каждой группы сверьте вручную` };
+  }
+  /** Колонка таблицы, из которой ИИ взял количества. Заголовок основы («Содержание в суточной порции 1 капсула 2 капсулы»)
+      называет ≥2 колонки в единице приёма групп; в каждой строке вещества с числами этих колонок отношение чисел равно
+      отношению единиц, а число ИИ совпало с одной и той же колонкой → { n: единиц в колонке, pctOther: колонка не последняя }. Иначе null. */
+  function aiColumn(data, gs) {
+    const b = (data && data.amount_basis) || {}, unit = gs[0] && gs[0].unit;
+    if (!unit || unit === "шт" || !gs.every((x) => x.unit === unit)) return null;
+    const nr = (v) => +String(v).replace(",", ".");
+    const counts = [...String(b.evidence || "").matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(\p{L}+)/gu)]
+      .filter((m) => BadTextPrep.unitKey(m[2]) === unit).map((m) => nr(m[1]));
+    if (counts.length < 2 || new Set(counts).size !== counts.length || counts.some((c) => !(c > 0))) return null;
+    let j = null, seen = 0;
+    for (const a of (data.actives || [])) {
+      const cells = String(a.evidence || "").split("|").slice(1).map((c) => /^\s*(\d+(?:[.,]\d+)?)\s*\p{L}/u.exec(c)).filter(Boolean).map((m) => nr(m[1]));
+      if (cells.length !== counts.length || !(a.amount > 0)) continue;
+      if (cells.some((c, k) => !(c > 0) || Math.abs(c / cells[0] - counts[k] / counts[0]) > 0.02 * counts[k] / counts[0])) return null;
+      const k = cells.findIndex((c) => Math.abs(c - a.amount) < 1e-9 * Math.max(1, c));
+      if (k < 0 || (j != null && k !== j)) return null;
+      j = k; seen++;
+    }
+    return seen ? { n: counts[j], pctOther: j < counts.length - 1 } : null;
   }
   /** Разбор текста правилами: группы приёма в тексте есть, а с основой таблицы не связаны (количества на сутки, разные единицы). */
   function unboundGroups(text, dose) {

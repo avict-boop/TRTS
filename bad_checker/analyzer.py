@@ -112,7 +112,7 @@ def find_nutrient_by_id(nid: str) -> dict | None:
     return next((n for n in load_db("nutrients")["items"] if n["id"] == nid), None)
 
 
-_CONC_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
+_CONC_RE = re.compile(r"(?<!\d)(\d+(?:[.,]\d+)?)\s*(мкг|мг|г)\s*/\s*(кг|л)(?![а-яa-z])")
 _DENSITY_RE = re.compile(r"плотност\w*((?:[^0-9]|\d+\s*°\s*[сc]){0,30}?)(\d+(?:[.,]\d+)?)\s*(кг\s*/\s*л|г\s*/\s*мл|г\s*/\s*см3|г\s*/\s*см³|кг\s*/\s*дм3|г\s*/\s*л)")
 
 
@@ -713,6 +713,14 @@ def _regimens(product: Product) -> list[dict]:
     return out if len(out) > 1 and any(r["kind"] == "child" for r in out) else []
 
 
+_PCT_ROW_RE = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?\s*(?:мкг|мг|г|МЕ)(?![а-яёa-z])(?:\s*\([^)|]{0,25}\))?\s*(?:\|\s*\d{1,4}(?:[.,]\d+)?\s*[¹²³⁴⁵⁶⁷⁸⁹*%]*\s*){2,}", re.I)
+_PCT_SPLIT_RE = re.compile(r"для\s+взросл[а-яё]*[^|\n]{0,40}\|[^|\n]{0,65}для\s+дет|для\s+дет[а-яё]*[^|\n]{0,40}\|[^|\n]{0,65}для\s+взросл", re.I)
+_PCT_GROUPS = [re.compile(r"взросл", re.I), re.compile(r"(?<![а-яё])дет(?:ей|ям|и|ск)", re.I), re.compile(r"беремен|кормящ", re.I)]
+_ENZYME_ACTIVITY_RE = re.compile(r"(?<![\d.,])(?<!\d\s)\d+(?:[.,\s]\d+)*\s*(?:(?:FCC|LacU|HUT|SKB|FIP)(?![A-Za-z])|(?:ед\.?|единиц[а-яё]*)\s*(?:активност[а-яё]*|акт\.))")
+_ENZYME_MESSAGE = ("Активность фермента указана в единицах активности («{match}»): нормы массы к ней не применяются. "
+                   "Сверьте массу и активность фермента в суточной дозе отдельно (с рецептурой и СГР), а также возрастные группы и диапазон приёма")
+
+
 class Analyzer:
     def analyze(self, product: Product) -> Report:
         """Анализ. Разный приём для взрослых и детей — дозы по каждой группе с её нормами (аудит 17.12, D05/D06):
@@ -757,6 +765,9 @@ class Analyzer:
         log.debug("Анализ «%s»: %d компонентов, %g приёмов/сут, количества %s; текст этикетки %d символов",
                   product.name, len(product.ingredients), product.units_per_day,
                   "на 1 приём" if product.amounts_per_unit else "на сутки", len(product.label_text or ""))
+        act = _ENZYME_ACTIVITY_RE.search(product.label_text or "")
+        if act:   # активность фермента — не масса: нормы к ней не применяются
+            report.findings.append(Finding(Level.WARNING, "enzyme_activity", _ENZYME_MESSAGE.replace("{match}", act.group(0).strip())))
         if not product.ingredients:
             report.findings.append(Finding(Level.CRITICAL, "no_ingredients",
                                            "Состав не распознан или пуст"))
@@ -835,6 +846,7 @@ class Analyzer:
         self._check_additive_sums(product, report)
         self._limit_unsupported_age(report)
         self._report_pct_basis(report)
+        self._pct_group_columns(product, report)
 
         self._check_full_text(product, report)
         self._check_scope_doses(product, report)
@@ -1098,6 +1110,24 @@ class Analyzer:
             f"{nutrient['name']}: {on_label}. Программа считает от {_fmt(ref)} {unit} — {what}{why[key]}: "
             f"{_fmt(ing.amount)} {ing.unit} — это {round_half_up(real):g}%. % нужно пересчитать или подтвердить документом другое основание",
             ingredient=ing.name, basis=mm[key]))
+
+    @staticmethod
+    def _pct_group_columns(product: Product, report: Report) -> None:
+        """% суточной потребности для разных групп в разных колонках (как pctGroupColumns): программа сверяет одно число
+        на строку — замечания о «неверном %» по первой колонке не доказаны; вместо них — сверка каждой колонки."""
+        t = product.label_text or ""
+        row = next((m for m in _PCT_ROW_RE.finditer(t)
+                    if sum(bool(g.search(t[max(0, m.start() - 500): m.start()])) for g in _PCT_GROUPS) >= 2), None)
+        if not row:
+            return
+        # отдельные колонки «для взрослых» и «для детей»: детская колонка не сверена — «Проверить»; иначе — справка
+        split = bool(_PCT_SPLIT_RE.search(t[max(0, row.start() - 500): row.start()]))
+        moved = [f for f in report.findings if re.match(r"^label_pct_mismatch:|^label_pct_basis$", f.code)]
+        report.findings = [f for f in report.findings if f not in moved]
+        report.findings.append(Finding(Level.WARNING if moved or split else Level.INFO, "label_pct_groups",
+            f"Проценты суточной потребности указаны в нескольких колонках для разных групп («{re.sub(r'\s+', ' ', row.group(0)).strip()}»): "
+            "программа сверяет одно число на строку — сверьте каждую колонку со своим основанием (взрослые — прил. 2 ТР ТС 022, дети, беременные и кормящие — "
+            "нормы физиологической потребности своей группы)" + (f"; замечания о % по первой колонке не выводятся ({len(moved)})" if moved else "")))
 
     def _report_pct_basis(self, report) -> None:
         """% на этикетке посчитаны от другого основания, чем требует ТР ТС 022, ст. 4.9, п. 9–10 — одним замечанием."""
@@ -2048,6 +2078,8 @@ class Analyzer:
             log.debug("Этикетка %s: %s%s", it["id"], it["status"], f" («{it['evidence']}»)" if it["evidence"] else "")
             if it["status"] == "fail":
                 report.findings.append(Finding(Level.WARNING, it["id"], it["message"], basis=it["basis"]))
+            elif it["status"] == "manual" and it["id"] == "bav_amounts":   # назначение вещества не установлено (E306)
+                report.findings.append(Finding(Level.WARNING, "ingredient_role", it["message"], basis=it["basis"]))
             elif it["status"] in ("advice", "info"):
                 report.findings.append(Finding(Level.INFO, it["id"], it["message"], basis=it["basis"]))
         unp_text = [it for it in items if it.get("unproven") == "text"]

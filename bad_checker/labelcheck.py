@@ -129,6 +129,12 @@ def absent_on_image(item, product) -> dict:
                        "отсутствие не доказано. " + (item.get("manual_message") or "Проверьте упаковку целиком.")}
 
 
+_TOCO_EXTRACT = re.compile(r"(?:экстракт|смес|концентрат)[а-яё]*\s+(?:(?:с\s+)?(?:высоким\s+)?(?:содержани[а-яё]*\s+)?)?токоферол|"
+                           r"токоферол[а-яё]*\s+(?:экстракт|смес|концентрат)|(?<![a-zа-я0-9])[eе]\s?-?306(?![0-9])", re.I)
+_TOCO_MESSAGE = ("Назначение не указано: {items} — антиокислитель (E306: укажите технологическую функцию) или источник витамина E "
+                 "(укажите количество в суточной дозе). Сверьте с рецептурой и СГР")
+
+
 class LabelChecker:
     def __init__(self, rules: dict, match_nutrient, tech_re: re.Pattern):
         self.cfg = rules["label_check"]
@@ -367,18 +373,27 @@ class LabelChecker:
         return {"status": "ok", "evidence": _fmt_list(named)}
 
     def _bav_amounts(self, item, t, comp, product, ctx):
-        with_amount, without = set(), []
+        with_amount, without, role = set(), [], []
         for i in product.ingredients:
             n = self.match_nutrient(i.name)[0]
             if n and i.amount is not None:
                 with_amount.add(n["id"])
         for i in product.ingredients:
             n = self.match_nutrient(i.name)[0]
-            if (n and i.amount is None and n.get("min_15", True) and n["id"] not in with_amount
-                    and not self.tech_re.search(i.name) and getattr(i, "role", None) != "excipient"):
+            if not (n and i.amount is None and n.get("min_15", True) and n["id"] not in with_amount
+                    and not self.tech_re.search(i.name)
+                    # роль «вспомогательное» от ИИ не заменяет функцию на этикетке: у E306 её надо указать (антиокислитель)
+                    and (getattr(i, "role", None) != "excipient" or _TOCO_EXTRACT.search(i.name))):
+                continue
+            # экстракт токоферолов (E306) без количества и функции: антиокислитель или источник витамина E — по названию не решить
+            if _TOCO_EXTRACT.search(i.name):
+                role.append(re.sub(r"\s+", " ", i.name).strip())
+            else:
                 without.append(n["name"])
         if without:
             return {"status": "fail", "message": item["message"].replace("{items}", _fmt_list(without)), "items": _fmt_list(without)}
+        if role:
+            return {"status": "manual", "message": _TOCO_MESSAGE.replace("{items}", _fmt_list(list(dict.fromkeys(role))))}
         return {"status": "ok", "evidence": f"указано для {len(with_amount)}"} if with_amount else {"status": "na"}
 
     def _tech_function(self, item, t, comp, product, ctx):
@@ -500,8 +515,8 @@ class LabelChecker:
     def _units(self, item, t, comp, product, ctx):
         """Положение о единицах величин: пробел между числом и единицей, без точки после обозначения; витамины — в СИ, а не только в МЕ."""
         raw = self._raw
-        nospace = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])", raw)))[:3]
-        dots = list(dict.fromkeys(m.group(0) for m in re.finditer(r"\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])", raw)))[:3]
+        nospace = list(dict.fromkeys(m.group(0) for m in re.finditer(r"(?<!\d)\d+(?:[.,]\d+)?(?:мг|мкг|мл|г|кг|mg|mcg|µg|ml|g|kg)(?![а-яА-ЯёЁa-zA-Z])", raw)))[:3]
+        dots = list(dict.fromkeys(m.group(0) for m in re.finditer(r"(?<!\d)\d+(?:[.,]\d+)?\s?(?:мг|мкг|мл|г|кг)\.(?=\s*[а-яё0-9(,;])", raw)))[:3]
         # только МЕ — если у того же вещества нет количества в мкг/мг («5 мкг (200 МЕ)» — достаточно)
         si = {n["id"] for i in product.ingredients if i.unit not in (None, "МЕ") and i.amount is not None
               for n in [self.match_nutrient(i.name)[0]] if n}

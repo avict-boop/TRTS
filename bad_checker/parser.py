@@ -23,7 +23,7 @@ UNIT_ALIASES = {
 
 _UNIT_RE = "|".join(sorted((re.escape(u) for u in UNIT_ALIASES), key=len, reverse=True))
 AMOUNT_RE = re.compile(
-    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*(?:\s*[x×х]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])"
+    rf"(?P<num>(?<![^\W\d_])(?<![\d.,])\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+(?:[.,]\d+)?|(?<!\d)\d+(?:[.,]\d+)*(?:\s*[x×х]\s*10\^?\d+)?)\s*(?P<unit>{_UNIT_RE})\.?(?![а-яa-z])"
     r"(?!\s*/\s*(?:кг|л|дм|kg|l)(?![а-яa-z])|\s*/\s*100\s*(?:г|мл|g|ml)(?![а-яa-z]))",   # «2000 мг/кг», «160 мг/л» — концентрация, а не количество
     re.IGNORECASE,
 )
@@ -144,6 +144,24 @@ def _last_sentence(name: str) -> str:
     return name[cut:] if cut > 0 and len(name) - cut >= 3 else name
 
 
+_IN_HEAD_RE = re.compile(r"(?:^|[.!?]\s+)состав(?:\s+[^.:;,]{1,40})?\s*:\s*(?=\S)", re.I)
+
+
+def _first_sentence(name: str) -> str:
+    """Компонент без количества в склеенном в одну строку тексте: «экстракт токоферола. При употреблении БАД…» —
+    компонент — первая фраза, дальше начинается следующий раздел (у строки с количеством — наоборот, _last_sentence)."""
+    depth = 0
+    for i, ch in enumerate(name):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif (ch == "." and depth == 0 and not (i >= 1 and name[i - 1].isalpha() and (i == 1 or not name[i - 2].isalpha()))
+              and re.match(r"\s+[А-ЯЁA-Z]", name[i + 1:])):
+            return name[:i] if len(name[:i].strip()) >= 3 else name
+    return name
+
+
 def clean_name(name: str) -> str:
     """Убрать мусор таблиц и OCR вокруг названия: «| 400% *|| Астаксантин |» → «Астаксантин».
 
@@ -191,6 +209,10 @@ def split_segment(segment: str) -> list[Ingredient]:
     """
     segment = _UNIT_QUALIFIER_RE.sub(r"\1", normalize_amounts(segment)).strip(" \t.;,")
     matches = list(AMOUNT_RE.finditer(segment))
+    if not matches:
+        # без количества: после заголовка «Состав:» внутри фразы — компонент, иначе — первая фраза (как в engine.js)
+        h = _IN_HEAD_RE.search(segment)
+        segment = segment[h.end():] if h else _first_sentence(segment)
     if len(matches) <= 1:
         ing = parse_ingredient(segment)
         if ing:
@@ -444,10 +466,82 @@ def extract_composition(text: str) -> str:
     return "\n".join(block)
 
 
+# Копия текста только для разбора состава (как compositionSource в engine.js); проверки маркировки видят исходный текст.
+_DATE_RE = re.compile(r"(?<![\d.,])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})(?![\d.,])(?:\s*г\.?(?![а-яёa-z]))?", re.I)
+_NUTRI_HEAD_RE = re.compile(r"(?:пищев[а-яё]*\s+(?:и\s+энергетическ[а-яё]*\s+)?|энергетическ[а-яё]*\s+)ценност[а-яё]*", re.I)
+_NUTRI_END_RE = re.compile(r"\n|\.(?=\s+[А-ЯЁA-Z]|\s*$)")
+_NUTRI_TERM_RE = re.compile(r"^(?:(?:в\s*т\.?\s*ч\.?|в\s+том\s+числе|из\s+них)\s*:?\s*)?(?:\d|жир|белк|белок|углевод|сахар|сол[ьи]|пищев[а-яё]*\s+волок|клетчатк|"
+                            r"насыщ|мононенасыщ|полиненасыщ|жирн[а-яё]*\s+кислот|холестерин|натри|энергетическ|калорийност|ккал|кдж|kcal|kj)", re.I)
+_TITLE_RE = re.compile(r"(добавк[а-яё]*\s+к\s+пище\s*)«[^»\n]{1,150}»(?:\s*\(\s*«[^»\n]{1,150}»\s*\))?", re.I)
+_SIDE_COPY_RE = re.compile(r"(?:текст|надпис[а-яё]*|информаци[а-яё]*)\s+(?:идентич|аналогич|совпада|повторя)[а-яё]*\s+(?:с\s+)?(?:текст[а-яё]*\s+)?"
+                           r"(?:на\s+)?(?:лицев|оборот|передн|задн|друг|перв)[а-яё]*\s+сторон[а-яё]*", re.I)
+
+
+def _drop_nutrition(text: str) -> str:
+    """«Пищевая ценность на 1 капсулу: жиры – 0,01 г, … соль – 0,00 г.» — декларация пищевой ценности, не вещества БАД.
+    Убирается фраза, только если в ней одни показатели пищевой ценности."""
+    out, pos = [], 0
+    for m in _NUTRI_HEAD_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        end_m = _NUTRI_END_RE.search(text, m.end())
+        end = end_m.start() if end_m else len(text)
+        body = text[m.end():end]
+        colon = body.find(":")
+        if 0 <= colon <= 60:
+            body = body[colon + 1:]
+        parts = [x.strip(" \t|–—-:") for x in re.split(r"[,;]", body)]
+        parts = [x for x in parts if x]
+        if parts and all(_NUTRI_TERM_RE.match(x) for x in parts):
+            out.append(text[pos:m.start()])
+            pos = end + (1 if end < len(text) and text[end] == "." else 0)
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def composition_source(text: str) -> str:
+    """Текст для разбора состава: дата («от 02.05.2024 г.» — не «02.05 г»), декларация пищевой ценности и название
+    продукта в кавычках («Витамин D3 500 МЕ» — не строка состава) убираются."""
+    t = _DATE_RE.sub(lambda m: " ." if m.group(0).endswith(".") else " ", text)
+    t = _drop_nutrition(t)
+    return _E_PAREN_RE.sub(r"\1\2", _unflatten(_TITLE_RE.sub(lambda m: m.group(1), t)))
+
+
+# индекс с буквой в скобках («E161(b)») — тот же индекс E161b (как E_PAREN_RE)
+_E_PAREN_RE = re.compile(r"(?<![a-zа-яё0-9])([eе]\s?-?\d{3,4})\(([a-z]{1,2})\)", re.I)
+
+
+# склеенный текст (этикетка или её часть одной строкой): перенос перед заголовком раздела после конца предложения (как unflatten)
+_FLAT_BREAK_RE = re.compile(r"([.!?;])\s+(?=(?:" + "|".join(
+    re.sub(r"^\^\\s\*", "", _RULES[k]) for k in ("composition_head", "label_section", "content_head")) + "))", re.IGNORECASE)
+
+
+def _unflatten(text: str) -> str:
+    return _FLAT_BREAK_RE.sub(r"\1\n", text)
+
+
+def _amount_keys(items: list[Ingredient]) -> list[tuple]:
+    return [(re.sub(r"\s+", " ", i.name).strip().lower(), i.amount, i.unit) for i in items if i.amount is not None]
+
+
+def composition_from_text(text: str) -> list[Ingredient]:
+    """Состав из текста этикетки. Сторона, помеченная как копия другой («[Оборотная сторона] Текст идентичен тексту
+    лицевой стороны: …»), не разбирается второй раз, если все её строки с количеством уже есть до пометки."""
+    src = composition_source(text)
+    m = _SIDE_COPY_RE.search(src)
+    if m:
+        head = parse_composition_text(extract_composition(src[:m.start()]))
+        tail = parse_composition_text(extract_composition(src[m.end():]))
+        have, rest = _amount_keys(head), _amount_keys(tail)
+        if rest and all(k in have for k in rest):
+            return head
+    return parse_composition_text(extract_composition(src))
+
+
 def product_from_text(text: str, name: str = "Без названия", units_per_day: float = 1.0,
                       label_text: str | None = None) -> Product:
     """Продукт из свободного текста (состав + этикетка, например после OCR)."""
-    return Product(name=name, ingredients=parse_composition_text(extract_composition(text)),
+    return Product(name=name, ingredients=composition_from_text(text),
                    units_per_day=units_per_day,
                    label_text=text if label_text is None else label_text)
 

@@ -117,4 +117,5 @@ def test_ai_transcript_table_after_recommendations():
     codes = {f.code for f in r.findings}
     assert "label_pct" not in codes                                            # «% от РУСП» / «% от НФП» — процент указан
     assert "no_amount" not in codes                                            # «антиокислитель – альфа-токоферол» — не витамин E
-    assert r.count(Level.CRITICAL) == 0 and r.count(Level.WARNING) == 0
+    # колонки % «для взрослых» и «для детей старше 3 лет» — программа сверяет одну, остальные — вручную (аудит 22 пар)
+    assert r.count(Level.CRITICAL) == 0 and [f.code for f in r.findings if f.level == Level.WARNING] == ["label_pct_groups"]
