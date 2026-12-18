@@ -181,18 +181,26 @@
       : "(мл|ml|л|капл\\p{L}*|капел\\p{L}*|кап\\.|drops?|мг|г|гр|грамм\\p{L}*|(?:мерн\\p{L}*\\s+)?ложк\\p{L}*|саше|пакет\\p{L}*)";
     // «1 нажатие на дозатор-распылитель (0,15 мл)» — между единицей и скобкой до двух слов, в т. ч. через дефис
     const re = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])(?:[\\s-]+[\\p{L}-]+){0,2}?\\s*(?:\\(|=|—|–)\\s*(?:около|примерно|≈|~)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${U}(?![\\p{L}])`, "giu");
-    const out = new Map();
+    const out = new Map(), doubts = new Map();
     // число словом: «0,15 мл (одно нажатие дозатора)», «одна капля (0,03 мл)»
     const WORD_NUM = [[/(?<![\p{L}\d])(?:одн(?:о|а|у|ой|ого|ому|им)|один)(?=\s+\p{L})/giu, "1"], [/(?<![\p{L}\d])(?:два|две|двух)(?=\s+\p{L})/giu, "2"]];
-    for (const t of texts) for (const m of WORD_NUM.reduce((s, [r, n]) => s.replace(r, n), String(t || "")).matchAll(re)) {
-      const a = unitClass(m[2]), b = unitClass(m[4]), x = numOf(m[1]), y = numOf(m[3]);
-      if (!a || !b || sameClass(a[0], b[0]) || !(x > 0) || !(y > 0)) continue;
-      const k = (y * b[1]) / (x * a[1]);
-      for (const [key, v] of [[`${a[0]}→${b[0]}`, k], [`${b[0]}→${a[0]}`, 1 / k]]) {
-        if (!out.has(key)) out.set(key, []);
-        if (!out.get(key).some((w) => Math.abs(w - v) <= 0.02 * Math.max(w, v))) out.get(key).push(v);
+    for (const t of texts) {
+      const src = WORD_NUM.reduce((s, [r, n]) => s.replace(r, n), String(t || ""));
+      for (const m of src.matchAll(re)) {
+        const a = unitClass(m[2]), b = unitClass(m[4]), x = numOf(m[1]), y = numOf(m[3]);
+        if (!a || !b || sameClass(a[0], b[0]) || !(x > 0) || !(y > 0)) continue;
+        const k = (y * b[1]) / (x * a[1]);
+        // «примерно 0,15 мл», «0,15 мл ± 0,10», «0,15–0,2 мл (одно нажатие)» — соотношение с оговоркой (реоценка .17)
+        const doubt = TP && TP.ratioDoubt ? TP.ratioDoubt(src, m.index, m.index + m[0].length) : null;
+        for (const [key, v] of [[`${a[0]}→${b[0]}`, k], [`${b[0]}→${a[0]}`, 1 / k]]) {
+          if (!out.has(key)) out.set(key, []);
+          if (doubt && !doubts.has(key)) doubts.set(key, doubt);
+          // напечатанные значения сравниваются точно: 0,15 и 0,151 мл — два разных соотношения
+          if (!out.get(key).some((w) => Math.abs(w - v) <= 1e-9 * Math.max(w, v))) out.get(key).push(v);
+        }
       }
     }
+    out.doubts = doubts;
     return out;
   }
   /** Сколько «основ таблицы» в сутки: приём и основа в одних единицах — делением; в разных — только через
@@ -216,15 +224,17 @@
       return { perDay, perUnit: true, note: `количества — на ${basisText}; в сутки ${show} → ${fmtFrac(perDay)} порц.`,
         formula: `${show} ÷ ${fmtFrac(qty)} ${cls || unitName} = ${fmtFrac(perDay)}` };
     }
-    const eq = unitEquivalences([d.evidence, b.evidence, data.transcript]).get(`${dailyCls}→${cls}`);
-    if (eq && eq.length === 1) {
+    const eqs = unitEquivalences([d.evidence, b.evidence, data.transcript]), eq = eqs.get(`${dailyCls}→${cls}`);
+    const doubt = eqs.doubts.get(`${dailyCls}→${cls}`);
+    if (eq && eq.length === 1 && !doubt) {
       const inBasis = dailyQty * eq[0], perDay = inBasis / qty;
       return { perDay, perUnit: true, note: `количества — на ${basisText}; в сутки ${show} = ${fmtFrac(inBasis)} ${cls} (соотношение напечатано на этикетке) → ${fmtFrac(perDay)} порц.`,
         formula: `${show} × ${fmtFrac(eq[0])} ${cls}/${dailyCls} ÷ ${fmtFrac(qty)} ${cls} = ${fmtFrac(perDay)}` };
     }
     // единицы не связаны: число в поле — только предположение; итог по дозе — «возможно», не «установлено»
     const guess = b.kind === "per_serving" && b.units > 0 ? daily / b.units : daily;
-    const why = eq ? `на этикетке разные соотношения ${dailyCls} и ${cls}` : `соотношение «${dailyCls}» и «${cls}» на этикетке не найдено`;
+    const why = doubt ? `соотношение ${dailyCls} и ${cls} напечатано с оговоркой (${doubt})` : eq ? `на этикетке разные соотношения ${dailyCls} и ${cls}`
+      : `соотношение «${dailyCls}» и «${cls}» на этикетке не найдено`;
     return { perDay: guess, perUnit: true, unresolved: `приём в «${unitName}», а количества — на ${basisText}: ${why}`,
       note: `количества — на ${basisText}; приём ${show} — ${why}; в поле ${fmtFrac(guess)} — предположение, проверьте`, formula: null };
   }
@@ -300,6 +310,19 @@
   }
 
   /** Вещества, которые правила нашли в тексте с количеством, а ИИ не вернул совсем (только нормируемые — по справочнику). */
+  /** Число вещества взято из строки другого вещества: название в ответе ИИ — «Витамин Е», а строка таблицы в цитате —
+   *  «Холин | 82,5 мг | 165 мг» (реоценка .17, перестановка названий). Сравниваются нормируемые вещества по справочнику;
+   *  нераспознанное название строки — не конфликт. → [«…»] */
+  function bindingConflicts(data, engine) {
+    const out = [];
+    for (const a of (data && data.actives) || []) {
+      const ev = String(a.evidence || ""), label = (/^\s*([^|\d]{2,80}?)\s*(?:\||\d)/u.exec(ev) || [])[1];
+      if (!label || a.amount == null) continue;
+      const n1 = engine.findNutrient(a.name_ru || a.name || ""), n2 = engine.findNutrient(label);
+      if (n1 && n2 && n1.id !== n2.id) out.push(`«${a.name_ru || a.name}»: число взято из строки «${ev.slice(0, 60)}» (это ${n2.name})`);
+    }
+    return out;
+  }
   function missedActives(aiProduct, parsed, engine) {
     // у ИИ вещество должно быть с количеством: только в перечне состава — доза не проверится
     const ids = new Set(aiProduct.ingredients.filter((i) => i.amount != null).map((i) => (engine.findNutrient(i.name) || {}).id).filter(Boolean));
@@ -562,5 +585,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, compareWithParser, mismatches, crossCheck, textFindings, demoteDisputed, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, bindingConflicts, compareWithParser, mismatches, crossCheck, textFindings, demoteDisputed, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

@@ -396,6 +396,24 @@ class LabelChecker:
             return {"status": "manual", "message": _TOCO_MESSAGE.replace("{items}", _fmt_list(list(dict.fromkeys(role))))}
         return {"status": "ok", "evidence": f"указано для {len(with_amount)}"} if with_amount else {"status": "na"}
 
+    @staticmethod
+    def _in_parens(seg: str, tail: str) -> str:
+        """«глицерин (Е422, загуститель)»: код внутри скобок, функция — следующая часть тех же скобок (как inParens в engine.js)."""
+        if seg.count("(") <= seg.count(")"):
+            return ""
+        d, end = 0, len(tail)
+        for i, ch in enumerate(tail):
+            if ch == "(":
+                d += 1
+            elif ch == ")":
+                if not d:
+                    end = i
+                    break
+                d -= 1
+        parts = tail[:end].split(",")
+        part = parts[1].strip() if len(parts) > 1 else ""
+        return part if len(part) <= 40 and "(" not in part else ""
+
     def _tech_function(self, item, t, comp, product, ctx):
         words = re.compile(item["words"])
         codes, missing = [], []
@@ -416,7 +434,7 @@ class LabelChecker:
                 continue
             code = "E" + m.group(1) + m.group(2)
             codes.append(code)
-            if not words.search(seg) and not words.search(after):
+            if not words.search(seg) and not words.search(after) and not words.search(self._in_parens(seg, t[m.end(): m.end() + 80])):
                 missing.append(code)
         if not codes:
             return {"status": "na"}

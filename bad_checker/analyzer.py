@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .models import Finding, Ingredient, Level, NutrientResult, Product, Report, fsum, pct, round_half_up, times
-from .parser import AMOUNT_RE, normalize, normalize_amounts, split_top_level
+from .parser import AMOUNT_RE, normalize, normalize_amounts, split_top_level, norm_text
 from . import sgr
 from .labelcheck import LabelChecker, pkg_missing_sides, text_partial
 
@@ -351,6 +351,17 @@ def _nutrient_patterns():
 
 def find_nutrient(name: str) -> dict | None:
     return match_nutrient(name)[0]
+
+
+_EXTRACT_RE = re.compile(r"^([^()]*(?:экстракт|extract)[^()]*)\(([^()]*)\)\s*$", re.I)
+
+
+def extract_marker(ing: Ingredient) -> dict | None:
+    """«Экстракт … (биофлавоноиды цитрусовых) 50 мг» — масса экстракта, а не маркера (как extractMarker в engine.js)."""
+    m = _EXTRACT_RE.match(normalize(ing.name)) if ing.amount is not None else None
+    if not m or re.search(r"\d|%", m.group(2)) or find_nutrient(m.group(1)):
+        return None
+    return find_nutrient(m.group(2))
 
 
 def convert(amount: float, unit: str, nutrient: dict) -> float | None:
@@ -743,7 +754,8 @@ class Analyzer:
             shown = r.get("units") if isinstance(r.get("units"), (int, float)) and r.get("units") > 0 else r["units_per_day"]
             label += f" ({_fmt(shown)} в сутки)"
             log.debug("Группа приёма «%s»", label)
-            rep = self._analyze_one(dataclasses.replace(product, regimens=None, audience=aud, units_per_day=r["units_per_day"]))
+            rep = self._analyze_one(dataclasses.replace(product, regimens=None, audience=aud, units_per_day=r["units_per_day"],
+                                                         units_per_day_min=None))
             runs.append((label, r, rep))
         findings, nutrients, seen = [], [], set()
         for label, _, rep in runs:
@@ -761,6 +773,8 @@ class Analyzer:
                                  "units": r.get("units"), "from": r.get("from")} for label, r, _ in runs])
 
     def _analyze_one(self, product: Product) -> Report:
+        if product.label_text and norm_text(product.label_text) != product.label_text:
+            product = dataclasses.replace(product, label_text=norm_text(product.label_text))
         report = Report(product=product)
         log.debug("Анализ «%s»: %d компонентов, %g приёмов/сут, количества %s; текст этикетки %d символов",
                   product.name, len(product.ingredients), product.units_per_day,
@@ -850,10 +864,20 @@ class Analyzer:
 
         self._check_full_text(product, report)
         self._check_scope_doses(product, report)
+        self._check_part_whole(product, report)
         self._unconfirmed_by_pct(report, product)
         self._reread_outcome(report, product)
         if product.dose_unverified:
             self._unverified_dose(report, product.dose_unverified)
+        elif product.dose_min_only:
+            self._min_only_dose(report, product.dose_min_only)
+        elif product.amounts_per_unit and product.units_per_day_min and 0 < product.units_per_day_min < product.units_per_day:
+            self._regimen_range(report, product)
+        # строка таблицы доз: число не подтверждено — «в пределах нормы» не пишется (как в engine.js; реоценка .17, №177)
+        unconf = {f.code.split(":", 1)[1] for f in report.findings if f.code.startswith("dose_unconfirmed:")}
+        for r in report.nutrients:
+            if r.nutrient_id in unconf:
+                r.unconfirmed = True
         if product.label_text:
             self._check_label(product.label_text, report, product)
         else:
@@ -870,18 +894,26 @@ class Analyzer:
         """Количество расходится с % на этикетке: «в пределах нормы» по нему не выводится (аудит 17.12, D09; как unconfirmedByPct).
         Число, подтверждённое повторным чтением строки по фрагменту фото, — доза установлена (неверен, вероятно, % на этикетке)."""
         sure = _reread_ids(product, "confirmed") if product else set()
-        ids = {f.code.split(":", 1)[1] for f in report.findings if f.code.startswith("amount_check:")} - sure
-        if not ids:
+        why: dict[str, str] = {}
+        for f in report.findings:
+            if f.code.startswith("amount_check:"):
+                nid = f.code.split(":", 1)[1]
+                if nid not in sure:
+                    why[nid] = "прочитанное количество расходится с % на этикетке; сверьте число с фото"
+            elif f.code == "evidence_mass":     # часть больше целого: одно из чисел неверно (реоценка .17, №162)
+                n = find_nutrient(f.ingredient or "")
+                if n and n["id"] not in why:
+                    why[n["id"]] = "количество больше, чем жиров в пищевой ценности; сверьте с документами изготовителя"
+        if not why:
             return
         for f in report.findings:
             m = re.match(r"^(within|low|low_possible|no_upper):(.+)$", f.code)
-            if not m or m.group(2) not in ids:
+            if not m or m.group(2) not in why:
                 continue
             f.level = Level.INFO
             f.code = f"dose_unconfirmed:{m.group(2)}"
-            f.message = ("Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. "
-                         f"По прочитанному числу: {f.message}")
-            log.debug("Доза %s не подтверждена: количество расходится с %% на этикетке", m.group(2))
+            f.message = f"Вывод о дозе не сделан — {why[m.group(2)]}. По прочитанному числу: {f.message}"
+            log.debug("Доза %s не подтверждена: %s", m.group(2), why[m.group(2)])
 
     @staticmethod
     def _reread_outcome(report: Report, product: Product) -> None:
@@ -956,6 +988,73 @@ class Analyzer:
                                        "укажите число приёмов в единицах таблицы и проверьте снова"))
         log.debug("Доза не подтверждена: %s", why)
 
+    @staticmethod
+    def _min_only_dose(report: Report, why: str) -> None:
+        """Частота приёма не указана (как minOnlyDose): доза — на один приём, это нижняя граница. Превышение при одном
+        приёме остаётся установленным; «в норме» и «ниже нормы» не выводятся."""
+        for f in report.findings:
+            if f.level == Level.CRITICAL and re.match(r"^(over_upper|child_over):", f.code):
+                f.message += " (уже при одном приёме в сутки)"
+                continue
+            pos = re.match(r"^(within|low|low_possible|no_upper):(.+)$", f.code)
+            if not pos:
+                continue
+            f.level = Level.INFO
+            f.code = f"dose_unconfirmed:{pos.group(2)}"
+            f.message = f"Вывод о дозе не сделан — частота приёма не указана. При одном приёме в сутки: {f.message}"
+        report.findings.append(Finding(Level.WARNING, "dose_frequency",
+                                       f"Частота приёма не указана: {why}. Дозы посчитаны на один приём в сутки — это наименьшая "
+                                       "доза; укажите на этикетке, сколько раз в сутки принимать, и проверьте снова"))
+        log.debug("Частота приёма не указана: %s", why)
+
+    _FACTS_FAT = re.compile(r"(?:пищев[а-яё]*\s+(?:и\s+энергетическ[а-яё]*\s+)?|энергетическ[а-яё]*\s+)ценност[а-яё]*\s*\(?\s*(?:в|на)\s+"
+                            r"(\d+(?:[.,]\d+)?)\s*([а-яёa-z]+)[^\n]{0,200}?(?<![а-яё])жир(?:ы|ов|а)?(?![а-яё])\s*[–—:|-]*\s*"
+                            r"(\d+(?:[.,]\d+)?)\s*(мг|г)(?![а-яёa-z])", re.I)
+    _MASS_G = {"г": 1.0, "мг": 1e-3, "мкг": 1e-6}
+
+    def _check_part_whole(self, product: Product, report: Report) -> None:
+        """Часть больше целого (как checkPartWhole): жирной кислоты на 1 капсулу больше, чем жиров в пищевой ценности."""
+        m = self._FACTS_FAT.search(product.label_text or "") if product.amounts_per_unit else None
+        if not m or float(m.group(1).replace(",", ".")) != 1 or re.match(r"(?:г|гр|грамм|кг|мл|л|литр|миллилитр)", m.group(2).lower()):
+            return
+        parts = re.split(r"[.,]", m.group(3))
+        dec = len(parts[1]) if len(parts) > 1 else 0
+        k = self._MASS_G[m.group(4).lower()]
+        fat = float(m.group(3).replace(",", ".")) * k
+        tol = 0.5 * 10 ** -dec * k
+        for ing in product.ingredients:
+            n = find_nutrient(ing.name) if ing.amount is not None and ing.unit in self._MASS_G else None
+            if not n or not (n.get("group") == "Жирные кислоты" or n.get("id") == "phospholipids"):
+                continue
+            if ing.amount * self._MASS_G[ing.unit] > fat + tol + 1e-12:
+                report.findings.append(Finding(
+                    Level.WARNING, "evidence_mass",
+                    f"{n['name']}: {_fmt(ing.amount)} {ing.unit} на 1 {m.group(2)} — больше, чем жиров в пищевой ценности "
+                    f"на ту же единицу ({m.group(3)} {m.group(4)}), а жирная кислота — часть жиров. Одно из чисел на этикетке "
+                    "неверно; доза не установлена — сверьте с документами изготовителя", ingredient=ing.name))
+
+    @staticmethod
+    def _regimen_range(report: Report, product: Product) -> None:
+        """Приём «по 1–2 капсулы» (как regimenRange): нормы — по наибольшему приёму, в таблице и выводах — и наименьший."""
+        lo, hi = product.units_per_day_min, product.units_per_day
+        for r in report.nutrients:
+            r.regimen_min = r.daily_amount * lo / hi
+        by_id = {r.nutrient_id: r for r in report.nutrients}
+        for f in report.findings:
+            m = re.match(r"^(over_upper|over_upper_possible|over_upper_sex|child_over|child_over_possible):(.+)$", f.code)
+            r = by_id.get(m.group(2)) if m else None
+            if r is None or r.regimen_min is None:
+                continue
+            lim = None if m.group(1).startswith("child") else (r.upper_min if r.upper_min is not None else r.upper)
+            f.message += ("" if re.search(r"[.!?]$", f.message) else ".") + (f" При наименьшем приёме ({_fmt(lo)} в сутки) — {_fmt(r.regimen_min)} {r.unit}/сут"
+                          + ("" if lim is None else (": предел превышен и при наименьшем приёме" if r.regimen_min > lim
+                                                     else ": в пределах нормы — но этикетка допускает и наибольший приём")))
+        mins = ", ".join(f"{r.name} — {_fmt(r.regimen_min)} {r.unit}" for r in report.nutrients)
+        report.findings.append(Finding(Level.INFO, "dose_range",
+                                       f"Приём указан диапазоном: от {_fmt(lo)} до {_fmt(hi)} в сутки. Нормы проверены по "
+                                       "наибольшему приёму" + (f"; при наименьшем приёме в сутки: {mins}" if mins else "")))
+        log.debug("Приём диапазоном: %s–%s в сутки", lo, hi)
+
     # --- источники веществ: соли, пересчёт, повторы, сумма ---------------------
     @staticmethod
     def _expand(ings: list[Ingredient]) -> list[Ingredient]:
@@ -1009,7 +1108,7 @@ class Analyzer:
         только если это вещество есть в составе и само по себе."""
         src, by_i = {}, []
         for i, ing in enumerate(ings):
-            n = find_nutrient(ing.name)
+            n = None if extract_marker(ing) else find_nutrient(ing.name)
             v = convert(ing.amount, ing.unit, n) if n and ing.amount is not None and ing.unit else None
             e = self._source(i, ing, n, v) if v is not None else None
             if e:
@@ -1722,6 +1821,25 @@ class Analyzer:
                     f"{_fmt(g['limit'])} мг/кг составляет {_share(total)}, больше 1", basis=g["basis"]))
 
     def _check_nutrient(self, ing: Ingredient, product: Product, report: Report) -> None:
+        marker = extract_marker(ing)
+        if marker:
+            v = convert(ing.amount, ing.unit, marker) if ing.unit else None
+            k = product.units_per_day if product.amounts_per_unit else 1
+            top = v * k if v is not None else None
+            up = marker.get("upper")
+            over = top is not None and up is not None and top > up
+            msg = (f"«{ing.name}» {_fmt(ing.amount)} {ing.unit or ''}: это масса экстракта, а не вещества «{marker['name']}» — "
+                   "сколько его в экстракте, на этикетке не указано, доза не установлена")
+            if top is None or up is None:
+                msg += ". Укажите стандартизацию экстракта (содержание вещества), чтобы проверить его по нормам"
+            elif over:
+                msg += (f". Если экстракт — в основном это вещество, верхний допустимый уровень ({_fmt(up)} {marker['unit']}) может быть "
+                        f"превышен: до {_fmt(top)} {marker['unit']}/сут. Укажите стандартизацию экстракта")
+            else:
+                msg += (f"; даже если весь экстракт — это вещество, {_fmt(top)} {marker['unit']}/сут не превышает верхний допустимый "
+                        f"уровень ({_fmt(up)} {marker['unit']})")
+            report.findings.append(Finding(Level.WARNING if over else Level.INFO, f"extract_marker:{marker['id']}", msg, ingredient=ing.name))
+            return
         nutrient, alias = match_nutrient(ing.name)
         if nutrient is None:
             log.debug("  нет в справочнике нормируемых веществ")

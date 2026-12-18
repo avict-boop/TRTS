@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.18";
-  const APP_BUILD = "40df02a8f8fe";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.19";
+  const APP_BUILD = "bc84200da402";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -1730,7 +1730,7 @@
       $("ocr-status").textContent = "Фото сохранено. Можно распознать заново или сразу перейти к тексту.";
     }
     $("pname").value = !name || name === "Без названия" ? "" : name;
-    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; doseUnverified = null; reviewRegimens = null; reviewPerDayAuto = null; }
+    if (perDay != null) { $("perday").value = perDayText(perDay); doseGuess = false; doseUnverified = null; doseMinOnly = null; reviewRegimens = null; reviewPerDayAuto = null; reviewPerDayMin = null; }
     if (perUnit != null) $("perunit").checked = perUnit;
     runHook = onRun || null;
     replaceHistory = historyId || null;
@@ -2166,8 +2166,8 @@
     $("comp-more").hidden = !$("comp-list-2").children.length;
   };
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
-  let doseGuess = false, doseUnverified = null, reviewRegimens = null, reviewPerDayAuto = null;
-  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; });   // число подтвердил человек
+  let doseGuess = false, doseUnverified = null, doseMinOnly = null, reviewRegimens = null, reviewPerDayAuto = null, reviewPerDayMin = null;
+  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; });   // число подтвердил человек
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
   function secRow(sec) {
@@ -2221,8 +2221,8 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
-    doseGuess = (d.found === false && !d.note.startsWith("Количества")) || !!d.unverified; doseUnverified = d.unverified || null;
-    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto;
+    doseGuess = (d.found === false && !d.note.startsWith("Количества")) || !!d.unverified || !!d.minOnly; doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
       : d.note ? `${d.note}. Проверьте.` : d.from ? `Определено по тексту: «${d.from.slice(0, 90)}». Проверьте.` : "Укажите, сколько таблеток/капсул/порций принимается в сутки.";
@@ -2243,9 +2243,12 @@
     unit: UNITS.includes(c.unit) ? c.unit : "", label_pct: num(c.label_pct != null ? String(c.label_pct).replace(".", ",") : ""),
     block: +String(c.block || 0) || 0, role: c.role || null,
     amount_min: Number.isFinite(c.amount_min) ? c.amount_min : null, negative: !!c.negative, textAmount: c.textAmount || null, reread: c.reread || null });
+  // режим приёма в тексте не найден: 1 в сутки — предположение, а не установленная доза (реоценка .17, M1)
+  const DOSE_NOT_FOUND = "режим приёма в тексте не найден — для расчёта принят 1 приём в сутки";
+  const textDoseWhy = (dose, text) => dose.unverified || (dose.found === false && dose.perUnit ? DOSE_NOT_FOUND : null) || unboundGroups(text, dose) || null;
   /** Текст этикетки → поля шага «Текст» (разбор правилами, без ИИ) — для проверки по одному и для пакета. */
   function fieldsFromText(raw, { layout = false } = {}) {
-    raw = String(raw).replace(/\r\n?/g, "\n");          // как в поле ввода: переносы строк — \n
+    raw = BadTextPrep.normText(String(raw).replace(/\r\n?/g, "\n"));   // как в поле ввода: переносы строк — \n; повторные пробелы — один
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
     const text = BadTextPrep.stripWebNoise(raw).text;
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(text);
@@ -2258,7 +2261,7 @@
     return { rawText: raw, name, compBlock, dose,
       rows: [...product.ingredients.filter((i) => i.amount != null), ...product.ingredients.filter((i) => i.amount == null)].map(fieldRow),
       secs: splitSections(text, compBlock).map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })),
-      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: dose.unverified || unboundGroups(text, dose) || null, percentLines: [], facts: null,
+      perDay: num(String(dose.perDay ?? "")), perUnit: !!dose.perUnit, doseUnverified: textDoseWhy(dose, text), doseMinOnly: dose.minOnly || null, perDayMin: dose.perDayMin ?? null, percentLines: [], facts: null,
       regimens: dose.groups || null, perDayAuto: dose.perDay ?? null };
   }
   function fieldsFromAI(ex) {
@@ -2272,17 +2275,41 @@
     const nm = /«\s*([^»\n]{2,60}?)\s*»/.exec(prep);
     const block = engine.extractComposition(prep), compBlock = block === prep ? "" : block;
     const secs = (p.sections.length ? p.sections.map((x) => ({ title: x.title, body: x.text })) : splitSections(prep, compBlock));
-    const g = aiGroups(ex.data, p, prep);
+    const g = aiGroups(ex.data, p, prep), part = aiPartialDose(ex.data, p, prep);
+    // ИИ приписал число строки одного вещества другому — привязка чисел к веществам не подтверждена
+    const bind = BadAIExtract.bindingConflicts(ex.data, engine);
+    const bound = bind.length ? `числа таблицы не привязаны к веществам: ${bind.slice(0, 3).join("; ")} — сверьте строки таблицы с фото` : null;
     // ИИ взял не последнюю колонку («1 капсула | 2 капсулы | %»): % строки — от другой колонки, не от числа ИИ
     const pct = (i) => (g.pctOther && i.label_pct != null ? { ...i, label_pct: null } : i);
     return {
       p, rawText: raw, name: p.name || (nm ? `«${nm[1]}»` : ""),
       rows: [...p.ingredients.filter((i) => i.amount != null).map(mark), ...p.ingredients.filter((i) => i.amount == null)].map(pct).map(fieldRow),
       secs: secs.map((x) => ({ title: String(x.title || ""), body: String(x.body || "") })), compBlock,
-      perDay: num(String(g.perDay ?? p.units_per_day ?? "")), perUnit: g.perUnit ?? !!p.amounts_per_unit, doseUnverified: p.dose_unverified || g.unbound || null,
-      regimens: g.groups, perDayAuto: g.perDay ?? p.units_per_day ?? null,
+      perDay: num(String(g.perDay ?? part.perDay ?? p.units_per_day ?? "")), perUnit: g.perUnit ?? !!p.amounts_per_unit,
+      doseUnverified: bound || p.dose_unverified || g.unbound || part.unverified || null, doseMinOnly: part.minOnly || null, perDayMin: aiPerDayMin(p, prep, g, part),
+      regimens: g.groups, perDayAuto: g.perDay ?? part.perDay ?? p.units_per_day ?? null,
       percentLines: aiPercentLines(ex), facts: factsFromAI(ex),
     };
+  }
+  /** Приём «от 1 до 2 капсул» по тексту этикетки — та же наибольшая доза, что у ИИ: наименьшая суточная доза. */
+  function aiPerDayMin(p, prep, g, part) {
+    if (g.groups || g.perDay != null || part.perDay != null || !p.amounts_per_unit) return null;
+    const td = BadTextPrep.dosing(prep);
+    return td.perDayMin != null && Math.abs(td.perDay - p.units_per_day) < 1e-9 * Math.max(1, td.perDay) ? td.perDayMin : null;
+  }
+  /** Режим приёма в анкете ИИ неполный (нет числа за приём или числа приёмов в сутки): пустое — не «1» (реоценка .17).
+      Полный режим из текста этикетки (правила) — берётся он; иначе «за приём известно, частота нет» — только нижняя
+      граница дозы; иначе доза не подтверждена. → { perDay?, minOnly?, unverified? } */
+  function aiPartialDose(data, p, prep) {
+    const d = (data && data.dosing) || {}, b = (data && data.amount_basis) || {};
+    if (b.kind === "per_day" || p.dose_unverified || (d.units_per_intake != null && d.intakes_per_day != null)) return {};
+    const td = BadTextPrep.dosing(prep);
+    if (td.found && !td.unverified && !td.minOnly && td.perUnit && p.amounts_per_unit)
+      return Math.abs(td.perDay - p.units_per_day) > 1e-9 * Math.max(1, td.perDay) ? { perDay: td.perDay } : {};
+    if (d.units_per_intake != null)
+      return { minOnly: `в ответе ИИ указано ${d.units_per_intake} ед. за приём, а сколько приёмов в сутки — нет; в тексте этикетки частота не найдена — посчитан один приём` };
+    return { unverified: d.intakes_per_day == null ? "режим приёма не найден ни в ответе ИИ, ни в тексте этикетки — для расчёта принят 1 приём в сутки"
+      : `в ответе ИИ не указано, сколько единиц за приём (приёмов в сутки — ${d.intakes_per_day}); в тексте этикетки полный режим не найден` };
   }
   /** Приём по группам (взрослые/дети) из текста этикетки для анкеты ИИ (дополнение к аудиту 57405a3).
       - количества на 1 единицу или порцию: группы, если наибольший приём совпал с приёмом из анкеты;
@@ -2381,6 +2408,10 @@
       label_text: [...labelText, ...f.percentLines].join("\n"),
       // приём и таблица в несвязанных единицах (капли и мл без соотношения на этикетке): превышение — «возможно» (D01)
       ...(f.doseUnverified ? { dose_unverified: f.doseUnverified } : {}),
+      // приём «от 1 до 2»: наименьшая суточная доза — пока поле «приёмов в сутки» не исправлено вручную
+      ...(f.perDayMin > 0 && f.perDayMin < f.perDay && f.perDayAuto != null && Math.abs(f.perDay - f.perDayAuto) < 1e-9 && !regimensFor(f) ? { units_per_day_min: f.perDayMin } : {}),
+      // частота приёма не указана («по 1 пастилке во время еды»): превышение при одном приёме — установлено, «в норме» — нет
+      ...(!f.doseUnverified && f.doseMinOnly ? { dose_min_only: f.doseMinOnly } : {}),
       // разный приём для взрослых и детей — дозы по каждой группе (D05/D06); правка поля «приёмов в сутки» — для наибольшего
       ...(regimensFor(f) ? { regimens: regimensFor(f) } : {}),
       // что ИИ увидел на изображении упаковки: знак ЕАС и код «Честный знак»
@@ -2399,8 +2430,8 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
-    doseGuess = !!f.doseUnverified; doseUnverified = f.doseUnverified;
-    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto;
+    doseGuess = !!f.doseUnverified || !!f.doseMinOnly; doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
       (p.dose_formula ? ` Расчёт: ${p.dose_formula}.` : "") + (f.doseUnverified ? " Единицы приёма и таблицы не связаны — укажите число вручную." : " Проверьте.") + groupHint();
@@ -2501,8 +2532,8 @@
       amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1", reread: rereadOf(r) }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
-      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified,
-      regimens: reviewRegimens, perDayAuto: reviewPerDayAuto,
+      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified, doseMinOnly,
+      regimens: reviewRegimens, perDayAuto: reviewPerDayAuto, perDayMin: reviewPerDayMin,
       percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
 
@@ -3301,11 +3332,13 @@
           n.group ? el("div", { class: "src" }, n.group) : null,
           el("div", { class: "amt" }, BadEngine.doseText(n, fmtNum)),
           ranged ? el("div", { class: "src" }, "диапазон: доля вещества зависит от формы, не названной на этикетке") : null,
+          n.regimen_min != null ? el("div", { class: "src" }, `при наименьшем приёме: ${fmtNum(n.regimen_min)} ${n.unit}/сут (нормы — по наибольшему)`) : null,
           // как написано на этикетке — только если отличается от названия нормы
           String(n.ingredient || "").toLowerCase() === String(n.name).toLowerCase() ? null : el("div", { class: "src" }, `на этикетке: ${n.ingredient}`),
-          el("div", { class: "badge " + (isOver ? "over" : st === "maybe" ? "maybe" : noUpper ? "none" : "fine") },
+          el("div", { class: "badge " + (isOver ? "over" : st === "maybe" ? "maybe" : n.unconfirmed || noUpper ? "none" : "fine") },
             isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`
               : st === "maybe" ? `Норма может быть превышена: наибольшее количество выше ${BadEngine.times(n.ratio_upper)}`
+              : n.unconfirmed ? "Число не подтверждено — вывод о норме не сделан"
               : noUpper ? "Верхний предел не установлен" : `${BadEngine.pctText(n)}% от допустимого предела`),
           noUpper ? null : el("div", { class: "meter", role: "img", "aria-label": `${Math.round(n.pct_upper)}% от верхнего допустимого уровня` },
             el("i", { class: isOver ? "over" : st === "maybe" ? "maybe" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
@@ -3362,7 +3395,8 @@
       const maybe = restDoses.filter((n) => BadEngine.overState(n) === "maybe").length;
       nodes.push(el("details", { class: "info-box", open: maybe || (!over.length && !c.critical) ? "" : null },
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} (${restDoses.length})` +
-          (maybe ? ` — у ${plural(maybe, "вещества", "веществ", "веществ")} возможно превышение` : " — в пределах нормы")),
+          (maybe ? ` — у ${plural(maybe, "вещества", "веществ", "веществ")} возможно превышение`
+            : restDoses.some((n) => n.unconfirmed) ? " — не все числа подтверждены" : " — в пределах нормы")),
         el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
     }
     const LABEL_IDS = new Set((r.label_checks || []).map((i) => i.id));

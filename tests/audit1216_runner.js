@@ -165,7 +165,9 @@ out.applyRegistry = { counts: rep.counts, codes: rep.findings.map((f) => f.code)
   globalThis.BadEngine = E;
   require("../site/js/export.js");
   const BE = globalThis.BadExport;
-  const okRep = { counts: { critical: 0, warning: 0, info: 1, ok: 3 }, label_checks: [{ id: "a", status: "ok" }], registry_checked: true };
+  // полный отчёт: список замечаний, итог и сверка с записью реестра (готовность строже с реоценки .17)
+  const okRep = { counts: { critical: 0, warning: 0, info: 1, ok: 3 }, label_checks: [{ id: "a", status: "ok" }], registry_checked: true,
+    findings: [], verdict: "СООТВЕТСТВУЕТ", sgr_label: { compared: true, partial: false, composition: true } };
   out.print = {
     ready: BE.printReadiness(okRep, { doubts: [] }),
     notChecked: BE.printReadiness({ ...okRep, registry_checked: false }, {}),

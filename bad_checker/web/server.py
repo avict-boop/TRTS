@@ -138,6 +138,14 @@ def _handle_analyze(payload: dict) -> dict:
     product.amounts_per_unit = per_unit
     # приём в единицах, не связанных с таблицей (капли и мл без соотношения): превышение — «возможно»
     product.dose_unverified = _text(payload, "dose_unverified") or None
+    # частота приёма не указана: превышение при одном приёме установлено, «в норме» — нет
+    product.dose_min_only = _text(payload, "dose_min_only") or None
+    # приём «по 1–2 капсулы»: наименьшее число единиц в сутки — только показ, нормы по units_per_day
+    lo = payload.get("units_per_day_min")
+    if lo is not None:
+        if isinstance(lo, bool) or not isinstance(lo, (int, float)) or not math.isfinite(lo) or not 0 < lo <= per_day:
+            raise ValueError("units_per_day_min — число больше 0 и не больше units_per_day")
+        product.units_per_day_min = float(lo)
     regs = payload.get("regimens")
     if regs is not None and not (isinstance(regs, list) and all(isinstance(r, dict) for r in regs)):
         raise ValueError("regimens — список объектов {kind, min_age, units_per_day}")

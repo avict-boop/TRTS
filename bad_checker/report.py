@@ -90,7 +90,7 @@ def to_text(report: Report) -> str:
         lines.append(f"  {'Вещество':<28}{'Доза':>12}  {'% АУП':>7}  {'% ВДУ':>7}  {'Превышение ВДУ':<14}")
         for n in report.nutrients:
             lines.append(f"  {n.name[:27]:<28}{dose_text(n):>14}"
-                         f"{pct_text(n, 'adequate') + '%':>9}  {'—' if n.upper is None else pct_text(n) + '%':>8}  {over_text(n) or '—'}")
+                         f"{pct_text(n, 'adequate') + '%':>9}  {'—' if n.upper is None else pct_text(n) + '%':>8}  {over_text(n) or ('не подтверждено' if n.unconfirmed else '—')}")
         lines.append("")
     label_ids = {i["id"] for i in report.label_checks}
     for f in _sorted(report):
@@ -109,7 +109,7 @@ def to_markdown(report: Report) -> str:
     if report.nutrients:
         out += ["| Вещество | Доза в сутки | % АУП | % ВДУ | Превышение ВДУ |", "|---|---:|---:|---:|---|"]
         for n in report.nutrients:
-            over = f"**{over_text(n)}**" if over_text(n) else "—"
+            over = f"**{over_text(n)}**" if over_text(n) else "число не подтверждено" if n.unconfirmed else "—"
             out.append(f"| {n.name}{f' ({n.group})' if n.group else ''} | {dose_text(n)} | {pct_text(n, 'adequate')}% | {'не уст.' if n.upper is None else pct_text(n) + '%'} | {over} |")
         out.append("")
     out.append("## Результаты проверки\n")

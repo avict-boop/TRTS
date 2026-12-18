@@ -21,8 +21,20 @@
   /** Готовность к печати: что ещё осталось сделать до решения о печати (по данным программы). */
   const OWN_LINE = new Set(["sgr_registry_error", "sgr_label_none", "sgr_label_partial"]);
   const LC_DONE = new Set(["ok", "na", "advice", "info"]);
+  const LEVELS = new Set(["critical", "warning", "info", "ok"]);
   function printReadiness(r, meta = {}) {
-    const c = r.counts || {}, left = [], fs = r.findings || [], lc = r.label_checks || [];
+    const c = r.counts || {}, left = [], fs = Array.isArray(r.findings) ? r.findings : [], lc = r.label_checks || [];
+    // целостность отчёта (реоценка .17): нет списка замечаний, неизвестная важность, итог не «соответствует»,
+    // неполный или повторяющийся список требований к этикетке — «готово» не выводится
+    if (!Array.isArray(r.findings)) left.push("проверить снова: в отчёте нет списка замечаний");
+    const odd = fs.filter((f) => !LEVELS.has(f.level)).length;
+    if (odd) left.push(`разобрать замечания с неизвестной важностью (${odd})`);
+    const want = ((root.BAD && root.BAD.data && root.BAD.data.rules && root.BAD.data.rules.label_check) || {}).items || [];
+    if (lc.length) {
+      const ids = lc.map((i) => i.id), miss = want.filter((w) => !ids.includes(w.id)).length, dup = ids.length - new Set(ids).size;
+      if (miss) left.push(`проверить этикетку снова: в отчёте нет ${miss} пунктов списка требований`);
+      if (dup) left.push(`проверить этикетку снова: пункты списка требований повторяются (${dup})`);
+    }
     // счёт — и по сводке, и по самим замечаниям: отчёт со сводкой «0» и замечанием внутри не «готов»
     const count = (lv) => Math.max(c[lv] || 0, fs.filter((f) => f.level === lv).length);
     const has = (code) => fs.some((f) => f.code === code);
@@ -36,13 +48,17 @@
     if (warn) left.push(`разобрать замечания (${warn})`);
     if (!lc.length) left.push("проверить этикетку по списку требований (текст этикетки не проверялся)");
     if (manual) left.push(`уточнить пункты этикетки вручную (${manual})`);
-    if (meta.doseGuess) left.push("указать режим приёма (в тексте не найден, принят 1 приём в сутки)");
+    if (meta.doseGuess) left.push("указать режим приёма (в тексте не найден или не установлен — проверьте число приёмов в сутки)");
     if (!r.registry_checked) left.push(has("sgr_registry_error") ? "сверить СГР с Единым реестром ЕАЭС (реестр не ответил — повторите проверку)"
       : "сверить СГР с Единым реестром ЕАЭС");
     else if (has("sgr_label_none") || r.sgr_label?.compared === false) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
     else if (has("sgr_label_partial") || r.sgr_label?.partial === true) left.push("сверить состав с приложением к СГР вручную (в реестре только часть этикетки)");
+    else if (!r.sgr_label) left.push("сверить этикетку с утверждённой в СГР (нет данных о сверке с записью реестра)");
+    else if (r.sgr_label.composition === false) left.push("сверить состав с приложением к СГР вручную (состав с записью реестра не сравнивался)");
     const doubts = (meta.doubts || []).length;
     if (doubts) left.push(`сверить с фото места, где ИИ сомневается (${doubts})`);
+    // итог не «соответствует», а причина в списке не названа — «готово» всё равно не выводится
+    if (!left.length && !/^СООТВЕТСТВУЕТ/.test(String(r.verdict || ""))) left.push(`итог проверки — «${r.verdict || "нет итога"}»: устранить причины`);
     return { ready: !left.length, left, note: PRINT_NOTE,
       status: left.length ? `Не готово к печати — осталось: ${left.join("; ")}.`
         : "Готово к печати по данным программы: замечаний нет, ручных пунктов нет, СГР сверено с реестром." };
@@ -54,11 +70,12 @@
     const kind = c.critical ? "critical" : c.warning ? "warning" : "ok";
     const doses = [...r.nutrients].sort((a, b) => b.ratio_upper - a.ratio_upper).map((n) => {
       const st = root.BadEngine.overState(n), over = st === "over";
-      return { name: n.group ? `${n.name} — ${n.group}` : n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)),
+      return { name: n.group ? `${n.name} — ${n.group}` : n.name, ingredient: n.ingredient !== n.name ? n.ingredient : "", daily: root.BadEngine.doseText(n, (x) => num(x)) + (n.regimen_min != null ? ` (при наименьшем приёме ${num(n.regimen_min)} ${n.unit})` : ""),
         adequate: n.adequate == null ? "не уст." : root.BadEngine.adequateText(n, (x) => num(x)),
         upper: n.upper == null ? "не уст." : root.BadEngine.limitText(n, (x) => num(x)) + (/^детям /.test(n.limit_note || "") ? " (дет.)" : ""),
         pctUpper: n.upper == null ? "—" : root.BadEngine.pctText(n) + "%", over, maybe: st === "maybe",
-        status: (st ? (n.limit_note ? "Предел " : "ВДУ ") + root.BadEngine.overText(n) : n.upper == null ? "ВДУ не установлен" : "В пределах нормы")
+        status: (st ? (n.limit_note ? "Предел " : "ВДУ ") + root.BadEngine.overText(n) : n.unconfirmed ? "Число не подтверждено — вывод о норме не сделан"
+          : n.upper == null ? "ВДУ не установлен" : "В пределах нормы")
           + (n.limit_note ? `; предел — ${n.limit_note}` : "") };
     });
     const LC = (r.label_checks || []).filter((i) => i.status !== "na");

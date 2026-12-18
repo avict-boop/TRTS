@@ -538,9 +538,41 @@ def composition_from_text(text: str) -> list[Ingredient]:
     return parse_composition_text(extract_composition(src))
 
 
+_SQUEEZE_RE = re.compile("[ \u00a0\u2007\u202f]{2,}|[\u00a0\u2007\u202f]")
+
+
+def squeeze(text: str | None) -> str:
+    """Повторные и неразрывные пробелы — один пробел (как squeeze в engine.js): вид текста не меняет разбор."""
+    return _SQUEEZE_RE.sub(" ", text or "")
+
+
+_SIDE_HEAD_RE = re.compile(r"^[ \t]*(?:\[[^\]\n]{1,60}\]|={2,}[^=\n]{1,60}={2,})[ \t]*$", re.M)
+
+
+def norm_text(text: str | None) -> str:
+    """Как normText в engine.js: повторные пробелы — один; сторона, дословно повторяющая уже встреченный текст,
+    разбирается один раз (заголовок стороны остаётся)."""
+    t = squeeze(text)
+    heads = list(_SIDE_HEAD_RE.finditer(t))
+    if not heads:
+        return t
+    key = lambda b: re.sub(r"\s+", " ", b).strip()
+    out = t[:heads[0].start()]
+    seen = {key(out)} - {""}
+    for i, h in enumerate(heads):
+        body = t[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(t)]
+        k = key(body)
+        out += h.group(0) + ("\n" if k and k in seen else body)
+        if k:
+            seen.add(k)
+    return out
+
+
 def product_from_text(text: str, name: str = "Без названия", units_per_day: float = 1.0,
                       label_text: str | None = None) -> Product:
     """Продукт из свободного текста (состав + этикетка, например после OCR)."""
+    text = norm_text(text)
+    label_text = None if label_text is None else norm_text(label_text)
     return Product(name=name, ingredients=composition_from_text(text),
                    units_per_day=units_per_day,
                    label_text=text if label_text is None else label_text)
@@ -594,6 +626,10 @@ def product_from_dict(data: dict) -> Product:
                 raw=item.get("raw", item["name"]),
                 block=int(item.get("block") or 0),
                 reread=item["reread"] if isinstance(item.get("reread"), dict) else None,
+                # нижняя граница, % на этикетке и «не содержит» — для повторного расчёта (ТЗ 18.12, разд. 08)
+                amount_min=_number(item["amount_min"], f"ingredients[{k}].amount_min") if item.get("amount_min") is not None else None,
+                label_pct=_number(item["label_pct"], f"ingredients[{k}].label_pct") if item.get("label_pct") is not None else None,
+                negative=item.get("negative") is True,
             ))
     if data.get("composition_text"):
         ingredients.extend(parse_composition_text(data["composition_text"]))
@@ -607,13 +643,33 @@ def product_from_dict(data: dict) -> Product:
     for key in ("name", "label_text"):
         if data.get(key) is not None and not isinstance(data[key], str):
             raise InputError(f"{key}: нужна строка, а не {json_type(data[key])}")
+    # признаки сомнения в дозе, группы приёма, аудитория и факты упаковки переносятся, а не теряются (ТЗ 18.12, разд. 08)
+    for key in ("dose_unverified", "dose_min_only"):
+        if dose.get(key) is not None and not isinstance(dose[key], str):
+            raise InputError(f"daily_dose.{key}: нужна строка (причина), а не {json_type(dose[key])}")
+    regs = data.get("regimens")
+    if regs is not None and not (isinstance(regs, list) and all(isinstance(r, dict) for r in regs)):
+        raise InputError("regimens: нужен список объектов {kind, min_age, units_per_day}")
+    for key in ("audience", "facts"):
+        if data.get(key) is not None and not isinstance(data[key], dict):
+            raise InputError(f"{key}: нужен объект, а не {json_type(data[key])}")
+    per_day = _number(dose.get("units_per_day", 1), "daily_dose.units_per_day", positive=True)
+    lo = _number(dose["units_per_day_min"], "daily_dose.units_per_day_min", positive=True) if dose.get("units_per_day_min") is not None else None
+    if lo is not None and lo > per_day:
+        raise InputError("daily_dose.units_per_day_min: больше units_per_day")
     return Product(
         name=data.get("name", "Без названия"),
         ingredients=ingredients,
-        units_per_day=_number(dose.get("units_per_day", 1), "daily_dose.units_per_day", positive=True),
+        units_per_day=per_day,
         amounts_per_unit=per_unit,
         unit_name=dose.get("unit_name", "порция"),
-        label_text=data.get("label_text", ""),
+        label_text=norm_text(data.get("label_text", "")),
+        audience=data.get("audience"),
+        facts=data.get("facts"),
+        dose_unverified=dose.get("dose_unverified") or None,
+        dose_min_only=dose.get("dose_min_only") or None,
+        units_per_day_min=lo,
+        regimens=regs or None,
     )
 
 

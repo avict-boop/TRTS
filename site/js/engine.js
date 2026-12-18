@@ -416,6 +416,27 @@
   }
 
   // ---------- форматирование ----------------------------------------------------
+  /** Повторные и неразрывные пробелы — один (как squeeze в textprep.js и parser.squeeze): вид текста не меняет разбор. */
+  const squeeze = (t) => String(t ?? "").replace(/[ \u00a0\u2007\u202f]{2,}|[\u00a0\u2007\u202f]/g, " ");
+  // как normText в textprep.js и parser.norm_text
+  const SIDE_HEAD_RE = /^[ \t]*(?:\[[^\]\n]{1,60}\]|={2,}[^=\n]{1,60}={2,})[ \t]*$/gm;
+  /** Сторона упаковки, дословно повторяющая уже встреченный текст («[Лицевая сторона] …» и «[Оборотная сторона] …» —
+   *  один и тот же файл дважды), разбирается один раз: иначе строки состава и дозы удваиваются (реоценка .17). Заголовок
+   *  стороны остаётся. Повторные пробелы — один (squeeze). */
+  function normText(t) {
+    t = squeeze(t);
+    const heads = [...t.matchAll(SIDE_HEAD_RE)];
+    if (!heads.length) return t;
+    const key = (b) => b.replace(/\s+/g, " ").trim();
+    let out = t.slice(0, heads[0].index);
+    const seen = new Set([key(out)].filter(Boolean));
+    heads.forEach((h, i) => {
+      const body = t.slice(h.index + h[0].length, i + 1 < heads.length ? heads[i + 1].index : t.length), k = key(body);
+      out += h[0] + (k && seen.has(k) ? "\n" : body);
+      if (k) seen.add(k);
+    });
+    return out;
+  }
   function fmt(x) {
     if (x >= 1e6) { const e = String(Math.trunc(x)).length - 1; return `${+(Math.floor((x / 10 ** e) * 10 + 0.5) / 10)}`.replace(".", ",") + `×10^${e}`; }
     let d = 3;
@@ -886,10 +907,18 @@
         label: ing.name.replace(/^[ (]+|[ (]+$/g, ""), block: ing.block || 0, secondary: false };
     }
     /** Источники каждого вещества и роли строк: count / parent / part / total (см. _sources в analyzer.py). */
+    /** «Экстракт плодов горького апельсина (биофлавоноиды цитрусовых) 50 мг»: 50 мг — масса экстракта, а не флавоноидов
+        (маркер в скобках без количества и без %). Доза маркера не установлена — не больше массы экстракта (реоценка .17, №166). */
+    const EXTRACT_RE = /^([^()]*(?:экстракт|extract)[^()]*)\(([^()]*)\)\s*$/iu;
+    function extractMarker(ing) {
+      const m = ing.amount != null && EXTRACT_RE.exec(normalize(ing.name));
+      if (!m || /\d|%/.test(m[2]) || findNutrient(m[1])) return null;
+      return findNutrient(m[2]) || null;
+    }
     function sources(ings) {
       const src = new Map(), byI = [];
       ings.forEach((ing, i) => {
-        const n = findNutrient(ing.name);
+        const n = extractMarker(ing) ? null : findNutrient(ing.name);
         const v = n && ing.amount != null && ing.unit ? convert(ing.amount, ing.unit, n) : null;
         const e = v != null ? source(i, ing, n, v) : null;
         if (e) src.set(ing, e);
@@ -981,7 +1010,7 @@
         // units — сколько единиц (капсул) принимает группа, если основа таблицы — порция из нескольких единиц
         label += ` (${fmt(+r.units > 0 ? +r.units : r.units_per_day)} в сутки)`;
         log(`Группа приёма «${label}»`);
-        return { label, r, rep: analyzeOne({ ...product, regimens: null, audience: aud, units_per_day: r.units_per_day }) };
+        return { label, r, rep: analyzeOne({ ...product, regimens: null, audience: aud, units_per_day: r.units_per_day, units_per_day_min: null }) };
       });
       const findings = [], nutrients = [], seen = new Set();
       for (const { label, rep } of runs) {
@@ -1002,6 +1031,7 @@
     function analyzeOne(product) {
       const p = { name: "Без названия", ingredients: [], units_per_day: 1, amounts_per_unit: true,
         unit_name: "порция", label_text: "", ...product };
+      p.label_text = normText(p.label_text);
       const findings = [], nutrientsOut = [], labelOut = [];
       log(`Анализ «${p.name}»: ${p.ingredients.length} компонентов, ${p.units_per_day} приёмов/сут, количества ` +
         `${p.amounts_per_unit ? "на 1 приём" : "на сутки"}; текст этикетки ${(p.label_text || "").length} символов`);
@@ -1070,12 +1100,18 @@
         pctGroupColumns(p, findings, add);
         checkFullText(p, add, findings);
         checkScopeDoses(p, add);
+        checkPartWhole(p, add);
         if (p.label_text) checkLabel(p.label_text, add, nutrientsOut, aud, p, labelOut);
         else add("warning", "label_missing", "Текст этикетки не передан — маркировка не проверялась; итог относится только к составу и дозам");   // итог без маркировки — не «соответствует»
       }
       unconfirmedByPct(findings, p);
       rereadOutcome(findings, p, add);
       if (p.dose_unverified) unverifiedDose(findings, p.dose_unverified);
+      else if (p.dose_min_only) minOnlyDose(findings, p.dose_min_only);
+      else if (p.amounts_per_unit && p.units_per_day_min > 0 && p.units_per_day_min < p.units_per_day) regimenRange(findings, nutrientsOut, p);
+      // строка таблицы доз: число не подтверждено — «в пределах нормы» в таблице и отчётах не пишется (реоценка .17, №177)
+      const unconf = new Set(findings.filter((f) => f.code.startsWith("dose_unconfirmed:")).map((f) => f.code.slice("dose_unconfirmed:".length)));
+      for (const r of nutrientsOut) if (unconf.has(r.nutrient_id)) r.unconfirmed = true;
       const rep = buildReport(p, findings, nutrientsOut, labelOut);
       log(`Итог: ${rep.verdict} (нарушений ${rep.counts.critical}, предупреждений ${rep.counts.warning}, ` +
         `инфо ${rep.counts.info}, ok ${rep.counts.ok})`);
@@ -1087,14 +1123,24 @@
     function unconfirmedByPct(findings, p = {}) {
       // число подтверждено повторным чтением строки по фрагменту фото (D09) — расходится, значит, % на этикетке: доза установлена
       const sure = rereadIds(p, "confirmed");
-      const ids = new Set(findings.filter((f) => f.code.startsWith("amount_check:")).map((f) => f.code.slice("amount_check:".length)).filter((id) => !sure.has(id)));
-      if (!ids.size) return;
+      // часть больше целого (evidence_mass): одно из чисел неверно — вывод «в норме» тоже не делается (реоценка .17, №162)
+      const why = new Map();
+      for (const f of findings) {
+        if (f.code.startsWith("amount_check:")) {
+          const id = f.code.slice("amount_check:".length);
+          if (!sure.has(id)) why.set(id, "прочитанное количество расходится с % на этикетке; сверьте число с фото");
+        } else if (f.code === "evidence_mass") {
+          const n = findNutrient(f.ingredient || "");
+          if (n && !why.has(n.id)) why.set(n.id, "количество больше, чем жиров в пищевой ценности; сверьте с документами изготовителя");
+        }
+      }
+      if (!why.size) return;
       for (const f of findings) {
         const m = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
-        if (!m || !ids.has(m[2])) continue;
+        if (!m || !why.has(m[2])) continue;
         f.level = "info"; f.code = `dose_unconfirmed:${m[2]}`;
-        f.message = `Вывод о дозе не сделан — прочитанное количество расходится с % на этикетке; сверьте число с фото. По прочитанному числу: ${f.message}`;
-        log(`Доза ${m[2]} не подтверждена: количество расходится с % на этикетке`);
+        f.message = `Вывод о дозе не сделан — ${why.get(m[2])}. По прочитанному числу: ${f.message}`;
+        log(`Доза ${m[2]} не подтверждена: ${why.get(m[2])}`);
       }
     }
     /** Повторное чтение строки по фрагменту фото (аудит 17.12, D09): ing.reread = { status: confirmed | conflict, first, second, row_text, coords }. */
@@ -1176,6 +1222,62 @@
       findings.push({ level: "warning", code: "dose_unverified", ingredient: null, basis: null,
         message: `Суточная доза не подтверждена: ${why}. Выводы о дозах — предварительные; укажите число приёмов в единицах таблицы и проверьте снова` });
       log(`Доза не подтверждена: ${why}`);
+    }
+
+    /** Частота приёма не указана («по 1 пастилке во время еды»): доза посчитана на один приём — это нижняя граница.
+        Превышение при одном приёме остаётся установленным; «в норме», «ниже нормы» не выводятся (реоценка .17). */
+    function minOnlyDose(findings, why) {
+      for (const f of findings) {
+        if (f.level === "critical" && /^(over_upper|child_over):/.test(f.code)) { f.message += " (уже при одном приёме в сутки)"; continue; }
+        const pos = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
+        if (!pos) continue;
+        f.level = "info"; f.code = `dose_unconfirmed:${pos[2]}`;
+        f.message = `Вывод о дозе не сделан — частота приёма не указана. При одном приёме в сутки: ${f.message}`;
+      }
+      findings.push({ level: "warning", code: "dose_frequency", ingredient: null, basis: null,
+        message: `Частота приёма не указана: ${why}. Дозы посчитаны на один приём в сутки — это наименьшая доза; укажите на этикетке, сколько раз в сутки принимать, и проверьте снова` });
+      log(`Частота приёма не указана: ${why}`);
+    }
+
+    /** Часть больше целого: жирной кислоты на 1 капсулу больше, чем жиров в пищевой ценности на ту же капсулу
+        («Омега-3 780 мг» и «жиры – 0,01 г»). Одно из чисел неверно — доза не установлена (реоценка .17, №162). */
+    const FACTS_FAT_RE = /(?:пищев[а-яё]*\s+(?:и\s+энергетическ[а-яё]*\s+)?|энергетическ[а-яё]*\s+)ценност[а-яё]*\s*\(?\s*(?:в|на)\s+(\d+(?:[.,]\d+)?)\s*([а-яёa-z]+)[^\n]{0,200}?(?<![а-яё])жир(?:ы|ов|а)?(?![а-яё])\s*[–—:|-]*\s*(\d+(?:[.,]\d+)?)\s*(мг|г)(?![а-яёa-z])/iu;
+    const MASS_G = { "г": 1, "мг": 1e-3, "мкг": 1e-6 };
+    function checkPartWhole(p, add) {
+      const m = p.amounts_per_unit && FACTS_FAT_RE.exec(p.label_text || "");
+      if (!m || +m[1].replace(",", ".") !== 1 || /^(?:г|гр|грамм|кг|мл|л|литр|миллилитр)/u.test(m[2].toLowerCase())) return;
+      const dec = (m[3].split(/[.,]/)[1] || "").length;
+      const fat = +m[3].replace(",", ".") * MASS_G[m[4].toLowerCase()];
+      const tol = 0.5 * 10 ** -dec * MASS_G[m[4].toLowerCase()];
+      for (const ing of p.ingredients) {
+        const n = ing.amount != null && MASS_G[ing.unit] ? findNutrient(ing.name) : null;
+        if (!n || !(n.group === "Жирные кислоты" || n.id === "phospholipids")) continue;
+        const g = ing.amount * MASS_G[ing.unit];
+        if (g > fat + tol + 1e-12)
+          add("warning", "evidence_mass", `${n.name}: ${fmt(ing.amount)} ${ing.unit} на 1 ${m[2]} — больше, чем жиров в пищевой ценности ` +
+            `на ту же единицу (${m[3]} ${m[4]}), а жирная кислота — часть жиров. Одно из чисел на этикетке неверно; доза не установлена — сверьте с документами изготовителя`,
+            { ingredient: ing.name });
+      }
+    }
+
+    /** Приём «по 1–2 капсулы»: нормы проверяются по наибольшему приёму (этикетка его разрешает), а в таблице и в выводах
+        показывается и суточная доза при наименьшем приёме (реоценка .17, №162/№166). */
+    function regimenRange(findings, nutrientsOut, p) {
+      const k = p.units_per_day_min / p.units_per_day;
+      for (const r of nutrientsOut) if (typeof r.daily_amount === "number") r.regimen_min = r.daily_amount * k;
+      const byId = new Map(nutrientsOut.map((r) => [r.nutrient_id, r]));
+      for (const f of findings) {
+        const m = /^(over_upper|over_upper_possible|over_upper_sex|child_over|child_over_possible):(.+)$/.exec(f.code);
+        const r = m && byId.get(m[2]);
+        if (!r || r.regimen_min == null) continue;
+        const lim = m[1].startsWith("child") ? null : r.upper_min ?? r.upper;   // для детей предел — п. 55, в таблице его нет
+        f.message += `${/[.!?]$/.test(f.message) ? "" : "."} При наименьшем приёме (${fmt(p.units_per_day_min)} в сутки) — ${fmt(r.regimen_min)} ${r.unit}/сут` +
+          (lim != null ? (r.regimen_min > lim ? ": предел превышен и при наименьшем приёме" : ": в пределах нормы — но этикетка допускает и наибольший приём") : "");
+      }
+      findings.push({ level: "info", code: "dose_range", ingredient: null, basis: null,
+        message: `Приём указан диапазоном: от ${fmt(p.units_per_day_min)} до ${fmt(p.units_per_day)} в сутки. Нормы проверены по наибольшему приёму` +
+          (nutrientsOut.length ? `; при наименьшем приёме в сутки: ${nutrientsOut.map((r) => `${r.name} — ${fmt(r.regimen_min)} ${r.unit}`).join(", ")}` : "") });
+      log(`Приём диапазоном: ${p.units_per_day_min}–${p.units_per_day} в сутки`);
     }
 
     function checkProhibited(ing, add, actives) {
@@ -1452,6 +1554,21 @@
       return String(roundHalfUp(x, d)).replace(".", ",");
     }
     function checkNutrient(ing, p, add, findings, out, withAmount, aud = { kind: "adult" }) {
+      const marker = extractMarker(ing);
+      if (marker) {
+        const v = ing.unit ? convert(ing.amount, ing.unit, marker) : null;
+        const k = p.amounts_per_unit ? p.units_per_day : 1, top = v != null ? v * k : null;
+        const over = top != null && marker.upper != null && top > marker.upper;
+        add(over ? "warning" : "info", `extract_marker:${marker.id}`,
+          `«${ing.name}» ${fmt(ing.amount)} ${ing.unit || ""}: это масса экстракта, а не вещества «${marker.name}» — сколько его в экстракте, ` +
+          "на этикетке не указано, доза не установлена" +
+          (top == null || marker.upper == null ? ". Укажите стандартизацию экстракта (содержание вещества), чтобы проверить его по нормам"
+            : over ? `. Если экстракт — в основном это вещество, верхний допустимый уровень (${fmt(marker.upper)} ${marker.unit}) может быть превышен: ` +
+              `до ${fmt(top)} ${marker.unit}/сут. Укажите стандартизацию экстракта`
+            : `; даже если весь экстракт — это вещество, ${fmt(top)} ${marker.unit}/сут не превышает верхний допустимый уровень (${fmt(marker.upper)} ${marker.unit})`),
+          { ingredient: ing.name });
+        return;
+      }
       let [n, alias] = matchNutrient(ing.name);
       if (!n) {
         log("  нет в справочнике нормируемых веществ");
@@ -2184,6 +2301,17 @@
         return withAmount.size ? { status: "ok", evidence: `указано для ${withAmount.size}` } : { status: "na" };
       },
       tech_function(item, t) {
+        /** «глицерин (Е422, загуститель)»: код внутри скобок, функция — следующая часть тех же скобок (короткая, без скобок) */
+        const inParens = (seg, tail) => {
+          if ((seg.match(/\(/g) || []).length <= (seg.match(/\)/g) || []).length) return "";
+          let d = 0, end = tail.length;
+          for (let i = 0; i < tail.length; i++) {
+            if (tail[i] === "(") d++;
+            else if (tail[i] === ")") { if (!d) { end = i; break; } d--; }
+          }
+          const part = (tail.slice(0, end).split(",")[1] || "").trim();
+          return part.length <= 40 && !part.includes("(") ? part : "";
+        };
         const words = R(item.words), codes = [], missing = [];
         const re = R("(?<![a-zа-я0-9])[eе]\\s?-?(\\d{3,4})([a-z]{0,2})(?![0-9])(?!\\s*(мг|мкг|mg|mcg|ме|iu)(?![а-яa-z]))");
         const g = new RegExp(re.source, "gu");
@@ -2199,7 +2327,7 @@
           if (R("\\d\\s*(мг|мкг|г)(?![а-я])").test(after)) continue;   // «E300 (аскорбиновая кислота) — 60 мг» — источник витамина, а не добавка
           const code = "E" + m[1] + m[2];
           codes.push(code);
-          if (!words.test(seg) && !words.test(after)) missing.push(code);
+          if (!words.test(seg) && !words.test(after) && !words.test(inParens(seg, t.slice(m.index + m[0].length, m.index + m[0].length + 80)))) missing.push(code);
         }
         if (!codes.length) return { status: "na" };
         if (missing.length) return { status: "fail", message: item.message.replace("{items}", fmtList(missing)), items: fmtList(missing) };
@@ -2519,12 +2647,13 @@
       return text.parseCompositionText(text.extractComposition(src));
     }
     function productFromText(src, opts = {}) {
+      src = normText(src);
       return {
         name: opts.name || "Без названия",
         ingredients: compositionFromText(src),
         units_per_day: opts.units_per_day ?? 1,
         amounts_per_unit: opts.amounts_per_unit ?? true,
-        label_text: opts.label_text ?? src,
+        label_text: normText(opts.label_text ?? src),
       };
     }
 

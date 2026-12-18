@@ -61,7 +61,7 @@ const lc = [{ id: "label_manufacturer", status: "ok" }];
 const pr = (rep, meta) => X.printReadiness(rep, meta);
 out.print = {
   empty: pr({ registry_checked: true }),
-  clean: pr({ registry_checked: true, findings: [], label_checks: lc }),
+  clean: pr({ registry_checked: true, findings: [], label_checks: lc, verdict: "СООТВЕТСТВУЕТ", sgr_label: { compared: true, partial: false, composition: true } }),
   noLabel: pr({ registry_checked: true, findings: [], label_checks: [] }),
   doseGuess: pr({ registry_checked: true, findings: [], label_checks: lc }, { doseGuess: true }),
   partial: pr({ registry_checked: true, findings: [{ level: "info", code: "sgr_label_partial", message: "часть" }], label_checks: lc }),

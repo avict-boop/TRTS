@@ -116,7 +116,8 @@
         const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product, ex, run);
-        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: true,
+        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: !(fields.doseUnverified || fields.doseMinOnly), doseWhy: fields.doseUnverified || fields.doseMinOnly || null,   // приём не установлен — не «найден» (ТЗ 18.12)
+         
           photo: images[0] ? images[0].file : null });
         warn();
         return finishItem(it, product, report, run);
@@ -300,7 +301,7 @@
         // D17: в пакете не выполнялись корректор и сверка с СГР моделью — итог не полный
         it.scope && it.scope.text_check !== "done" && it.scope.sgr_ai !== "done" ? "без проверки текста ИИ и сверки с СГР ИИ" : "",
         // режим приёма не найден или взят наибольший из нескольких — пересчёт на сутки надо проверить
-        it.doseFound === false ? "режим приёма не найден — принят 1 приём в сутки, проверьте" : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
+        it.doseFound === false ? (it.doseWhy ? `приём не установлен: ${it.doseWhy}` : "режим приёма не найден — принят 1 приём в сутки, проверьте") : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
     else sub = it.status;
     const li = el("li", { class: `b-item b-${it.state}${it.report ? " k-" + kindOf(it.report) : ""}`, "data-id": it.id },

@@ -740,11 +740,13 @@
           n.group ? el("div", { class: "src" }, n.group) : null,
           el("div", { class: "amt" }, BadEngine.doseText(n, fmtNum)),
           ranged ? el("div", { class: "src" }, "диапазон: доля вещества зависит от формы, не названной на этикетке") : null,
+          n.regimen_min != null ? el("div", { class: "src" }, `при наименьшем приёме: ${fmtNum(n.regimen_min)} ${n.unit}/сут (нормы — по наибольшему)`) : null,
           // как написано на этикетке — только если отличается от названия нормы
           String(n.ingredient || "").toLowerCase() === String(n.name).toLowerCase() ? null : el("div", { class: "src" }, `на этикетке: ${n.ingredient}`),
-          el("div", { class: "badge " + (isOver ? "over" : st === "maybe" ? "maybe" : noUpper ? "none" : "fine") },
+          el("div", { class: "badge " + (isOver ? "over" : st === "maybe" ? "maybe" : n.unconfirmed || noUpper ? "none" : "fine") },
             isOver ? `Норма превышена ${BadEngine.times(n.ratio_upper_min ?? n.ratio_upper)}`
               : st === "maybe" ? `Норма может быть превышена: наибольшее количество выше ${BadEngine.times(n.ratio_upper)}`
+              : n.unconfirmed ? "Число не подтверждено — вывод о норме не сделан"
               : noUpper ? "Верхний предел не установлен" : `${BadEngine.pctText(n)}% от допустимого предела`),
           noUpper ? null : el("div", { class: "meter", role: "img", "aria-label": `${Math.round(n.pct_upper)}% от верхнего допустимого уровня` },
             el("i", { class: isOver ? "over" : st === "maybe" ? "maybe" : "", style: `width:${Math.min(100, n.pct_upper)}%` })),
@@ -801,7 +803,8 @@
       const maybe = restDoses.filter((n) => BadEngine.overState(n) === "maybe").length;
       nodes.push(el("details", { class: "info-box", open: maybe || (!over.length && !c.critical) ? "" : null },
         el("summary", {}, `${over.length ? "Остальные дозы" : "Суточные дозы"} (${restDoses.length})` +
-          (maybe ? ` — у ${plural(maybe, "вещества", "веществ", "веществ")} возможно превышение` : " — в пределах нормы")),
+          (maybe ? ` — у ${plural(maybe, "вещества", "веществ", "веществ")} возможно превышение`
+            : restDoses.some((n) => n.unconfirmed) ? " — не все числа подтверждены" : " — в пределах нормы")),
         el("ul", { class: "doses" }, ...restDoses.map(doseItem))));
     }
     const LABEL_IDS = new Set((r.label_checks || []).map((i) => i.id));

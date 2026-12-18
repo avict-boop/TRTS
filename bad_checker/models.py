@@ -60,6 +60,10 @@ class Product:
     facts: Optional[dict] = None
     # Суточная доза не подтверждена (приём и таблица в несвязанных единицах): причина; превышение — «возможно»
     dose_unverified: Optional[str] = None
+    # Частота приёма не указана («по 1 пастилке во время еды»): доза — на один приём (нижняя граница); причина
+    dose_min_only: Optional[str] = None
+    # приём диапазоном «по 1–2 капсулы»: наименьшее число единиц в сутки (нормы проверяются по units_per_day — наибольшему)
+    units_per_day_min: Optional[float] = None
     # Приём по группам: [{"kind": "adult"|"child", "min_age": …, "units_per_day": …, "from": "…"}]; два и больше
     # (есть дети) — дозы считаются отдельно для каждой группы по её нормам (аудит 17.12, D05/D06)
     regimens: Optional[list] = None
@@ -99,6 +103,8 @@ class NutrientResult:
     # потребность — диапазоном (детям 11–14 лет фолаты 300–350 мкг): adequate — нижняя граница, adequate_max — верхняя
     adequate_max: Optional[float] = None
     group: Optional[str] = None           # группа приёма, если их несколько
+    regimen_min: Optional[float] = None   # суточное количество при наименьшем приёме («по 1–2 капсулы»)
+    unconfirmed: bool = False             # число не подтверждено (расходится с %, часть больше целого, приём не установлен)
 
     @property
     def low(self) -> float:
@@ -137,6 +143,10 @@ class NutrientResult:
         d["ratio_upper_min"] = round(self.ratio_upper_min, 2)
         if d["group"] is None:
             del d["group"]
+        if d["regimen_min"] is None:
+            del d["regimen_min"]
+        if not d["unconfirmed"]:
+            del d["unconfirmed"]
         return d
 
 
