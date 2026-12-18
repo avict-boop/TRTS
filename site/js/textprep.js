@@ -115,6 +115,7 @@
     const hits = [];
     for (const m of s.matchAll(COUNT_RE)) {
       if (/(содерж|в\s*$)/u.test(s.slice(Math.max(0, m.index - 12), m.index))) continue;
+      if (/(?:не (?:следует |рекомендуется )?(?:принимать|употреблять|применять)|не рекомендуется)\s*$/u.test(s.slice(0, m.index))) continue;
       const key = unitKey(m[4]), end = m.index + m[0].length;
       if (isMeasure(key) && (SOLVENT_AFTER.test(s.slice(end, end + 50)) || SOLVENT_BEFORE.test(s.slice(Math.max(0, m.index - 30), m.index)))) continue;
       const prev = hits[hits.length - 1];
@@ -129,27 +130,66 @@
     return hits;
   }
 
+  // время суток у приёма: «по 1 капсуле утром и по 2 вечером», «утром — 1 таблетка, вечером — 2»
+  const TOD_RE = /(?<![\p{L}])(утр\p{L}*|дн[её]м|в\s+обед|за\s+обедом|вечер\p{L}*|на\s+ночь|перед\s+сном|за\s+завтраком|за\s+ужином|morning|evening|at\s+night|bedtime)(?![\p{L}])/giu;
+  const todIn = (s) => [...String(s).matchAll(TOD_RE)].map((m) => m[1].toLowerCase().replace(/\s+/g, " ").replace(/^(утр|вечер)\p{L}*$/u, "$1"));
+  const DAILY_RE = /(в день|в сутки|ежедневно|daily|per day|a day|günde|сутки)/;
+  /** Приёмы одной фразы, разнесённые по времени суток, — один суточный приём с суммой («1 утром и 2 вечером» → 3).
+      Сливаются только соседние приёмы в одной единице без группы между ними, без «N раз» и у каждого — своё время суток
+      (после числа или перед ним). Остальные приёмы — как были. */
+  function mergeTimes(s, use) {
+    const out = [];
+    for (let i = 0; i < use.length;) {
+      let j = i;
+      const gap = (a, b) => s.slice(a ? a.index + a[0].length : 0, b ? b.index : s.length);
+      const ok = (k) => use[k].key === use[i].key && !TIMES_RE.test(gap(use[k], use[k + 1])) && !(use[k][3] != null);
+      while (j + 1 < use.length && ok(j) && ok(j + 1) && !WHO_ANY_1.test(gap(use[j], use[j + 1]))) j++;
+      if (j > i) {
+        const post = [], pre = [];
+        for (let k = i; k <= j; k++) {
+          post.push(todIn(gap(use[k], use[k + 1]).split(/[,;]|(?<![\p{L}])и(?![\p{L}])/u)[0]));
+          pre.push(todIn(gap(k > i ? use[k - 1] : (i ? use[i - 1] : null), use[k])));
+        }
+        const fit = (arr) => arr.every((x) => x.length === 1) && new Set(arr.map((x) => x[0])).size === arr.length;
+        if (fit(post) || fit(pre)) {
+          const sum = use.slice(i, j + 1).reduce((a, m) => a + toNum(m[2]), 0);
+          if (Number.isFinite(sum) && sum > 0) {
+            const last = use[j], m = [s.slice(use[i].index, last.index + last[0].length), use[i][1], String(sum), undefined, use[i][4]];
+            Object.assign(m, { index: use[i].index, key: use[i].key, times: (fit(post) ? post : pre).map((x) => x[0]) });
+            out.push(m);
+            i = j + 1;
+            continue;
+          }
+        }
+      }
+      out.push(use[i]);
+      i++;
+    }
+    return out;
+  }
+  const isDaily = (s) => DAILY_RE.test(s) || new Set(todIn(s)).size >= 2;
+
   /** Приёмов (единиц) в сутки: «по 2 капсулы 2 раза в день» → 4. Диапазон («по 1–3 капсулы») — наибольшее значение
       (для проверки верхнего допустимого уровня); несколько групп («взрослым по 1, детям по 2») — наибольшая.
       → { n, from, note, unit } или null; unit — ключ единицы («капсула», «мл», «нажатие»…). */
   function perDay(text) {
     text = expandAbbr(text);
     let best = null, cap = null, notDaily = null;
-    for (const sent of String(text).split(/[.;\n]/)) {
+    for (const sent of String(text).split(/[;\n]|\.(?!\d)/)) {
       const s = sent.toLowerCase().replace(/(\d)\s*,\s*(\d)/g, "$1,$2");
-      if (!/(в день|в сутки|ежедневно|daily|per day|a day|günde|сутки)/.test(s)) continue;
+      if (!isDaily(s)) continue;
       const hits = intakeHits(s);
       // сначала «по N …» / «take N …»; если таких нет — просто «N капсулы … в день»
-      const use = hits.some((m) => m[1]) ? hits.filter((m) => m[1]) : hits;
+      const use = ((ms) => ms.some((m) => m[1]) ? ms.filter((m) => m[1]) : ms)(mergeTimes(s, hits));
       if (use.length && !notDaily) notDaily = NOT_DAILY.exec(s);
       use.forEach((m, i) => {
         const lo = toNum(m[2]), hi = m[3] != null ? toNum(m[3]) : lo;
-        if (!(hi > 0)) return;
+        if (!Number.isFinite(hi) || !Number.isFinite(toNum(m[2])) || !(hi > 0)) return;
         const seg = s.slice(m.index + m[0].length, use[i + 1] ? use[i + 1].index : s.length);
         const k = TIMES_RE.exec(seg) || (i === 0 ? TIMES_RE.exec(s.slice(0, m.index)) : null);
         const kHi = !k ? 1 : k[1] ? +(k[2] || k[1]) : k[3] ? 1 : k[4] ? 2 : k[5] ? 3 : 4;
         const kLo = k && k[1] ? +k[1] : kHi;
-        const n = hi * kHi, hit = { n, from: sent.trim(), range: hi !== lo || kHi !== kLo, lo: lo * kLo, unit: m.key };
+        const n = hi * kHi, hit = { n, from: sent.trim(), range: hi !== lo || kHi !== kLo, lo: lo * kLo, unit: m.key, ...(m.times ? { times: m.times } : {}) };
         // «не более 4 капсул в сутки» — предел, а не режим приёма: только если режима нет
         if (/(не\s+более|не\s+больше|не\s+превыша\p{L}*|максимум|up to|no more than|max\.?)\s*$/u.test(s.slice(Math.max(0, m.index - 20), m.index))) {
           if (!cap || n > cap.n) cap = { ...hit, cap: true };
@@ -165,6 +205,7 @@
     if (best.cap) notes.push(`режим приёма не указан, есть только предел «не более ${fmtN(best.n)} в сутки» — для проверки взят он`);
     else if (best.range) notes.push(`приём от ${fmtN(best.lo)} до ${fmtN(best.n)} в сутки — для проверки взят наибольший (${fmtN(best.n)})`);
     if (best.groups) notes.push(`для разных групп разный приём — для проверки взят наибольший (${fmtN(best.n)} в сутки)`);
+    if (best.times) notes.push(`приём по времени суток (${best.times.map((x) => ({ утр: "утром", вечер: "вечером" })[x] || x).join(", ")}) сложен: ${fmtN(best.n)} в сутки`);
     if (notDaily) notes.push(`приём не ежедневный («${notDaily[0]}») — проверяется количество в день приёма`);
     return { n: best.n, from: best.from, note: notes.join("; "), unit: best.unit };
   }
@@ -172,6 +213,7 @@
   // для кого приём: «взрослым», «детям с 4 лет», «детям старше 14 лет, беременным» (аудит 17.12, D05/D06)
   const WHO_CHILD = /(?<![\p{L}])(?:дет\p{L}*|ребен\p{L}*|подрост\p{L}*)(?:[\s,]+\p{L}+){0,3}?[\s,]+(?:с|от|старше)\s*(\d+(?:[.,]\d+)?)\s*(лет|года|год|мес)|(?<![\p{L}])(?:дет\p{L}*|ребен\p{L}*|подрост\p{L}*)/iu;
   const WHO_ADULT = /(?<![\p{L}])(?:взросл\p{L}*|adults?)(?![\p{L}])/iu;
+  const WHO_ANY_1 = new RegExp(`${WHO_CHILD.source}|${WHO_ADULT.source}|беременн|кормящ`, "iu");
   /** Для кого фрагмент: { kind: "adult" } / { kind: "child", min_age } / null. «Взрослым и детям старше 14 лет» — взрослые. */
   function whoOf(seg) {
     const c = WHO_CHILD.exec(seg), a = WHO_ADULT.test(seg);
@@ -188,11 +230,11 @@
     const by = new Map();
     let plain = null;
     // перенос строки внутри фразы («…кормящим женщинам» / «по 1 капсуле в день, взрослым по 2…») — не конец фразы
-    for (const sent of String(text).replace(/\s*\n\s*/g, " ").split(/[.;]/)) {
+    for (const sent of String(text).replace(/\s*\n\s*/g, " ").split(/;|\.(?!\d)/)) {
       const s = sent.toLowerCase().replace(/(\d)\s*,\s*(\d)/g, "$1,$2");
-      if (!/(в день|в сутки|ежедневно|daily|per day|a day|сутки)/.test(s)) continue;
+      if (!isDaily(s)) continue;
       const hits = intakeHits(s);
-      const use = hits.some((m) => m[1]) ? hits.filter((m) => m[1]) : hits;
+      const use = ((ms) => ms.some((m) => m[1]) ? ms.filter((m) => m[1]) : ms)(mergeTimes(s, hits));
       let who = whoOf(s.slice(0, use[0] ? use[0].index : 0)), prevEnd = 0;
       use.forEach((m, i) => {
         const before = whoOf(s.slice(prevEnd, m.index));
@@ -200,7 +242,7 @@
         prevEnd = m.index + m[0].length;
         if (/(не\s+более|не\s+больше|не\s+превыша\p{L}*|максимум)\s*$/u.test(s.slice(Math.max(0, m.index - 20), m.index))) return;
         const hi = m[3] != null ? toNum(m[3]) : toNum(m[2]);
-        if (!(hi > 0)) return;
+        if (!Number.isFinite(hi) || !Number.isFinite(toNum(m[2])) || !(hi > 0)) return;
         const seg = s.slice(prevEnd, use[i + 1] ? use[i + 1].index : s.length);
         const k = TIMES_RE.exec(seg) || (i === 0 ? TIMES_RE.exec(s.slice(0, m.index)) : null);
         const kHi = !k ? 1 : k[1] ? +(k[2] || k[1]) : k[3] ? 1 : k[4] ? 2 : k[5] ? 3 : 4;
@@ -226,7 +268,7 @@
   const TRUNC = "⋯";
   function unreadGroups(text) {
     const t = expandAbbr(String(text)).replace(/\s*\n\s*/g, " ").replace(/\.{3,}|…/g, TRUNC);
-    const sents = t.split(/[.;]/);
+    const sents = t.split(/;|\.(?!\d)/);
     const missing = [];
     let read = false;
     sents.forEach((sent, si) => {
@@ -329,7 +371,38 @@
   const mlPerDrop = (text) => unitFactor(text, "капля", "мл");
 
   function dosing(text) {
+    // Явная масса порции в мг. Не преобразовываем содержание активных веществ в схему приёма.
+    const raw = String(text || "");
+    const hold = why => ({perDay:1,perUnit:true,found:false,unverified:why,note:why,from:null});
+    if (/\d+\s*\/\s*0+(?![\d.,/])\s*(?:таблет|капсул|мл|г\b|саше)/iu.test(raw))
+      return hold("Некорректная дробь в назначении. Сверьте знаменатель.");
+    if (/(?:затем|далее)\s+по\s*\d/iu.test(raw)) return hold("Разные этапы курса. Сверьте дозы каждого этапа отдельно.");
+    const bs = bases(raw);
+    const headings = bs.filter(x => /^состав|^содержани/iu.test(x.from));
+    // две таблицы на разные порции («Содержание в 2 капсулах: … Содержание в 1 капсуле: …»); заголовки колонок одной
+    // таблицы («в 1 капсуле, мг | в 2 капсулах, мг») — не две основы: между ними нет количеств
+    const ex = expandAbbr(raw);
+    if (headings.some((x, i) => i && x.unit + ":" + x.n !== headings[i - 1].unit + ":" + headings[i - 1].n &&
+        /\d+(?:[.,]\d+)?\s*(?:мкг|мг|г|ме|iu|ед|%)(?![\p{L}])/iu.test(ex.slice(headings[i - 1].at, x.at))))
+      return hold("Несколько основ состава. Привяжите каждую строку к её порции.");
+    // приём массой в мг при таблице на N г: «взрослым по 500 мг в день» при «Состав 100 г» → 0,005 основы
+    if (bs.length === 1 && bs[0].unit === "г" && bs[0].n > 0 && !dailyBasis(raw) && (raw.match(/(?<![\p{L}])по\s+\d/giu) || []).length === 1 &&
+        !/не\s+(?:следует\s+)?принимать|дет\p{L}*|беременн|кормящ/iu.test(raw)) {
+      const mg = /(?:взросл\p{L}*|принимать|употреблять|применять)\s+по\s+(\d+(?:[.,]\d+)?)\s*мг(?![\p{L}])\s*(?:(\d+)\s*раз\p{L}*\s*)?(?:в\s+(?:день|сутки)|ежедневно)/iu.exec(raw);
+      const n = mg ? +mg[1].replace(",", ".") * (mg[2] ? +mg[2] : 1) : 0;
+      if (n > 0) return { perDay: n / 1000 / bs[0].n, perUnit: true, found: true, from: mg[0],
+        note: `Приём ${fmtN(n)} мг в сутки, количества указаны на ${fmtN(bs[0].n)} г («${bs[0].from}») → ${fmtN(n / 1000 / bs[0].n)} × количество на ${fmtN(bs[0].n)} г` };
+    }
+    // «1 утром и 2 вечером» в разных единицах — суммировать нельзя
+    for (const sent of expandAbbr(raw).split(/[;\n]|\.(?!\d)/)) {
+      const ss = sent.toLowerCase(), hs = intakeHits(ss);
+      const mixed = hs.some((m, i) => i && m.key !== hs[i - 1].key && !WHO_ANY_1.test(ss.slice(hs[i - 1].index + hs[i - 1][0].length, m.index)) &&
+        todIn(ss.slice(hs[i - 1].index, m.index + m[0].length + 20)).length >= 2);
+      if (mixed && new Set(todIn(ss)).size >= 2)
+        return hold("Приёмы по времени суток указаны в разных единицах. Проверьте единицы утреннего и вечернего приёмов.");
+    }
     const r = dosingOne(text);
+    if (!Number.isFinite(r.perDay) || r.perDay<=0) return hold("Проверьте количество и частоту приёма.");
     const gs = groups(text), g = perDay(text);
     // приём по группам — с тем же пересчётом на основу таблицы, что и наибольший приём
     if (gs.length && g && !r.unverified && r.perUnit && gs.every((x) => sameUnit(x.unit, g.unit))) {

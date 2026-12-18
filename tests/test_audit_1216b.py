@@ -88,6 +88,7 @@ def test_recheck_fixed_only_when_rechecked(js):
     r = js["recheck"]
     assert r["noDose"]["fixed"] == [] and "не посчитана" in r["noDose"]["unknown"][0]
     assert r["vanished"]["fixed"] == [] and "не найдено" in r["vanished"]["unknown"][0]
+    assert not r["doseUnknown"]["fixed"] and r["doseUnknown"]["unknown"]
     assert r["doseOk"]["fixed"] == ["превышение"]
     assert r["noLabel"]["fixed"] == [] and "заново не проверялся" in r["noLabel"]["unknown"][0]
     assert r["labelOk"]["fixed"] == ["изготовитель"]

@@ -39,8 +39,8 @@
     if (meta.doseGuess) left.push("указать режим приёма (в тексте не найден, принят 1 приём в сутки)");
     if (!r.registry_checked) left.push(has("sgr_registry_error") ? "сверить СГР с Единым реестром ЕАЭС (реестр не ответил — повторите проверку)"
       : "сверить СГР с Единым реестром ЕАЭС");
-    else if (has("sgr_label_none")) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
-    else if (has("sgr_label_partial")) left.push("сверить состав с приложением к СГР вручную (в реестре только часть этикетки)");
+    else if (has("sgr_label_none") || r.sgr_label?.compared === false) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
+    else if (has("sgr_label_partial") || r.sgr_label?.partial === true) left.push("сверить состав с приложением к СГР вручную (в реестре только часть этикетки)");
     const doubts = (meta.doubts || []).length;
     if (doubts) left.push(`сверить с фото места, где ИИ сомневается (${doubts})`);
     return { ready: !left.length, left, note: PRINT_NOTE,

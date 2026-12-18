@@ -173,6 +173,9 @@ function replay(zipBytes, opts = {}) {
     if (opts.data === "site") data[n] = JSON.parse(fs.readFileSync(path.join(ROOT, "bad_checker", "data", n + ".json"), "utf8"));
     else data[n] = json(`resources/data/${n}.json`);
   }
+  if (typeof data.rules?.additive_use_pattern !== "string") {
+    throw new Error("Несовместимый справочник rules.json (additive_use_pattern). Для исторического повтора откройте сборку " + manifest.build + " / " + manifest.git_commit + ". Для сравнения с текущими правилами укажите --data site.");
+  }
   const hash = rulesHash(data);
   const engine = createEngine(data);
   const app = appFunctions();

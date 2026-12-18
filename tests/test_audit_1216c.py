@@ -174,6 +174,7 @@ def test_corrector_split_by_comma_names_the_reason(js):
 
 def test_print_readiness_from_data(js):
     g = js["gate"]
+    assert not g["uncompared"] and not g["partial"]
     assert g["ok"] and g["na"] and g["advice"]
     assert not g["fail"] and not g["unknown"] and not g["manual"] and not g["hiddenCritical"]
 

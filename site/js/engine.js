@@ -254,6 +254,18 @@
     const PORTION_HEAD = pyRe("^\\s*состав\\s+(?:на\\s+)?\\d+(?:[.,]\\d+)?\\s*(?:" + DU.adj + "(?:" + DU.units.flatMap(([, st]) => st).join("|") +
       ")|мл(?![а-я])|г(?![а-я])|ед(?![а-я]))[^:\\d]*(?:\\(\\s*\\d+(?:[.,]\\d+)?\\s*\\S+\\s*\\))?[^:\\d]*$", "i");
     function parseCompositionText(text) {
+      // Явная таблица на порцию — отдельный блок даже в однострочном OCR.
+      const chunks = String(text).split(/(?=состав\s+\d+\s+\p{L}+(?:\s+\p{L}+)?\s*:?\s*\|\s*масса\s*\|)/iu);
+      if (chunks.length > 1) {
+        const rows = [];
+        let offset = 0;
+        for (const chunk of chunks) {
+          const part = parseCompositionText(chunk);
+          for (const item of part) rows.push({...item, block:offset + (item.block || 0)});
+          offset = rows.reduce((a,x)=>Math.max(a,x.block+1),offset);
+        }
+        return rows;
+      }
       text = joinHyphenated(String(text));
       const orig = joinWrappedNames(text.split(/\r?\n/)), lines = orig.map((l) => l.replace(headSticky, ""));
       // «Состав 8 капель (2 мл)» — заголовок таблицы на порцию (аудит 17.12, D04), а не компонент
@@ -1117,21 +1129,19 @@
      *  (дополнение к аудиту 57405a3). Не отдельный: «взрослым, в т.ч. беременным… по 1» — то же число, что у взрослых. */
     function specialGroupRegimen(text) {
       const t = String(text || "").replace(/\s+/g, " ").toLowerCase().replace(/(?<![а-яёa-z])в\s*т\.\s*ч\./gu, "в том числе");
-      const adult = new Set([...t.matchAll(/взросл[а-яё]*[^.;]{0,120}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)/gu)].map((m) => m[1].replace(",", ".")));
-      for (const m of t.matchAll(/(?:беременным|кормящим)[^.;]{0,100}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*\d+)?\s*[а-яёa-z]*/gu)) {
+      const adult = new Set([...t.matchAll(/взросл[а-яё]*[^.;]{0,120}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?)/gu)].map((m) => m[1].replace(/\s/g,"").replace(/[–—]/g,"-").replace(/,/g, ".")));
+      for (const m of t.matchAll(/(?:беременным|кормящим)[^.;]{0,100}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?)\s*[а-яёa-z]*/gu)) {
         if (/(?:^|\s)не\s/.test(m[0])) continue;
-        if (!adult.size || [...adult].some((n) => n !== m[1].replace(",", "."))) return m[0].slice(0, 120);
+        if (!adult.size || [...adult].some((n) => n !== m[1].replace(/\s/g,"").replace(/[–—]/g,"-").replace(/,/g, "."))) return m[0].slice(0, 120);
       }
       return null;
     }
-    /** Суточная доза не подтверждена (единицы приёма и таблицы не связаны, основа 0, группы не привязаны):
-     *  превышение — «возможно», «в норме» и «ниже нормы» не выводятся, итог не может быть «соответствует». */
     function unverifiedDose(findings, why) {
       for (const f of findings) {
         const over = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code);
         if (over) {
           f.level = "warning"; f.code = `${over[1]}_possible:${over[2]}`;
-          f.message += `. Суточная доза не подтверждена (${why}) — превышение возможно, но не установлено: укажите приём в единицах таблицы`;
+          f.message = `${String(f.message).split(" — ")[0]} — суточная доза не подтверждена (${why}): превышение возможно, но не установлено; укажите приём в единицах таблицы`;
           continue;
         }
         const pos = /^(within|low|low_possible|no_upper):(.+)$/.exec(f.code);
@@ -1987,6 +1997,14 @@
           const win = t.slice(hit.index, hit.index + hit[0].length + (item.window ?? 80));
           if (!firstHit(item.need, win)) return { status: "fail", message: item.quality_message, evidence: ev(t, hit) };
         }
+        if (item.id === "label_date" || item.id === "label_shelf") {
+          const m = (item.id === "label_date" ? MADE_RE : EXP_RE).exec(t);
+          if (m) {
+            const key = dateOf(m).key, d = key % 100, mo = Math.floor(key / 100) % 100, y = Math.floor(key / 10000);
+            if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate())
+              return {status:"manual",message:"Календарная дата невозможна. Сверьте с оригиналом и документами партии.",evidence:m[0]};
+          }
+        }
         const bad = item.date_order ? dateOrder(t) : null;
         if (bad) return { status: "fail", message: item.order_message.replace("{exp}", bad[1]).replace("{made}", bad[0]), evidence: ev(t, hit, 90) };
         return { status: "ok", evidence: ev(t, hit) };
@@ -2167,6 +2185,9 @@
             return { status: "manual", message: item.role.message.replace("{match}", wordAt(comp, trig).replace(/^[eе]\s?-?(\d)/u, "E$1")).replace("{role}", roles[0]) };
         }
         const hit = firstAffirmed(item.patterns, t);
+        if (hit && ((item.id === "warn_polyol" && !/при чрезмерном употреблении (?:может|могут|может \(могут\)) оказывать слабительное действие/u.test(t)) ||
+            (item.id === "warn_aspartame" && !/содержит источник фенилаланина(?![а-я]| не )/u.test(t))))
+          return {status:"manual", message:"Фрагмент не подтверждает полное предупреждение. Проверьте текст и его место после состава.", evidence:ev(t,hit)};
         if (hit) for (const w of item.with || [])   // сахар и подсластитель — в надписи должно быть и то, и другое
           if (R(w.trigger).test(comp) && !R(w.need).test(t.slice(Math.max(0, hit.index - 20), hit.index + hit[0].length + 40)))
             return { status: "fail", message: w.message, evidence: ev(t, hit) };

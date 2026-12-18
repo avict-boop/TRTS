@@ -443,7 +443,7 @@
       const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code || "");
       if (!m || !ids.has(m[2])) continue;
       f.level = "warning"; f.code = `${m[1]}_possible:${m[2]}`;
-      f.message += ". Число этого вещества расходится с текстом этикетки — превышение возможно, но не установлено: сверьте количество и колонку таблицы";
+      f.message = `${String(f.message || "").split(" — ")[0]} — число этого вещества расходится с текстом этикетки: превышение возможно, но не установлено; сверьте количество и колонку таблицы`;
       n++;
     }
     return n;
@@ -530,8 +530,11 @@
       const amounts = ((row && Array.isArray(row.amounts)) ? row.amounts : [])
         .filter((x) => x && Number.isFinite(+x.amount) && +x.amount > 0)
         .map((x) => ({ amount: +x.amount, unit: normUnit(x.unit, cfg) || String(x.unit || "") }));
+      // D3: в справочнике vit_d 10 мкг = 400 МЕ. Для других веществ пересчёт не применяется.
+      const d3 = /^витамин\s*[дd]3$/iu.test(String(t.name || "").trim());
+      const mass = (x) => d3 && x.unit === "МЕ" ? { amount: x.amount / 40, unit: "мкг" } : x;
       const status = t.error ? "failed" : !row || row.found === false ? "not_found" : !amounts.length ? "no_amount"
-        : amounts.some((x) => sameAmount(x, first)) ? "confirmed" : "conflict";
+        : row.found === true && row.legible === true && amounts.every((x) => sameAmount(mass(x), mass(first))) ? "confirmed" : "conflict";
       a.reread = { status, reason: t.reason, fragment: k + 1, coords: !!t.coords, ...(t.full_retry ? { full_retry: true } : {}), row_text: row ? String(row.row_text || "") : "",
         legible: row ? row.legible !== false : null, amounts, first, ...(t.error ? { error: t.error } : {}) };
       const nm = a.name_ru || a.name, firstTxt = `${dec(first.amount)} ${first.unit}`;

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import datetime
 
 from .parser import normalize
 
@@ -202,6 +203,14 @@ class LabelChecker:
             win = t[hit.start(): hit.end() + item.get("window", 80)]
             if not _first(item["need"], win):
                 return {"status": "fail", "message": item["quality_message"], "evidence": self._ev(t, hit)}
+        if item["id"] in ("label_date", "label_shelf"):
+            m = (_MADE_RE if item["id"] == "label_date" else _EXP_RE).search(t)
+            if m:
+                key = _date_of(m)[0]
+                try:
+                    datetime.date(key // 10000, key // 100 % 100, key % 100)
+                except ValueError:
+                    return {"status": "manual", "message": "Календарная дата невозможна. Сверьте с оригиналом и документами партии.", "evidence": m.group(0)}
         bad = _date_order(t) if item.get("date_order") else None
         if bad:
             return {"status": "fail", "message": item["order_message"].replace("{exp}", bad[1]).replace("{made}", bad[0]),
@@ -444,6 +453,9 @@ class LabelChecker:
             if roles and all(r and not re.search(role["is"], r) for r in roles):
                 return {"status": "manual", "message": role["message"].replace("{match}", _ecode(_word(comp, trig))).replace("{role}", roles[0])}
         hit = _first_affirmed(item["patterns"], t)
+        if hit and ((item["id"] == "warn_polyol" and not re.search(r"при чрезмерном употреблении (?:может|могут|может \(могут\)) оказывать слабительное действие", t)) or
+                    (item["id"] == "warn_aspartame" and not re.search(r"содержит источник фенилаланина(?![а-я]| не )", t))):
+            return {"status": "manual", "message": "Фрагмент не подтверждает полное предупреждение. Проверьте текст и его место после состава.", "evidence": self._ev(t, hit)}
         if hit:
             for w in item.get("with", []):        # сахар и подсластитель — в надписи должно быть и то, и другое
                 if re.search(w["trigger"], comp) and not re.search(w["need"], t[max(0, hit.start() - 20): hit.end() + 40]):

@@ -174,7 +174,7 @@
     const sameText = text != null && base.text != null && norm(text) === norm(base.text);
     const used = new Set();
     const take = (pred) => { const i = newRows.findIndex((r, j) => !used.has(j) && pred(r)); if (i < 0) return null; used.add(i); return newRows[i]; };
-    const nutr = (id, group) => (rep.nutrients || []).filter((n) => n.nutrient_id === id && (!group || !n.group || kindOf(n.group) === kindOf(group)));
+    const nutr = (id, group) => (rep.nutrients || []).filter((n) => n.nutrient_id === id && (kindOf(n.group) === kindOf(group)));
     const oldUpper = (name) => { const d = ((snap && snap.doses) || []).find((x) => x[0] === name); return d ? d[4] : undefined; };
     const items = [];
     for (const o of oldRows) {
@@ -212,16 +212,13 @@
           continue;
         }
         const lo = n.daily_min ?? n.daily_amount, up = n.upper_min || n.upper;
-        if (!n.upper) { fixed({ kind: "dose_within_limit", daily: n.daily_amount, upper: null }); continue; }
+        if (!Number.isFinite(n.upper) || !(n.upper > 0) || n.daily_amount < 0) { unknown("верхний предел или доза не подтверждены"); continue; }
         if (lo > n.upper || n.daily_amount > up) { unknown("доза по-прежнему выше верхнего уровня или на границе"); continue; }
         fixed({ kind: "dose_within_limit", daily: n.daily_amount, upper: n.upper });
         continue;
       }
-      // запрещённый компонент: весь текст этикетки снова просмотрен и упоминания нет
-      if (/^prohibited:/.test(o.code) && (text ? text.trim() : lc.size)) { fixed({ kind: "full_text_scan" }); continue; }
-      // замечание о веществе (форма, % на этикетке и т. п.): вещество найдено и проверено заново тем же критерием
-      const sub = /^[a-z_]+:(.+)$/.exec(o.code);
-      if (sub && nutr(sub[1], o.group).some((x) => Number.isFinite(x.daily_amount))) { fixed({ kind: "same_substance_rechecked" }); continue; }
+      // Обнаружение вещества не подтверждает форму, допуск или полноту сканирования.
+      // Без отдельной положительной проверки сохраняем старый пункт открытым.
       unknown("нет отдельной успешной проверки этого критерия — подтвердите по этикетке");
     }
     const out = { fixed: [], kept: [], unknown: [], added: [], items };

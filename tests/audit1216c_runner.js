@@ -139,8 +139,10 @@ const changed = orzax.transcript.replace("12,5 мкг", "125 мкг");
     .map(([k, w, r]) => [k, { plain: F.build(w, [], { typos: [{ wrong: w, right: r }] }).plain, meaning: F.changesMeaning(w, r) }]));
 
   // ---- готовность к печати — по самим данным, а не только по сводке
-  const sample = { registry_checked: true, counts: { critical: 0, warning: 0 }, sgr_label: { compared: false }, findings: [] };
+  const sample = { registry_checked: true, counts: { critical: 0, warning: 0 }, sgr_label: { compared: true, partial: false }, findings: [] };
   out.gate = Object.fromEntries(["ok", "fail", "na", "unknown", "manual", "advice"].map((st) => [st, BX.printReadiness({ ...sample, label_checks: [{ id: "t", status: st, message: "м" }] }).ready]));
+  out.gate.uncompared = BX.printReadiness({ ...sample, sgr_label:{compared:false}, label_checks:[{id:"t",status:"ok"}] }).ready;
+  out.gate.partial = BX.printReadiness({ ...sample, sgr_label:{compared:true,partial:true}, label_checks:[{id:"t",status:"ok"}] }).ready;
   out.gate.hiddenCritical = BX.printReadiness({ ...sample, label_checks: [{ id: "t", status: "ok" }], findings: [{ level: "critical", code: "x", message: "y" }] }).ready;
 
   // ---- «Состав: цинк 10 мг.»: замечание о % АУП — один раз (не 11 при 10 в итоге)

@@ -44,19 +44,19 @@ def _reread_amt(x) -> str:
     return f"{_fmt(a)} {u}"
 
 
-_SPECIAL_RE = re.compile(r"(?:беременным|кормящим)[^.;]{0,100}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*\d+)?\s*[а-яёa-z]*")
-_ADULT_COUNT_RE = re.compile(r"взросл[а-яё]*[^.;]{0,120}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?)")
+_SPECIAL_RE = re.compile(r"(?:беременным|кормящим)[^.;]{0,100}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?)\s*[а-яёa-z]*")
+_ADULT_COUNT_RE = re.compile(r"взросл[а-яё]*[^.;]{0,120}?(?<![а-яёa-z])по\s+(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?)")
 
 
 def _special_group_regimen(text: str | None) -> str | None:
     """«беременным и кормящим женщинам по 1 капсуле, взрослым по 2» — отдельный приём для групп без норм в программе
     (как specialGroupRegimen). Не отдельный: «взрослым, в т.ч. беременным… по 1» — то же число, что у взрослых."""
     t = re.sub(r"(?<![а-яёa-z])в\s*т\.\s*ч\.", "в том числе", re.sub(r"\s+", " ", text or "").lower())
-    adult = {m.group(1).replace(",", ".") for m in _ADULT_COUNT_RE.finditer(t)}
+    adult = {re.sub(r"\s+", "", m.group(1)).replace("–", "-").replace("—", "-").replace(",", ".") for m in _ADULT_COUNT_RE.finditer(t)}
     for m in _SPECIAL_RE.finditer(t):
         if re.search(r"(?:^|\s)не\s", m.group(0)):
             continue
-        if not adult or any(n != m.group(1).replace(",", ".") for n in adult):
+        if not adult or any(n != re.sub(r"\s+", "", m.group(1)).replace("–", "-").replace("—", "-").replace(",", ".") for n in adult):
             return m.group(0)[:120]
     return None
 
@@ -930,8 +930,8 @@ class Analyzer:
             if m:
                 f.level = Level.WARNING
                 f.code = f"{m.group(1)}_possible:{m.group(2)}"
-                f.message += (f". Суточная доза не подтверждена ({why}) — превышение возможно, но не установлено: "
-                              "укажите приём в единицах таблицы")
+                f.message = (f"{f.message.split(' — ')[0]} — суточная доза не подтверждена ({why}): превышение возможно, "
+                             "но не установлено; укажите приём в единицах таблицы")
                 continue
             pos = re.match(r"^(within|low|low_possible|no_upper):(.+)$", f.code)
             if not pos:

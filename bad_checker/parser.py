@@ -301,6 +301,16 @@ def parse_composition_text(text: str) -> list[Ingredient]:
       Из строк после списка (таблица «Состав содержимого…») берутся только пары «название количество».
     * Иначе каждый компонент — отдельная строка или часть строки через «;».
     """
+    chunks = [c for c in re.split(r"(?=состав\s+\d+\s+[^\W\d_]+(?:\s+[^\W\d_]+)?\s*:?\s*\|\s*масса\s*\|)", text, flags=re.I) if c]
+    if len(chunks) > 1:
+        rows, offset = [], 0
+        for chunk in chunks:
+            part = parse_composition_text(chunk)
+            for item in part:
+                item.block += offset
+                rows.append(item)
+            offset = max((x.block + 1 for x in rows), default=offset)
+        return rows
     text = join_hyphenated(text)
     orig = join_wrapped_names(text.splitlines())
     lines = [_COMPOSITION_HEAD_RE.sub("", l, count=1) for l in orig]

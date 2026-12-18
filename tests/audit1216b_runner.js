@@ -77,7 +77,8 @@ const dose = { snap: { findings: [["critical", "over_upper:magnesium", "прев
 out.recheck = {
   noDose: recheck(dose, { findings: [], registry_checked: true, nutrients: [{ nutrient_id: "magnesium", daily_amount: null }] }),
   vanished: recheck(dose, { findings: [], registry_checked: true, nutrients: [] }),
-  doseOk: recheck(dose, { findings: [], registry_checked: true, nutrients: [{ nutrient_id: "magnesium", daily_amount: 100 }] }),
+  doseUnknown: recheck(dose, { findings: [], registry_checked: true, nutrients: [{ nutrient_id: "magnesium", daily_amount: 100 }] }),
+  doseOk: recheck(dose, { findings: [], registry_checked: true, nutrients: [{ nutrient_id: "magnesium", daily_amount: 100, upper: 350 }] }),
   noLabel: recheck(label, { findings: [], label_checks: [], registry_checked: true }),
   labelOk: recheck(label, { findings: [], label_checks: [{ id: "label_manufacturer", status: "ok" }], registry_checked: true }),
   compPartial: recheck(comp, { findings: [], registry_checked: true, sgr_label: { compared: true, partial: true, composition: false } }),
