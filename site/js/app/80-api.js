@@ -15,7 +15,8 @@
       found: f.dose.found !== false }, source_type: "rules_parser", note: f.dose.note || null, assumption: f.dose.found === false ? "принят 1 приём в сутки (doseGuess)" : null, adopted: true });
     const report = analyzeAIProduct(product, null, run);
     return { product, report, perDay: product.units_per_day, perUnit: f.perUnit, doseNote: f.dose.note,
-      doseFound: f.dose.found !== false, removed: prep.removed };
+      // «приём найден» — тем же правилом, что на экране: не найден, не связан с таблицей или без частоты — не найден
+      doseFound: !doseGuessOf(f), doseWhy: f.doseUnverified || f.doseMinOnly || null, removed: prep.removed };
   }
   /** Проверка СГР по реестру для продукта пакета (null — сервер не подключён). */
   const registryCheck = (product, run = null) => registryUrl()
@@ -30,7 +31,7 @@
   }
   APP.openPhotoFile = (file, source) => toTool(file, source);
   APP.batch = {
-    extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI,
+    extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI, doseGuessOf,
     analyzeProduct: async (p, ex = null, run = null) => { await dataReady; return analyzeAIProduct(p, ex, run); },
     audit: AUD, newRun, auditFile, auditText, auditRevision, readinessOf, registryAxes, auditDialog: (o) => auditDialog(o), auditOutput, auditDeliverBatch,
     ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,

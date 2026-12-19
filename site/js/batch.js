@@ -116,7 +116,7 @@
         const p = fields.p;
         it.status = "Проверяю состав…"; renderItem(it);
         const report = await A().analyzeProduct(product, ex, run);
-        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: !(fields.doseUnverified || fields.doseMinOnly), doseWhy: fields.doseUnverified || fields.doseMinOnly || null,   // приём не установлен — не «найден» (ТЗ 18.12)
+        Object.assign(it, { ai: ex, note: ex.note, text: fields.rawText, product, report, perDay: product.units_per_day, perUnit: product.amounts_per_unit, doseNote: p.basisNote, doseFound: !A().doseGuessOf(fields), doseWhy: fields.doseUnverified || fields.doseMinOnly || null,   // приём не установлен — не «найден» (ТЗ 18.12)
          
           photo: images[0] ? images[0].file : null });
         warn();
@@ -146,8 +146,8 @@
     it.status = "Проверяю состав…"; renderItem(it);
     // макет PDF/Word без фото — как «Загрузить макет» по одному (название — первая строка)
     const layout = !images.length && it.sources.length > 0 && it.sources.every((x) => x.layout);
-    const { product, report, perDay, perUnit, doseNote, doseFound, removed } = await A().analyzeText(it.text, { name: it.name, layout, run });
-    it.perUnit = perUnit; it.doseNote = doseNote; it.doseFound = doseFound; it.removed = removed;
+    const { product, report, perDay, perUnit, doseNote, doseFound, doseWhy, removed } = await A().analyzeText(it.text, { name: it.name, layout, run });
+    it.perUnit = perUnit; it.doseNote = doseNote; it.doseFound = doseFound; it.doseWhy = doseWhy; it.removed = removed;
     if (!product.ingredients.length) throw new Error("не найден состав — откройте и проверьте текст");
     it.product = product; it.report = report; it.perDay = perDay;
     it.photo = images[0] ? images[0].file : null;
@@ -214,7 +214,7 @@
     // итог в журнале ИИ — после реестра: замечания реестра меняют итог, журнал должен совпадать с отчётом
     if (it.ai) it.ai.log.final = { verdict: report.verdict, counts: report.counts, registry: it.registry ? it.registry.status : null,
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run);
+    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run, { doubts: aiDoubtsOf(it), doseGuess: it.doseFound === false });
     it.scope = scopeOf(it);
     if (run) {
       run.set({ check_scope: it.scope });
@@ -376,6 +376,9 @@
     }
     A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.${it.warn ? " " + it.warn : ""}`,
       photoFile: photo ? photo.file : null, historyId: it.histId, run: it.run || null,
+      // режим приёма позиции — как в строке пакета и XLSX (не «подтверждён» только потому, что число передано)
+      dose: it.product ? { guess: it.doseFound === false, unverified: it.product.dose_unverified || null, minOnly: it.product.dose_min_only || null,
+        regimens: it.product.regimens || null, perDayMin: it.product.units_per_day_min ?? null } : null,
       onRun: (report, product, reg) => {
         it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
         if (reg) it.registry = reg;
@@ -418,6 +421,9 @@
     if (summary.length) summary.push([], [null, "Важно", null, null, null, null, null, null, null, null, null, null, null, BadExport.PRINT_NOTE]);
     // в пакете не выполняются проверка текста ИИ и сверка с СГР с помощью ИИ — сказать прямо, чтобы итог не выглядел полным
     if (summary.length) summary.push([null, "Состав проверки", null, null, null, null, null, null, null, null, null, null, null, BATCH_SCOPE_NOTE]);
+    // по каким редакциям нормативных документов сделаны выводы (ТЗ .20)
+    if (summary.length && BadExport.editions().length) summary.push([null, "Редакции норм", null, null, null, null, null, null, null, null, null, null, null,
+      `${BadExport.EDITIONS_TITLE}: ${BadExport.editions().join("; ")}.`]);
     const findings = [];
     done.forEach((it) => it.report.findings.filter((f) => f.level !== "ok").forEach((f) => findings.push([
       it.product.name !== "Без названия" ? it.product.name : it.name, { v: levelName[f.level], fill: f.level === "info" ? null : f.level },

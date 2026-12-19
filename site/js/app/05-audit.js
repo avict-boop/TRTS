@@ -360,5 +360,5 @@
     return { network: r.status === "error" ? "failed" : r.status === "manual" ? "not_connected" : r.status === "loading" ? "pending" : "ok",
       search: r.status === "found" ? "found" : r.status === "not_found" ? "not_found" : r.status === "no_number" ? "no_number" : r.status === "error" ? "unknown" : r.status === "manual" ? "not_run" : r.status,
       number: r.number || null, document: r.record && r.record.data ? { number: r.record.data.NUMB_DOC || null, status: (r.record.data.STATUS && r.record.data.STATUS.name) || null, date: r.record.data.DATE_DOC || null } : null,
-      scope: d ? { overall: d.overall ?? null, partial: !!d.partial, composition: !!(d.composition || d.compositionMissing), fixes: (d.fixes || []).length } : null, error: r.error || null };
+      scope: d ? { overall: d.overall ?? null, partial: !!d.partial, composition: !!d.composition, composition_missing: !!d.compositionMissing, fixes: (d.fixes || []).length } : null, error: r.error || null };
   }

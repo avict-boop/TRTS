@@ -1,5 +1,5 @@
 // Кэш оболочки приложения: страница открывается без сети, справочники обновляются при наличии сети.
-const CACHE = "bad-checker-v84";
+const CACHE = "bad-checker-v85";
 const SHELL = ["./", "index.html", "css/palettes.css", "css/app.css", "js/theme.js", "js/engine.js", "js/sgrlabel.js", "js/registry.js", "js/sgrai.js", "js/sync.js", "js/textprep.js", "js/aiextract.js", "js/intake.js", "js/xlsx.js", "js/labelfix.js", "js/export.js", "js/audit.js", "js/auditexport.js", "js/app.js", "js/ref.js", "js/batch.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/logo.svg", "icons/apple-touch-icon.png", "data/prohibited.json", "data/nutrients.json", "data/additives.json", "data/rules.json", "data/special.json"];
 

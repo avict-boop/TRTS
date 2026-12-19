@@ -101,6 +101,10 @@
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
   let doseGuess = false, doseUnverified = null, doseMinOnly = null, reviewRegimens = null, reviewPerDayAuto = null, reviewPerDayMin = null;
   $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; });   // число подтвердил человек
+  /** Режим приёма — догадка: не найден в тексте (принят 1 приём), единицы не связаны или частота не указана.
+   *  Одно правило для экрана, истории, отчёта и пакета (ТЗ .20: одна оценка готовности на всех путях). */
+  const doseGuessOf = (f) => (!!f.dose && f.dose.found === false && !String(f.dose.note || "").startsWith("Количества"))
+    || !!(f.dose && (f.dose.unverified || f.dose.minOnly)) || !!f.doseUnverified || !!f.doseMinOnly;
   $("comp-add").addEventListener("click", () => { const r = compRow(); $("comp-list").append(r); r.querySelector("input").focus(); countComps(); });
 
   function secRow(sec) {
@@ -127,6 +131,8 @@
   async function toReview(text, note, opts = {}) {
     await dataReady;
     if (!engine) return;
+    // новый разбор — сохранённые в истории сомнения ИИ и данные упаковки к нему не относятся (их восстанавливает openEntry после разбора)
+    restoredFacts = null; restoredDoubts = null;
     $("raw-text").value = text;
     lastSource = note || "";
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
@@ -154,7 +160,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
-    doseGuess = (d.found === false && !d.note.startsWith("Количества")) || !!d.unverified || !!d.minOnly; doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
@@ -363,7 +369,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
-    doseGuess = !!f.doseUnverified || !!f.doseMinOnly; doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
@@ -434,9 +440,15 @@
     let extra = [];
     if (ex && ex.data) {
       const text = String(ex.data.transcript || "");
-      extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
-      // превышение по числу, которое расходится с текстом этикетки, — «возможно» (Хепалекс, колонка «2 капсулы»)
-      if (extra.length) BadAIExtract.demoteDisputed(rep.findings, extra);
+      const parsed = engine.productFromText(text);
+      extra = BadAIExtract.textFindings(product, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+      // превышение по числу, которое расходится с текстом этикетки, — «возможно» (Хепалекс, колонка «2 капсулы»);
+      // превышение, которое есть и по числу из текста (и в другой группе приёма), — остаётся нарушением (ТЗ .20)
+      if (extra.length) {
+        const before = rep.verdict, proven = BadAIExtract.provenByText(product, parsed, engine, extra);
+        const n = BadAIExtract.demoteDisputed(rep.findings, extra, proven);
+        dbg(`Сверка ИИ с текстом: смягчено ${n} превышений по спорному числу, подтверждено обоими чтениями — ${proven.size}; итог до сверки — «${before}»`);
+      }
       if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
     }
     auditAnalyzeEnd(run, sp, product, rep, ex, extra);

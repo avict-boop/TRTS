@@ -151,6 +151,8 @@
     }
     const dbt = aiDoubts();
     if (dbt.length) out.push("", "## Сомнения ИИ при распознавании", "", ...dbt.map((x) => `- ${x}`));
+    const eds = BadExport.editions();
+    if (eds.length) out.push("", `## ${BadExport.EDITIONS_TITLE}`, "", ...eds.map((x) => `- ${x}`));
     return out.join("\n");
   }
   async function shareReport() {

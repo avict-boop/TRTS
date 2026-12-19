@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from .models import Level, NutrientResult, Report, pct, times
 
@@ -9,6 +10,15 @@ ORDER = [Level.CRITICAL, Level.WARNING, Level.INFO, Level.OK]
 DISCLAIMER = ("Результат носит справочный характер и не заменяет экспертизу и государственную регистрацию (СГР). "
               "Нормы перенесены из ТР ТС 021/2011 (ред. 22.04.2024) и Единых сан.-эпид. требований "
               "(Решение № 299, ред. 28.07.2026).")
+
+
+# редакции нормативных документов в справочниках (rules.json → norm_editions) — как в отчётах приложения (ТЗ .20)
+_EDITIONS = json.loads((Path(__file__).parent / "data" / "rules.json").read_text(encoding="utf-8")).get("norm_editions", {}).get("items", [])
+EDITIONS_TITLE = "Редакции нормативных документов в справочниках программы"
+
+
+def editions() -> list[str]:
+    return [f"{i['short']} — {'ред. от ' + i['edition'] if i.get('edition') else 'без изменений'}" for i in _EDITIONS]
 
 
 LC_MARK = {"fail": "✗", "advice": "!", "manual": "?", "info": "i", "ok": "✓"}
@@ -100,6 +110,8 @@ def to_text(report: Report) -> str:
         if f.basis:
             lines.append(f"    основание: {f.basis}")
     lines += [""] + _label_lines(report) + [DISCLAIMER]
+    if editions():
+        lines.append(f"{EDITIONS_TITLE}: {'; '.join(editions())}.")
     return "\n".join(lines)
 
 
@@ -120,6 +132,8 @@ def to_markdown(report: Report) -> str:
         basis = f" _({f.basis})_" if f.basis else ""
         out.append(f"- **{f.level.label}** — {f.message}{basis}")
     out += [""] + _label_lines(report, md=True) + [f"> {DISCLAIMER}"]
+    if editions():
+        out += ["", f"_{EDITIONS_TITLE}: {'; '.join(editions())}._"]
     return "\n".join(out)
 
 

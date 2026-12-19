@@ -54,15 +54,24 @@
     else if (has("sgr_label_none") || r.sgr_label?.compared === false) left.push("сверить этикетку с утверждённой в СГР вручную (в реестре нет её текста)");
     else if (has("sgr_label_partial") || r.sgr_label?.partial === true) left.push("сверить состав с приложением к СГР вручную (в реестре только часть этикетки)");
     else if (!r.sgr_label) left.push("сверить этикетку с утверждённой в СГР (нет данных о сверке с записью реестра)");
+    else if (r.sgr_label.composition_missing) left.push("сверить состав этикетки с СГР (на этикетке не найден перечень «Состав:» — состав не сравнивался)");
     else if (r.sgr_label.composition === false) left.push("сверить состав с приложением к СГР вручную (состав с записью реестра не сравнивался)");
     const doubts = (meta.doubts || []).length;
     if (doubts) left.push(`сверить с фото места, где ИИ сомневается (${doubts})`);
     // итог не «соответствует», а причина в списке не названа — «готово» всё равно не выводится
     if (!left.length && !/^СООТВЕТСТВУЕТ/.test(String(r.verdict || ""))) left.push(`итог проверки — «${r.verdict || "нет итога"}»: устранить причины`);
-    return { ready: !left.length, left, note: PRINT_NOTE,
-      status: left.length ? `Не готово к печати — осталось: ${left.join("; ")}.`
-        : "Готово к печати по данным программы: замечаний нет, ручных пунктов нет, СГР сверено с реестром." };
+    return { ready: !left.length, left, note: PRINT_NOTE, status: readinessText(left) };
   }
+  /** Строка готовности по списку оставшегося — одна формулировка для карточки, истории, отчётов и XLSX. */
+  const readinessText = (left) => (left.length ? `Не готово к печати — осталось: ${left.join("; ")}.`
+    : "Готово к печати по данным программы: замечаний нет, ручных пунктов нет, СГР сверено с реестром.");
+
+  /** Редакции нормативных документов, по которым составлены справочники (rules.json → norm_editions): «ТР ТС 021/2011 — ред. от 22.04.2024». */
+  function editions(rules = root.BAD && root.BAD.data && root.BAD.data.rules) {
+    const items = rules && rules.norm_editions && Array.isArray(rules.norm_editions.items) ? rules.norm_editions.items : [];
+    return items.map((i) => `${i.short} — ${i.edition ? `ред. от ${i.edition}` : "без изменений"}`);
+  }
+  const EDITIONS_TITLE = "Редакции нормативных документов в справочниках программы";
 
   /** Единая модель отчёта для всех форматов. */
   function model(r, meta) {
@@ -120,6 +129,8 @@
       comps: withAmount.map((i) => ({ name: i.name, amount: `${num(i.amount)} ${i.unit}`, pct: i.label_pct != null ? num(i.label_pct) + "%" : "" })),
       compsNoAmount: r.ingredients.filter((i) => i.amount == null).map((i) => i.name),
       disclaimer: r.disclaimer, version: meta.version || "",
+      // по какой редакции сделан вывод (ТЗ .20): запись истории передаёт сохранённый список, новая проверка — действующий
+      editions: meta.editions || editions(),
     };
   }
 
@@ -284,6 +295,7 @@
       if (m.compsNoAmount.length) content.push({ text: [{ text: "Перечень компонентов на этикетке: ", bold: true }, m.compsNoAmount.join(", ") + "."], fontSize: 9, margin: [0, 2, 0, 6] });
     }
     content.push({ text: m.disclaimer, fontSize: 8, color: hex("muted"), margin: [0, 14, 0, 0] });
+    if (m.editions.length) content.push({ text: `${EDITIONS_TITLE}: ${m.editions.join("; ")}.`, fontSize: 7.5, color: hex("muted"), margin: [0, 4, 0, 0] });
 
     return {
       pageSize: "A4", pageMargins: [40, 46, 40, 50], content,
@@ -499,6 +511,7 @@
       if (m.compsNoAmount.length) children.push(p([run("Перечень компонентов на этикетке: ", { bold: true }), run(m.compsNoAmount.join(", ") + ".")], { spacing: { before: 120 } }));
     }
     children.push(p(run(m.disclaimer, { size: 16, color: COLORS.muted }), { spacing: { before: 300 } }));
+    if (m.editions.length) children.push(p(run(`${EDITIONS_TITLE}: ${m.editions.join("; ")}.`, { size: 15, color: COLORS.muted }), { spacing: { before: 80 } }));
 
     return new D.Document({
       creator: "Анализатор БАД", title: xmlSafe(`Отчёт о проверке БАД — ${m.product}`), description: xmlSafe(m.verdict),
@@ -528,5 +541,5 @@
     return { blob: new Blob([blob], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), name: fileName(m, "docx") };
   }
 
-  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition, printReadiness, PRINT_NOTE };
+  root.BadExport = { model, toPdf, toDocx, fileName, pdfDefinition, printReadiness, readinessText, editions, EDITIONS_TITLE, PRINT_NOTE };
 })(typeof window !== "undefined" ? window : globalThis);

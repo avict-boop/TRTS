@@ -92,8 +92,11 @@
     // нет подробностей сверки (старая запись) — по замечаниям: «нет текста» и «только часть» не дают сверенного состава
     const d = r.labelDiff, codes = new Set((r.findings || []).map((f) => f.code));
     const compared = d ? d.overall != null : !codes.has("sgr_label_none") && [...codes].some((c) => c.startsWith("sgr_label_"));
+    // на этикетке нет перечня «Состав:» (compositionMissing) — замечание есть, но состав с СГР не сравнивался: не «сверено»
     rep.sgr_label = r.status !== "found" ? null : { compared, partial: d ? !!d.partial : codes.has("sgr_label_partial"),
-      composition: d ? !!(d.composition || d.compositionMissing) : compared && !codes.has("sgr_label_partial") };
+      composition: d ? !!d.composition : compared && !codes.has("sgr_label_partial")
+        && !(r.findings || []).some((f) => f.code === "sgr_label_composition" && /не найден перечень «Состав:»/.test(f.message)),
+      ...(d && d.compositionMissing ? { composition_missing: true } : {}) };
   }
   /** «Как ИИ прочитал этикетку»: что вернул ИИ, проверки ответа, журнал для отладки. */
   function aiCard(ex) {
@@ -696,7 +699,10 @@
   function oldReportMd(h) {
     const sn = h.snap, when = new Date(h.date).toLocaleString("ru-RU");
     const LV = { critical: "Нарушение", warning: "Нужно уточнить / проверить", info: "Справочно" };
-    return [`# ${h.product || "Без названия"} — отчёт от ${when}`, "", `Итог: **${sn.verdict}**`, `Версия правил: ${h.rules || "—"}, приложения: ${h.app || "—"}`, "",
+    return [`# ${h.product || "Без названия"} — отчёт от ${when}`, "",  `Итог: **${sn.verdict}**`,
+      ...(h.ready ? [`Готовность к печати: ${BadExport.readinessText(h.ready.left || [])}`] : []),
+      `Версия правил: ${h.rules || "—"}, приложения: ${h.app || "—"}`,
+      ...(h.editions && h.editions.length ? [`${BadExport.EDITIONS_TITLE}: ${h.editions.join("; ")}`] : []), "",
       "## Дозы", "", ...sn.doses.map(([nm, lo, hi, u, up, note]) => `- ${nm}: ${lo === hi ? fmtNum(hi) : fmtNum(lo) + "–" + fmtNum(hi)} ${u}/сут` +
         (up != null ? `, предел ${fmtNum(up)} ${u}` : "") + (note ? ` (${note})` : "")),
       "", "## Замечания", "", ...sn.findings.map(([lv, , msg, basis]) => `- **${LV[lv] || lv}.** ${msg}${basis ? ` _Основание: ${basis}_` : ""}`),
@@ -831,6 +837,10 @@
       store.get("auditNoticeSeen", false) ? null : el("p", { class: "hint aud-notice" }, "Для аудита можно скачать журнал проверки: этапы, расчёты, проверки, обращения к ИИ и реестру, расхождения и ошибки. ",
         AUD.config.capture === "full" ? "Полный журнал включён: сохраняются и оригиналы с ответами ИИ." : "Оригиналы фото и необработанные ответы ИИ сохраняются, только если включить «Полный журнал для аудита» в настройках.")));
     nodes.push(el("p", { class: "disclaimer" }, r.disclaimer));
+    // по каким редакциям нормативных документов сделан вывод — как в отчётах и XLSX
+    const eds = BadExport.editions();
+    if (eds.length) nodes.push(el("details", { class: "info-box editions" }, el("summary", {}, BadExport.EDITIONS_TITLE),
+      el("ul", {}, ...eds.map((x) => el("li", {}, x)))));
     $("result").replaceChildren(...nodes);
     document.body.classList.add("has-report");
     prefetchFiles();
@@ -857,7 +867,9 @@
     textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
-    if (!currentAI || !currentAI.checks) return [];
+    // запись истории: ответа ИИ нет, сомнения сохранены вместе с проверкой — готовность та же, что была выдана
+    if (!currentAI) return restoredDoubts ? [...restoredDoubts] : [];
+    if (!currentAI.checks) return [];
     return [...new Set(currentAI.checks.filter((c) => c.level === "warning").map((c) => c.message.replace(/^ИИ сомневается:\s*/, "").replace(/\.+$/, "")))];
   }
   /** Исправленный текст этикетки для отчёта: отрезки (вставки, удаления) и «исправить вручную». */
