@@ -243,7 +243,8 @@
     if (file) { e.preventDefault(); dbg(`Вставлено изображение ${file.type}`); toTool(file, "буфер обмена"); }
   });
   document.addEventListener("paste", (e) => {
-    if ($("step-1").hidden || e.target === $("paste-zone") || !$("view-ref").hidden) return;
+    // другие экраны (пакет, история, настройки) вставку обрабатывают сами: иначе та же картинка запускала бы и проверку по одному
+    if (APP.view !== "check" || $("step-1").hidden || e.target === $("paste-zone")) return;
     const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
     if (file) { e.preventDefault(); toTool(file, "буфер обмена"); }
   });

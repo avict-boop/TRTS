@@ -27,7 +27,7 @@
     const forReport = report, owner = curRun, t = performance.now();
     const rev = owner ? owner.meta.revision_id || null : null, before = stamp(report, owner);
     const frozen = snapshot(report), meta = exportMeta();
-    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess }).status;
+    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess: reportGuess }).status;
     entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(frozen, meta).then(({ blob, name }) => {
       if (entry.dead || files[kind] !== entry || forReport !== report || owner !== curRun || stamp(report, owner) !== before)
         throw new StaleFile("Результат изменился, пока готовился файл — готовлю заново");
@@ -101,7 +101,7 @@
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
     // готовность к печати — сразу под итогом, как на экране и в PDF/Word
-    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess });
+    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess: reportGuess });
     const md = BadEngine.toMarkdown(report).split("\n"), at = md.findIndex((l) => l.startsWith("**Итог:**"));
     md.splice(at + 1, 0, "", `**${pr.status}**`, "", `_${pr.note}_`);
     const out = [md.join("\n")];
@@ -165,7 +165,7 @@
   }
   function downloadReport() {
     const blob = new Blob([reportMarkdown()], { type: "text/markdown" });
-    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess }).status });
+    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess: reportGuess }).status });
     const a = el("a", { href: URL.createObjectURL(blob), download: "анализ-бад.md" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);

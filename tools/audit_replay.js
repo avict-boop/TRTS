@@ -208,7 +208,7 @@ function replay(zipBytes, opts = {}) {
           const rep = engine.analyze(product);
           const text = inp.ai_data_for_textfindings ? String(inp.ai_data_for_textfindings.transcript || "") : "";
           if (text) {
-            const extra = BadAIExtract.textFindings(product, engine.productFromText(text), engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+            const { extra } = BadAIExtract.reconcile(rep, product, text, engine, BadTextPrep);
             if (extra.length) app.mergeFindings(extra, rep);
           }
           cores.set(s.analyzer_input_ref, rep);

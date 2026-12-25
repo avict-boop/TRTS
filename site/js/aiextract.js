@@ -449,7 +449,7 @@
     const basis = "Сверка распознавания ИИ с текстом этикетки";
     return mismatches(product, parsed, engine, rulesDose).map((m) => m.kind === "amount"
       ? { level: "warning", code: `ai_text_mismatch:${m.id}`, basis,
-          message: `«${m.name}»: в проверке ${m.ai} (прочитано ИИ), а в тексте этикетки — ${m.text}. Заключение по этому веществу предварительное: ` +
+          message: `«${m.name}»: в проверке ${m.ai} (прочитано ИИ или исправлено вручную), а в тексте этикетки — ${m.text}. Заключение по этому веществу предварительное: ` +
             "сверьте количество с этикеткой и исправьте на шаге «Текст» число или текст" }
       : m.kind === "basis"
         ? { level: "warning", code: "ai_text_mismatch:basis", basis,
@@ -462,37 +462,60 @@
       «возможно», а не нарушение (как при неподтверждённой дозе, но только для этого вещества). Меняет findings на месте. */
   const disputedIds = (extra) => new Set((extra || []).map((f) => /^ai_text_mismatch:(.+)$/.exec(f.code))
     .filter((m) => m && m[1] !== "basis" && m[1] !== "dose").map((m) => m[1]));
-  const overKey = (f) => `${f.code}|${f.group || ""}`;
+  /** Спорен режим приёма или основа количеств (ai_text_mismatch:dose/basis) — под вопросом суточная доза всех веществ. */
+  const doseDisputed = (extra) => (extra || []).some((f) => /^ai_text_mismatch:(?:dose|basis)$/.test(f.code || ""));
+  // группа — без числа приёмов: «Дети с 4 лет (1 в сутки)» и «… (2 в сутки)» — одна группа при разном приёме
+  const overKey = (f) => `${f.code}|${String(f.group || "").replace(/\s*\([^()]*в сутки\)\s*$/u, "")}`;
   /** Нарушения, которые не зависят от спорного числа (ТЗ .20): тот же продукт, но у спорных веществ — количества из текста
-   *  этикетки (разбор правилами). Превышение, которое есть и так, доказано обоими чтениями — сверка его не смягчает.
-   *  → Set ключей «код|группа» критичных превышений. */
-  function provenByText(product, parsed, engine, extra) {
-    const ids = disputedIds(extra);
-    if (!ids.size || !parsed) return new Set();
+   *  этикетки (разбор правилами), при спорном приёме — приём из текста (rulesDose). Превышение, которое есть и так,
+   *  доказано обоими чтениями — сверка его не смягчает. → Set ключей «код|группа» критичных превышений. */
+  function provenByText(product, parsed, engine, extra, rulesDose = null) {
+    const ids = disputedIds(extra), dose = doseDisputed(extra) && !product.dose_confirmed && rulesDose;
+    if ((!ids.size && !dose) || !parsed) return new Set();
     const nid = (i) => { const n = i.amount != null && i.unit ? engine.findNutrient(i.name) : null; return n ? n.id : null; };
     const alt = { ...product, ingredients: [...product.ingredients.filter((i) => !ids.has(nid(i))), ...(parsed.ingredients || []).filter((i) => ids.has(nid(i)))] };
+    if (dose) {
+      for (const k of ["units_per_day_min", "regimens", "dose_min_only", "dose_unverified"]) delete alt[k];
+      Object.assign(alt, { units_per_day: +rulesDose.perDay, amounts_per_unit: !!rulesDose.perUnit },
+        rulesDose.groups ? { regimens: rulesDose.groups } : {}, rulesDose.unverified ? { dose_unverified: rulesDose.unverified } : {},
+        rulesDose.minOnly ? { dose_min_only: rulesDose.minOnly } : {});
+    }
     let rep;
     try { rep = engine.analyze(alt); } catch { return new Set(); }
     return new Set(rep.findings.filter((f) => f.level === "critical" && /^(?:over_upper|child_over):/.test(f.code || "")).map(overKey));
   }
   /** Превышение по числу, которое расходится с текстом этикетки, — «возможно», если оно держится только на спорном числе.
+   *  Спорный режим приёма (doseOpen) — так же для всех веществ; число приёмов, которое указал человек, спорным не считается.
    *  proven — превышения, установленные и по числу из текста (provenByText): остаются нарушением. */
-  function demoteDisputed(findings, extra, proven = null) {
-    const ids = disputedIds(extra);
-    if (!ids.size) return 0;
+  function demoteDisputed(findings, extra, proven = null, { doseConfirmed = false } = {}) {
+    const ids = disputedIds(extra), doseOpen = doseDisputed(extra) && !doseConfirmed;
+    if (!ids.size && !doseOpen) return 0;
     let n = 0;
     for (const f of findings) {
       const m = f.level === "critical" && /^(over_upper|child_over):(.+)$/.exec(f.code || "");
-      if (!m || !ids.has(m[2])) continue;
+      if (!m || (!ids.has(m[2]) && !doseOpen)) continue;
+      const amount = ids.has(m[2]);
       if (proven && proven.has(overKey(f))) {
-        if (!/и по числу из текста этикетки/.test(f.message || "")) f.message = `${String(f.message || "").replace(/\.?\s*$/, "")}. Превышение есть и по числу из текста этикетки — вывод не зависит от спорного чтения`;
+        if (!/Превышение есть и по /.test(f.message || "")) f.message = `${String(f.message || "").replace(/\.?\s*$/, "")}. Превышение есть и по ${
+          !doseOpen ? "числу" : amount ? "числу и приёму" : "приёму"} из текста этикетки — вывод не зависит от спорного чтения`;
         continue;
       }
       f.level = "warning"; f.code = `${m[1]}_possible:${m[2]}`;
-      f.message = `${String(f.message || "").split(" — ")[0]} — число этого вещества расходится с текстом этикетки: превышение возможно, но не установлено; сверьте количество и колонку таблицы`;
+      f.message = `${String(f.message || "").split(" — ")[0]} — ${amount ? "число этого вещества расходится с текстом этикетки: превышение возможно, но не установлено; сверьте количество и колонку таблицы"
+        : "приём в сутки или основа количеств расходится с текстом этикетки: превышение возможно, но не установлено; сверьте режим приёма на шаге «Текст»"}`;
       n++;
     }
     return n;
+  }
+  /** Сверка проверки по анкете ИИ с текстом этикетки — одна для проверки по одному, пакета, истории и повтора по журналу
+   *  (tools/audit_replay.js): замечания о расхождениях, превышения по спорным данным — «возможно» (rep.findings — на месте).
+   *  prep — BadTextPrep. → { extra, softened, proven } ; extra добавляет вызывающий (mergeFindings). */
+  function reconcile(rep, product, text, engine, prep) {
+    const parsed = engine.productFromText(text), dose = prep.dosing(prep.stripWebNoise(text).text);
+    const extra = textFindings(product, parsed, engine, dose);
+    if (!extra.length) return { extra, softened: 0, proven: 0 };
+    const proven = provenByText(product, parsed, engine, extra, dose);
+    return { extra, softened: demoteDisputed(rep.findings, extra, proven, { doseConfirmed: !!product.dose_confirmed }), proven: proven.size };
   }
   // ---------- D09: повторное чтение спорных строк по координатам (вырезка из исходного фото, без первого ответа) ----------
   const REREAD_MASS = { "г": 1e6, "мг": 1e3, "мкг": 1 };
@@ -606,5 +629,5 @@
     return [...new Set((flat(aiTranscript).match(/\d+(?:\.\d+)?/g) || []))].filter((x) => !numVals(x).some((v) => src.has(v)));
   }
 
-  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, bindingConflicts, compareWithParser, mismatches, crossCheck, textFindings, demoteDisputed, provenByText, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
+  return { buildRequest, parseReply, shapeError, validate, toProduct, rereadTargets, rereadRect, buildRereadRequest, applyReread, rereadMark, keepShare, partialReason, factsOf, doseBasis, unitEquivalences, bindingConflicts, compareWithParser, mismatches, crossCheck, textFindings, demoteDisputed, provenByText, reconcile, missedActives, numbersNotIn, normUnit, flat, fmtFrac };
 });

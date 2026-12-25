@@ -131,7 +131,7 @@ out.applyRegistry = { counts: rep.counts, codes: rep.findings.map((f) => f.code)
 (async () => {
   let resolve;
   const state = { lastProduct: { label_text: "Продукт А: витамин D3 100 мкг." }, RULES: rules, aiText: null, aiKey: () => "sk-or-v1-proxy",
-    $: () => ({ value: "mock/model" }), refreshFixedBox: () => {}, dbg: () => {}, showError: () => {}, waitIn: () => () => {},
+    $: () => ({ value: "mock/model" }), refreshFixedBox: () => {}, notifyHook: () => {}, dbg: () => {}, showError: () => {}, waitIn: () => () => {},
     BadAIExtract: X, BadLabelFix: F, postAINoLimit: () => new Promise((r) => { resolve = r; }),
     curRun: null, auditAI: () => null };   // журнал аудита выключен: эта проверка — о гонке ответов
   const tc = vm.createContext(state);

@@ -18,7 +18,7 @@ EDITIONS_TITLE = "Редакции нормативных документов �
 
 
 def editions() -> list[str]:
-    return [f"{i['short']} — {'ред. от ' + i['edition'] if i.get('edition') else 'без изменений'}" for i in _EDITIONS]
+    return [f"{i['short']} — {'ред. от ' + i['edition'] if i.get('edition') else 'в тексте документа изменения не указаны'}" for i in _EDITIONS]
 
 
 LC_MARK = {"fail": "✗", "advice": "!", "manual": "?", "info": "i", "ok": "✓"}

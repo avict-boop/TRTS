@@ -100,7 +100,10 @@
   };
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
   let doseGuess = false, doseUnverified = null, doseMinOnly = null, reviewRegimens = null, reviewPerDayAuto = null, reviewPerDayMin = null;
-  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; });   // число подтвердил человек
+  let doseByUser = false;                      // приём в сутки или основу количеств указал человек (не ИИ и не разбор текста)
+  let reportGuess = false;                     // догадка ли режим приёма В ПОКАЗАННОМ отчёте: правка поля до «Проверить заново» отчёт не меняет
+  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; doseByUser = true; });   // число подтвердил человек
+  $("perunit").addEventListener("change", () => { doseByUser = true; });
   /** Режим приёма — догадка: не найден в тексте (принят 1 приём), единицы не связаны или частота не указана.
    *  Одно правило для экрана, истории, отчёта и пакета (ТЗ .20: одна оценка готовности на всех путях). */
   const doseGuessOf = (f) => (!!f.dose && f.dose.found === false && !String(f.dose.note || "").startsWith("Количества"))
@@ -132,7 +135,7 @@
     await dataReady;
     if (!engine) return;
     // новый разбор — сохранённые в истории сомнения ИИ и данные упаковки к нему не относятся (их восстанавливает openEntry после разбора)
-    restoredFacts = null; restoredDoubts = null;
+    restoredFacts = null; restoredDoubts = null; restoredAI = false;
     $("raw-text").value = text;
     lastSource = note || "";
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
@@ -160,7 +163,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
-    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseByUser = false; doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
@@ -347,6 +350,8 @@
       label_text: [...labelText, ...f.percentLines].join("\n"),
       // приём и таблица в несвязанных единицах (капли и мл без соотношения на этикетке): превышение — «возможно» (D01)
       ...(f.doseUnverified ? { dose_unverified: f.doseUnverified } : {}),
+      // приём указал человек на шаге «Текст» — расхождение с разбором текста его не отменяет
+      ...(f.doseByUser ? { dose_confirmed: true } : {}),
       // приём «от 1 до 2»: наименьшая суточная доза — пока поле «приёмов в сутки» не исправлено вручную
       ...(f.perDayMin > 0 && f.perDayMin < f.perDay && f.perDayAuto != null && Math.abs(f.perDay - f.perDayAuto) < 1e-9 && !regimensFor(f) ? { units_per_day_min: f.perDayMin } : {}),
       // частота приёма не указана («по 1 пастилке во время еды»): превышение при одном приёме — установлено, «в норме» — нет
@@ -369,7 +374,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
-    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseByUser = false; doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
@@ -384,10 +389,12 @@
     auditReviewBase("ai_extract");
     if (curRun) { curRun.route("review_ai"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_AI", component: "50-review", request_id: ex.call ? ex.call.id : null }); }
   }
-  $("reparse").addEventListener("click", () => {
+  $("reparse").addEventListener("click", async () => {
     currentAI = null;
+    const hook = runHook;                      // та же позиция пакета: новый разбор её текста обновит строку пакета
     if (curRun) { curRun.ev("reparse_rules", "completed", { actor: "user", reason_code: "USER_REPARSE" }); auditText(curRun, $("raw-text").value, "reparse_rules_text"); }
-    toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+    await toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+    runHook = hook;
   });
   // тот же путь, что пакетная проверка «Всё через ИИ» для текстовых позиций
   $("reparse-ai").addEventListener("click", async () => {
@@ -401,7 +408,9 @@
     try {
       const ex = await extractWithAI({ texts: [text], run }, status);
       if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_INPUT" }); return; }
+      const hook = runHook;
       await toReviewAI(ex);
+      runHook = hook;
     } catch (e) {
       dbg(`Разбор через ИИ не удался: ${e && (e.stack || e.message) || e}`, "error");
       showError(`${e.message || String(e)} Поля оставлены как были.`);
@@ -434,24 +443,21 @@
   }
   /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
       замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
-  function analyzeAIProduct(product, ex, run = null) {
+  function analyzeAIProduct(product, ex, run = null, srcText = null) {
     const sp = auditAnalyzeStart(run);
     const rep = engine.analyze(product);
     let extra = [];
-    if (ex && ex.data) {
-      const text = String(ex.data.transcript || "");
-      const parsed = engine.productFromText(text);
-      extra = BadAIExtract.textFindings(product, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+    // srcText — исходный текст на шаге «Текст» (его могли исправить) или из записи истории; иначе — расшифровка ИИ
+    const text = srcText != null ? String(srcText) : ex && ex.data ? String(ex.data.transcript || "") : null;
+    if (text != null) {
       // превышение по числу, которое расходится с текстом этикетки, — «возможно» (Хепалекс, колонка «2 капсулы»);
       // превышение, которое есть и по числу из текста (и в другой группе приёма), — остаётся нарушением (ТЗ .20)
-      if (extra.length) {
-        const before = rep.verdict, proven = BadAIExtract.provenByText(product, parsed, engine, extra);
-        const n = BadAIExtract.demoteDisputed(rep.findings, extra, proven);
-        dbg(`Сверка ИИ с текстом: смягчено ${n} превышений по спорному числу, подтверждено обоими чтениями — ${proven.size}; итог до сверки — «${before}»`);
-      }
+      const before = rep.verdict, rc = BadAIExtract.reconcile(rep, product, text, engine, BadTextPrep);
+      extra = rc.extra;
+      if (extra.length) dbg(`Сверка ИИ с текстом: смягчено ${rc.softened} превышений по спорным данным, подтверждено обоими чтениями — ${rc.proven}; итог до сверки — «${before}»`);
       if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
     }
-    auditAnalyzeEnd(run, sp, product, rep, ex, extra);
+    auditAnalyzeEnd(run, sp, product, rep, ex, extra, text);
     return rep;
   }
 
@@ -470,6 +476,9 @@
     return t ? `${t}: ${b}` : b;
   }).filter(Boolean);
   const rereadOf = (r) => { try { return r.dataset.reread ? JSON.parse(r.dataset.reread) : null; } catch { return null; } };
+  /** Строка «Процент суточной потребности…», которую программа добавляет к тексту по анкете ИИ, — не текст этикетки. */
+  const PCT_LINE_RE = /\n?Процент суточной потребности на этикетке: [^\n]*\s*$/u;
+  const labelSource = (t) => String(t || "").replace(PCT_LINE_RE, "");
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
@@ -477,7 +486,7 @@
       amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1", reread: rereadOf(r) }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
-      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified, doseMinOnly,
+      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified, doseMinOnly, doseByUser,
       regimens: reviewRegimens, perDayAuto: reviewPerDayAuto, perDayMin: reviewPerDayMin,
       percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
@@ -499,9 +508,9 @@
       return;
     }
     // приёмов в сутки — число или дробь («2», «0,5», «1/3»); другое не превращается молча в 0
-    const pd = $("perday"), pdBad = pd.value.trim() !== "" && !(num(pd.value) > 0);
+    const pd = $("perday"), pdBad = !(num(pd.value) > 0);
     pd.toggleAttribute("aria-invalid", pdBad);
-    if (pdBad) { showError(`Приёмов в сутки «${pd.value.trim()}» — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
+    if (pdBad) { showError(`${pd.value.trim() ? `Приёмов в сутки «${pd.value.trim()}»` : "Приёмов в сутки не указано"} — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
     const product = productFromReview();
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
@@ -510,7 +519,8 @@
     // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
     if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
     auditEdits(curRun, product);
-    report = analyzeAIProduct(product, currentAI, curRun); stale = false; aiText = null;
+    report = analyzeAIProduct(product, currentAI, curRun, currentAI || restoredAI ? labelSource($("raw-text").value) : null); stale = false; aiText = null;
+    reportGuess = doseGuess;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
@@ -519,10 +529,10 @@
     const base = recheckBaseFor(product), viaHistory = !!(base && replaceHistory && base.id === replaceHistory), savedId = saveHistory(product);
     recheck = base && base.id !== savedId ? { base, text: product.label_text, diff: recheckDiff(base, report, product.label_text),
       link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
-    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), pending: backend() ? ["registry"] : [],
+    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), pending: backend() ? ["registry"] : [],
       registry: registryAxes(null), recheck: recheck ? auditRecheck(curRun, recheck, product) : null });
     if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
-    if (runHook) runHook(report, product);
+    notifyHook();
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();

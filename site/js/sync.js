@@ -82,14 +82,16 @@
   }
 
   /** Объединить два состояния { entries, deleted }: записи по id (новее — по date), удалённые — нигде. */
+  // время последнего изменения записи: saved — содержание изменилось без новой проверки (ответил реестр, подтверждён приём)
+  const changedAt = (e) => (e.saved && String(e.saved) > String(e.date) ? String(e.saved) : String(e.date));
   function merge(a, b, max = 50, now = Date.now()) {
     const deleted = { ...(a.deleted || {}), ...(b.deleted || {}) };
     for (const [id, ts] of Object.entries(deleted)) if (now - ts > TOMBSTONE_DAYS * 864e5) delete deleted[id];
     const byId = new Map();
     for (const e of [...(a.entries || []), ...(b.entries || [])]) {
-      if (deleted[e.id] && deleted[e.id] >= Date.parse(e.date)) continue;   // удалено позже, чем проверено
+      if (deleted[e.id] && deleted[e.id] >= Date.parse(changedAt(e))) continue;   // удалено позже, чем проверено
       const cur = byId.get(e.id);
-      if (!cur || String(e.date) > String(cur.date)) byId.set(e.id, e);
+      if (!cur || changedAt(e) > changedAt(cur)) byId.set(e.id, e);
     }
     const entries = [...byId.values()].sort((x, y) => String(y.date).localeCompare(String(x.date))).slice(0, max);
     return { entries, deleted };

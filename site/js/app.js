@@ -14,8 +14,8 @@
 
   // ---------- журнал отладки ----------------------------------------------------
   // Пишется всегда (до 5000 строк); виден в панели «Журнал отладки» внизу формы и в консоли браузера.
-  const APP_VERSION = "2026-12-16.20";
-  const APP_BUILD = "81c1fab0bd78";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
+  const APP_VERSION = "2026-12-16.21";
+  const APP_BUILD = "80ab303466a7";                        // отпечаток сборки — вписывает tools/build_app.py (сверяется с version.json)
   const LOG = [];
   const T0 = performance.now();
   function dbg(msg, level = "debug") {
@@ -274,10 +274,10 @@
   /** Перед engine.analyze: продукт как есть (для воспроизведения), принятые факты, журнал движка. */
   let engineLog = null;
   function auditAnalyzeStart(run) { engineLog = run ? [] : null; return run ? run.span("analyze", { component: "engine.js", version: window.BAD.rulesHash || null }) : null; }
-  function auditAnalyzeEnd(run, span, product, rep, ex, extraFindings = []) {
+  function auditAnalyzeEnd(run, span, product, rep, ex, extraFindings = [], srcText = null) {
     if (!run) { engineLog = null; return; }
     const lines = engineLog || []; engineLog = null;
-    const pref = run.put(`analysis/product-${(run.meta.nRev || 0) + 1}.json`, { product, ai_data_for_textfindings: ex && ex.data ? { transcript: ex.data.transcript || "" } : null,
+    const pref = run.put(`analysis/product-${(run.meta.nRev || 0) + 1}.json`, { product, ai_data_for_textfindings: srcText != null ? { transcript: srcText } : ex && ex.data ? { transcript: ex.data.transcript || "" } : null,
       engine: "js", rules_hash: window.BAD.rulesHash || null }, { purpose: "analyzer_input", sensitivity: "label_content" });
     run.put(`analysis/engine-log-${(run.meta.nRev || 0) + 1}.txt`, lines.join("\n"), { purpose: "engine_log", sensitivity: "label_content" });
     for (const i of product.ingredients) {
@@ -1413,8 +1413,10 @@
   const entryId = (text, perDay, comp = "") => { let h = 2166136261; for (const ch of `${perDay}|${text}${comp ? "|" + comp : ""}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
   /** Состав, как его проверили (с правками на шаге «Текст» и разделом этикетки у каждой строки). */
   const compSnapshot = (product) => product.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct,
-    raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
-  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null, ctx = rep === report ? { doubts: aiDoubts(), doseGuess } : {}) {
+    raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}),
+    // пометки строки — часть проверки: диапазон, минус, повторное чтение; без них замечания о них пропадали при открытии
+    ...(i.amount_min != null ? { amount_min: i.amount_min } : {}), ...(i.negative ? { negative: true } : {}), ...(i.reread ? { reread: i.reread } : {}) }));
+  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null, ctx = rep === report ? { doubts: aiDoubts(), doseGuess: reportGuess, ai: !!currentAI || restoredAI } : {}) {
     const comp = compSnapshot(product);
     // готовность к печати — той же функцией и с теми же входами, что карточка, отчёт и XLSX (ТЗ .20)
     const pr = BadExport.printReadiness(rep, { doubts: ctx.doubts || [], doseGuess: !!ctx.doseGuess });
@@ -1429,7 +1431,8 @@
       // режим приёма, как его приняли при проверке: догадка, несвязанные единицы, только минимум, группы, диапазон —
       // открытие из истории восстанавливает их, а не считает число приёмов подтверждённым
       dose: { guess: !!ctx.doseGuess, unverified: product.dose_unverified || null, minOnly: product.dose_min_only || null,
-        regimens: product.regimens || null, perDayMin: product.units_per_day_min ?? null },
+        regimens: product.regimens || null, perDayMin: product.units_per_day_min ?? null, confirmed: !!product.dose_confirmed },
+      ai: !!ctx.ai,                            // состав прочитал ИИ: при открытии он снова сверяется с текстом этикетки
       doubts: ctx.doubts || [], ready: { ready: pr.ready, left: pr.left }, editions: BadExport.editions(),
       // журнал аудита: какой запуск дал эту запись; товар — по product_id, а не по названию
       run_id: run ? run.id : prev.run_id || null, product_id: run ? run.meta.product_id : prev.product_id || null, revision_id: run ? run.meta.revision_id : null,
@@ -1438,6 +1441,10 @@
     const extra = [];
     // та же проверка без изменений — прежняя дата сохраняется (простое открытие из истории её не переписывает)
     if (prev.id && prev.rules === entry.rules && prev.verdict === entry.verdict) entry.date = prev.date;
+    // дата прежняя, а содержание другое (ответил реестр, подтвердили приём) — отметка изменения: по ней другие
+    // устройства берут свежую запись, а не возвращают старую
+    const body = ({ saved, date, run_id, revision_id, ...x }) => JSON.stringify(x);
+    if (prev.id && entry.date === prev.date) { if (body(prev) !== body(entry)) entry.saved = new Date().toISOString(); else if (prev.saved) entry.saved = prev.saved; }
     // правила обновились — прежний протокол остаётся отдельной записью, пересчёт ссылается на него
     if (prev.id && prev.rules && entry.rules && prev.rules !== entry.rules) {
       const oldId = `${prev.id}-${String(prev.rules).slice(0, 8)}`;
@@ -1572,7 +1579,7 @@
   }
 
   // синхронизация: свой сервер (/api) или Cloudflare Worker (rules.json → backend.url)
-  let serverApi = null, syncTimer = 0, syncBusy = false, syncInfo = { state: "off" };
+  let serverApi = null, syncTimer = 0, syncBusy = false, syncAgain = false, syncInfo = { state: "off" };
   const backend = () => serverApi || (window.BAD.data && window.BAD.data.rules.backend && window.BAD.data.rules.backend.url) || null;
   const syncKey = () => store.get(SYNC_KEY, null);
   const syncLink = (key) => `${location.origin}${location.pathname}#sync=${key}`;
@@ -1582,13 +1589,16 @@
   }
   async function syncNow() {
     const key = syncKey();
-    if (!key || !backend() || syncBusy) return;
+    if (!key || !backend()) return;
+    if (syncBusy) { syncAgain = true; return; }   // изменения во время обмена — отправить следующим обменом
     syncBusy = true; syncInfo = { state: "busy" }; if (APP.view === "history") renderSync();
     const t = performance.now();
     try {
       const r = await BadSync.syncNow({ base: backend(), key, local: histState(), max: HISTORY_MAX });
-      setHistState(r.state);
-      await syncPhotos(r.state, key);
+      // пока шёл обмен, проверка могла добавить или удалить запись: ответ сервера объединяется с тем, что есть сейчас
+      const now = BadSync.merge(histState(), r.state, HISTORY_MAX);
+      setHistState(now);
+      await syncPhotos(now, key);
       syncInfo = { state: "ok", at: new Date() };
       dbg(`Синхронизация истории: ${r.state.entries.length} записей, версия ${r.rev}${r.pushed ? ", отправлено" : ""}, ${Math.round(performance.now() - t)} мс`);
     } catch (e) {
@@ -1596,6 +1606,7 @@
       dbg(`Синхронизация истории не удалась: ${e.message}`, "warn");
     } finally {
       syncBusy = false;
+      if (syncAgain) { syncAgain = false; syncSoon(200); }
       if (APP.view === "history") renderHistory();
     }
   }
@@ -1707,7 +1718,7 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun, dose, doubts }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun, dose, doubts, aiSource, edited }) {
     location.hash = "#check";
     // повторная проверка — новый запуск со ссылкой на прежний (из истории или позиции пакета)
     // запуск журнала — не «run»: это имя функции проверки, которую openEntry вызывает в конце
@@ -1717,7 +1728,16 @@
     if (entry && !entry.run_id) aRun.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (сделана до версии 2026-12-16.4): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(aRun, ai.data && ai.data.transcript || "", "saved_ai_transcript");
       if (!ai.run) { Object.defineProperty(ai, "run", { value: aRun, enumerable: false, configurable: true }); }
-      await toReviewAI(ai); }
+      await toReviewAI(ai);
+      // текст или разделы позиции исправлены при прошлом открытии — показать исправленное, а не ответ ИИ
+      if (edited && text) {
+        const raw = labelSource(text);
+        if (raw.trim() !== String($("raw-text").value).trim()) {
+          const f = fieldsFromText(raw);
+          $("raw-text").value = raw; $("sec-list").replaceChildren(...(f.secs.length ? f.secs : [{ title: "", body: "" }]).map(secRow));
+          reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
+        }
+      } }
     else await fromText(text, note, { keepRun: true, origin: entry ? "history_entry" : "reopen_text" });
     if (comp && comp.length) {               // сохранённый проверенный состав — вместо повторного разбора текста
       $("comp-list").replaceChildren(...comp.filter((i) => i.amount != null).map(compRow));
@@ -1727,6 +1747,7 @@
     }
     restoredFacts = facts || null;
     restoredDoubts = !ai && Array.isArray(doubts) ? doubts : null;
+    restoredAI = !ai && !!aiSource;
     openedEntry = entry || null;
     let file = photoFile || null;
     if (!file && photoFid) {
@@ -1746,10 +1767,10 @@
         // сохранённый режим приёма (запись .20 и позиция пакета): догадка остаётся догадкой, диапазон и группы — как при проверке
         doseGuess = !!dose.guess; doseUnverified = dose.unverified || null; doseMinOnly = dose.minOnly || null;
         reviewRegimens = dose.regimens || null; reviewPerDayMin = dose.perDayMin ?? null;
-        reviewPerDayAuto = reviewRegimens || reviewPerDayMin != null ? perDay : null;
+        reviewPerDayAuto = reviewRegimens || reviewPerDayMin != null ? perDay : null; doseByUser = !!dose.confirmed;
       } else if (parsed == null || Math.abs(parsed - perDay) > 1e-9) {
         // число приёмов отличается от прочитанного из текста — его указал человек: подтверждено
-        doseGuess = false; doseUnverified = null; doseMinOnly = null; reviewRegimens = null; reviewPerDayAuto = null; reviewPerDayMin = null;
+        doseGuess = false; doseUnverified = null; doseMinOnly = null; reviewRegimens = null; reviewPerDayAuto = null; reviewPerDayMin = null; doseByUser = true;
       }   // старая запись с тем же числом, что в тексте, — признаки разбора (догадка, диапазон) остаются
     }
     if (perUnit != null) $("perunit").checked = perUnit;
@@ -1766,13 +1787,23 @@
         ? `Из истории: проверка от ${when} («${h.verdict}»). Правила с тех пор обновлены — результат пересчитан по действующим.`
         : `Из истории: проверка от ${when} — состав в том виде, в каком он проверялся.`;
     return openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
-      comp: h.comp, facts: h.facts, note, entry: h, dose: h.dose || null, doubts: h.doubts || null });
+      comp: h.comp, facts: h.facts, note, entry: h, dose: h.dose || null, doubts: h.doubts || null,
+      // записи до .21 без отметки — по замечаниям сверки ИИ с текстом
+      aiSource: h.ai ?? (h.findings || []).some((f) => /^ai_text_mismatch:/.test(f[1])) });
   };
   let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
+  /** Кто открыл проверку (пакет) — получает отчёт, реестр и всё, от чего зависят строка пакета и XLSX. */
+  function notifyHook() {
+    if (!runHook || !report) return;
+    const st = regState && regState.report === report ? regState : null, sgr = aiSgrFor(st);
+    runHook(report, lastProduct, st, { doseGuess: reportGuess, doseWhy: lastProduct.dose_unverified || lastProduct.dose_min_only || null,
+      ai: currentAI, historyId: replaceHistory, textCheck: !!(aiText && aiText.data), sgrAI: !!(sgr && sgr.data) });
+  }
   let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
   let recheck = null;                          // { base, diff } — сравнение с прежней проверкой этого товара
   let openedEntry = null;                      // запись, открытая из истории (её отчёт в исходном виде)
   let restoredFacts = null;                    // что ИИ видел на упаковке (ЕАС, «Честный знак») — из записи истории
+  let restoredAI = false;                      // запись истории: состав прочитан ИИ — снова сверить его с текстом этикетки
   let restoredDoubts = null;                   // сомнения ИИ при распознавании — из записи истории (ответа ИИ в ней нет)
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;
@@ -2071,7 +2102,8 @@
     if (file) { e.preventDefault(); dbg(`Вставлено изображение ${file.type}`); toTool(file, "буфер обмена"); }
   });
   document.addEventListener("paste", (e) => {
-    if ($("step-1").hidden || e.target === $("paste-zone") || !$("view-ref").hidden) return;
+    // другие экраны (пакет, история, настройки) вставку обрабатывают сами: иначе та же картинка запускала бы и проверку по одному
+    if (APP.view !== "check" || $("step-1").hidden || e.target === $("paste-zone")) return;
     const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
     if (file) { e.preventDefault(); toTool(file, "буфер обмена"); }
   });
@@ -2189,7 +2221,10 @@
   };
   // режим приёма не найден в тексте и взят 1 приём — пока число не исправили вручную (подтвердили), это догадка
   let doseGuess = false, doseUnverified = null, doseMinOnly = null, reviewRegimens = null, reviewPerDayAuto = null, reviewPerDayMin = null;
-  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; });   // число подтвердил человек
+  let doseByUser = false;                      // приём в сутки или основу количеств указал человек (не ИИ и не разбор текста)
+  let reportGuess = false;                     // догадка ли режим приёма В ПОКАЗАННОМ отчёте: правка поля до «Проверить заново» отчёт не меняет
+  $("perday").addEventListener("input", () => { doseGuess = false; doseUnverified = null; doseMinOnly = null; doseByUser = true; });   // число подтвердил человек
+  $("perunit").addEventListener("change", () => { doseByUser = true; });
   /** Режим приёма — догадка: не найден в тексте (принят 1 приём), единицы не связаны или частота не указана.
    *  Одно правило для экрана, истории, отчёта и пакета (ТЗ .20: одна оценка готовности на всех путях). */
   const doseGuessOf = (f) => (!!f.dose && f.dose.found === false && !String(f.dose.note || "").startsWith("Количества"))
@@ -2221,7 +2256,7 @@
     await dataReady;
     if (!engine) return;
     // новый разбор — сохранённые в истории сомнения ИИ и данные упаковки к нему не относятся (их восстанавливает openEntry после разбора)
-    restoredFacts = null; restoredDoubts = null;
+    restoredFacts = null; restoredDoubts = null; restoredAI = false;
     $("raw-text").value = text;
     lastSource = note || "";
     // скриншот сайта: блоки «Похожие товары», «Отзывы»… содержат чужие составы — разбираем без них
@@ -2249,7 +2284,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     const d = f.dose;
     $("perday").value = perDayText(d.perDay); $("perunit").checked = d.perUnit;
-    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseByUser = false; doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     $("perday-hint").textContent = d.found === false && !d.note.startsWith("Количества")
       ? "Режим приёма в тексте не найден — укажите, сколько таблеток/капсул/порций принимается в сутки (сейчас 1)."
@@ -2436,6 +2471,8 @@
       label_text: [...labelText, ...f.percentLines].join("\n"),
       // приём и таблица в несвязанных единицах (капли и мл без соотношения на этикетке): превышение — «возможно» (D01)
       ...(f.doseUnverified ? { dose_unverified: f.doseUnverified } : {}),
+      // приём указал человек на шаге «Текст» — расхождение с разбором текста его не отменяет
+      ...(f.doseByUser ? { dose_confirmed: true } : {}),
       // приём «от 1 до 2»: наименьшая суточная доза — пока поле «приёмов в сутки» не исправлено вручную
       ...(f.perDayMin > 0 && f.perDayMin < f.perDay && f.perDayAuto != null && Math.abs(f.perDay - f.perDayAuto) < 1e-9 && !regimensFor(f) ? { units_per_day_min: f.perDayMin } : {}),
       // частота приёма не указана («по 1 пастилке во время еды»): превышение при одном приёме — установлено, «в норме» — нет
@@ -2458,7 +2495,7 @@
     reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
     if (p.name) $("pname").value = toReview.autoName = f.name;    // иначе — как разобрал toReview (то же, что f.name)
     $("perday").value = perDayText(f.perDay); $("perunit").checked = f.perUnit;
-    doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
+    doseByUser = false; doseGuess = doseGuessOf(f); doseUnverified = f.doseUnverified; doseMinOnly = f.doseMinOnly;
     reviewRegimens = f.regimens; reviewPerDayAuto = f.perDayAuto; reviewPerDayMin = f.perDayMin ?? null;
     const d = ex.data.dosing || {}, b = ex.data.amount_basis || {};
     $("perday-hint").textContent = `ИИ: ${p.basisNote.replace(/\.$/, "")}.${b.evidence ? ` «${b.evidence}».` : ""}${d.evidence ? ` Приём: «${d.evidence.slice(0, 120)}».` : ""}` +
@@ -2473,10 +2510,12 @@
     auditReviewBase("ai_extract");
     if (curRun) { curRun.route("review_ai"); curRun.ev("review_form", "completed", { reason_code: "FILLED_BY_AI", component: "50-review", request_id: ex.call ? ex.call.id : null }); }
   }
-  $("reparse").addEventListener("click", () => {
+  $("reparse").addEventListener("click", async () => {
     currentAI = null;
+    const hook = runHook;                      // та же позиция пакета: новый разбор её текста обновит строку пакета
     if (curRun) { curRun.ev("reparse_rules", "completed", { actor: "user", reason_code: "USER_REPARSE" }); auditText(curRun, $("raw-text").value, "reparse_rules_text"); }
-    toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+    await toReview($("raw-text").value, "Текст разобран заново правилами (без ИИ).");
+    runHook = hook;
   });
   // тот же путь, что пакетная проверка «Всё через ИИ» для текстовых позиций
   $("reparse-ai").addEventListener("click", async () => {
@@ -2490,7 +2529,9 @@
     try {
       const ex = await extractWithAI({ texts: [text], run }, status);
       if (run !== curRun) { if (ex.call) ex.call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_INPUT" }); return; }
+      const hook = runHook;
       await toReviewAI(ex);
+      runHook = hook;
     } catch (e) {
       dbg(`Разбор через ИИ не удался: ${e && (e.stack || e.message) || e}`, "error");
       showError(`${e.message || String(e)} Поля оставлены как были.`);
@@ -2523,24 +2564,21 @@
   }
   /** Продукт → отчёт. Продукт из анкеты ИИ: количества и приём, расходящиеся с текстом этикетки (разбор правилами), —
       замечанием в итог (заключение предварительное), а не только строкой журнала. Одно для проверки по одному и для пакета. */
-  function analyzeAIProduct(product, ex, run = null) {
+  function analyzeAIProduct(product, ex, run = null, srcText = null) {
     const sp = auditAnalyzeStart(run);
     const rep = engine.analyze(product);
     let extra = [];
-    if (ex && ex.data) {
-      const text = String(ex.data.transcript || "");
-      const parsed = engine.productFromText(text);
-      extra = BadAIExtract.textFindings(product, parsed, engine, BadTextPrep.dosing(BadTextPrep.stripWebNoise(text).text));
+    // srcText — исходный текст на шаге «Текст» (его могли исправить) или из записи истории; иначе — расшифровка ИИ
+    const text = srcText != null ? String(srcText) : ex && ex.data ? String(ex.data.transcript || "") : null;
+    if (text != null) {
       // превышение по числу, которое расходится с текстом этикетки, — «возможно» (Хепалекс, колонка «2 капсулы»);
       // превышение, которое есть и по числу из текста (и в другой группе приёма), — остаётся нарушением (ТЗ .20)
-      if (extra.length) {
-        const before = rep.verdict, proven = BadAIExtract.provenByText(product, parsed, engine, extra);
-        const n = BadAIExtract.demoteDisputed(rep.findings, extra, proven);
-        dbg(`Сверка ИИ с текстом: смягчено ${n} превышений по спорному числу, подтверждено обоими чтениями — ${proven.size}; итог до сверки — «${before}»`);
-      }
+      const before = rep.verdict, rc = BadAIExtract.reconcile(rep, product, text, engine, BadTextPrep);
+      extra = rc.extra;
+      if (extra.length) dbg(`Сверка ИИ с текстом: смягчено ${rc.softened} превышений по спорным данным, подтверждено обоими чтениями — ${rc.proven}; итог до сверки — «${before}»`);
       if (extra.length) { mergeFindings(extra, rep); dbg(`Расхождения проверки с текстом этикетки: ${extra.map((f) => f.message).join(" | ")}`, "warn"); }
     }
-    auditAnalyzeEnd(run, sp, product, rep, ex, extra);
+    auditAnalyzeEnd(run, sp, product, rep, ex, extra, text);
     return rep;
   }
 
@@ -2559,6 +2597,9 @@
     return t ? `${t}: ${b}` : b;
   }).filter(Boolean);
   const rereadOf = (r) => { try { return r.dataset.reread ? JSON.parse(r.dataset.reread) : null; } catch { return null; } };
+  /** Строка «Процент суточной потребности…», которую программа добавляет к тексту по анкете ИИ, — не текст этикетки. */
+  const PCT_LINE_RE = /\n?Процент суточной потребности на этикетке: [^\n]*\s*$/u;
+  const labelSource = (t) => String(t || "").replace(PCT_LINE_RE, "");
   function productFromReview() {
     const rows = [...$("comp-list").children, ...$("comp-list-2").children].map((r) => ({
       name: r.querySelector(".c-name").value, amount: num(r.querySelector(".c-amount").value), unit: r.querySelector("select").value,
@@ -2566,7 +2607,7 @@
       amount_min: r.dataset.min ? +r.dataset.min : null, negative: r.dataset.neg === "1", reread: rereadOf(r) }));
     const secs = [...$("sec-list").children].map((r) => ({ title: r.querySelector(".s-title").value, body: r.querySelector("textarea").value }));
     return productFromFields({ rows, secs, secsEdited: secsNow().join("\n") !== reviewSecs.init, compBlock: reviewSecs.block,
-      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified, doseMinOnly,
+      rawText: $("raw-text").value, name: $("pname").value, perDay: num($("perday").value), perUnit: $("perunit").checked, doseUnverified, doseMinOnly, doseByUser,
       regimens: reviewRegimens, perDayAuto: reviewPerDayAuto, perDayMin: reviewPerDayMin,
       percentLines: aiPercentLines(), facts: currentAI ? factsFromAI(currentAI) : restoredFacts });
   }
@@ -2588,9 +2629,9 @@
       return;
     }
     // приёмов в сутки — число или дробь («2», «0,5», «1/3»); другое не превращается молча в 0
-    const pd = $("perday"), pdBad = pd.value.trim() !== "" && !(num(pd.value) > 0);
+    const pd = $("perday"), pdBad = !(num(pd.value) > 0);
     pd.toggleAttribute("aria-invalid", pdBad);
-    if (pdBad) { showError(`Приёмов в сутки «${pd.value.trim()}» — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
+    if (pdBad) { showError(`${pd.value.trim() ? `Приёмов в сутки «${pd.value.trim()}»` : "Приёмов в сутки не указано"} — укажите число больше нуля или дробь, например 2, 0,5 или 1/3`); pd.focus(); return; }
     const product = productFromReview();
     if (!product.ingredients.length) { showError("Добавьте хотя бы один компонент состава"); return; }
     dbg(`=== Проверка: ${product.ingredients.length} компонентов, ${product.units_per_day} приёмов/сут ===`);
@@ -2599,7 +2640,8 @@
     // повторный запуск после правки — та же проверка, новая ревизия; правки — в журнал
     if (curRun.meta.revision_id) curRun.ev("rerun_after_edit", "completed", { actor: "user", reason_code: "USER_RERUN" });
     auditEdits(curRun, product);
-    report = analyzeAIProduct(product, currentAI, curRun); stale = false; aiText = null;
+    report = analyzeAIProduct(product, currentAI, curRun, currentAI || restoredAI ? labelSource($("raw-text").value) : null); stale = false; aiText = null;
+    reportGuess = doseGuess;
     lastProduct = product; regState = null; aiSgr = null;
     if (currentAI) currentAI.log.final = { note: "что проверено после правки на шаге «Текст»", verdict: report.verdict, counts: report.counts,
       product: { name: product.name, units_per_day: product.units_per_day, amounts_per_unit: product.amounts_per_unit,
@@ -2608,10 +2650,10 @@
     const base = recheckBaseFor(product), viaHistory = !!(base && replaceHistory && base.id === replaceHistory), savedId = saveHistory(product);
     recheck = base && base.id !== savedId ? { base, text: product.label_text, diff: recheckDiff(base, report, product.label_text),
       link: viaHistory ? "opened_from_history" : "same_name_and_sgr" } : null;
-    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), pending: backend() ? ["registry"] : [],
+    auditRevision(curRun, "core", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), pending: backend() ? ["registry"] : [],
       registry: registryAxes(null), recheck: recheck ? auditRecheck(curRun, recheck, product) : null });
     if (openedEntry && openedEntry.id !== savedId && openedEntry.id !== (base && base.id)) openedEntry = null;
-    if (runHook) runHook(report, product);
+    notifyHook();
     dbg(`Проверка заняла ${Math.round(performance.now() - ta)} мс`);
     filter = "all";
     render();
@@ -2645,8 +2687,9 @@
     if (!registryUrl()) {
       regState = { report: forReport, status: "manual", number: nums[0] && nums[0].raw };
       if (run) { run.ev("registry", "unavailable", { reason_code: "NO_SERVER", message: "сервер программы не подключён — сверка с реестром вручную" });
-        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), reportGuess), registry: registryAxes(regState) });
         run.finish("succeeded"); }
+      notifyHook();
       if (nums.length) render(); return;
     }
     regState = { report: forReport, status: "loading", number: nums[0] && nums[0].raw };
@@ -2667,17 +2710,18 @@
         const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, { status: r.status, number: r.number || null, axes: registryAxes(r),
           record: r.record || null, labelDiff: r.labelDiff || null, findings: r.findings }, { purpose: "registry_result", sensitivity: "public_registry" });
         sp.end("completed", { output_refs: [ref], reason_code: r.status });
-        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
+        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
           recheck: recheck ? auditRecheck(run, recheck, product) : null });
         run.route("registry");
         run.finish("succeeded");   // обязательные этапы пройдены; сверки ИИ и выгрузки — новыми ревизиями того же запуска
       }
-      if (runHook) runHook(report, product, regState);
+      notifyHook();
     } catch (e) {
       if (forReport !== report) return;
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
       regState = { report: forReport, status: "error", number: regState.number, error: e.message };
       applyRegistry(report, registryError(e.message));
+      notifyHook();
       if (recheck) recheck.diff = recheckDiff(recheck.base, report, recheck.text);
       saveHistory(product);
       if (run) {
@@ -2686,7 +2730,7 @@
         run.conflict({ type: "REGISTRY_STATE", stage: "registry", left_ref: run.ref("registry_numbers.jsonl"), right_ref: null, expected_relation: "registry_answered",
           observed: `реестр не ответил: ${e.message}`, status: "insufficient_data", impact: { numeric: "none", verdict: "needs_review", readiness: "not_ready", wording: "sgr_registry_error" },
           context: "сервис недоступен — найденность документа, его действие и соответствие этикетки неизвестны", evidence_refs: [run.ref("registry_requests.jsonl")] });
-        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(regState) });
         run.finish("partial", { reason_code: "REGISTRY_ERROR" });
       }
     }
@@ -2905,8 +2949,8 @@
       if (call) call.end("failed", { reason_code: "ERROR", message: e.message });
     }
     if (!aiSgr || aiSgr.st !== st) { if (call && next.data) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }     // пока ждали — новая проверка
-    aiSgr = next; refreshSgrCard(true);
-    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(st),
+    aiSgr = next; refreshSgrCard(true); notifyHook();
+    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(st),
       aiSgr: { overall: next.data.overall ?? null, score_note: next.data.scoreNote || null, level: next.data.level || null, level_by_score: next.data.levelByScore || null,
         capped: !!next.data.capped, cap_reasons: next.data.capReasons || [], conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
   }
@@ -3231,7 +3275,7 @@
         call.adoption({ data: d, accepted_typos: cs.applied, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
           blocked_sgr_conflict: cs.items.filter((x) => x.decision === "blocked_sgr_conflict").length, rejected_not_found: cs.not_found });
         call.end("applied");
-        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
+        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
           aiText: { typos: d.typos.length, accepted: cs.applied, truncated: !!d.truncated, call_id: call.id } });
         uiAfter = run;          // снимок экрана — после перерисовки черновика (ниже)
       }
@@ -3241,7 +3285,7 @@
       dbg(`Проверка текста ИИ: ${e.message}`, "error");
       aiText = { error: e.message };
     }
-    refreshFixedBox();
+    refreshFixedBox(); notifyHook();
     if (uiAfter && uiAfter === curRun) auditUI(uiAfter);   // что увидел пользователь в окончательной ревизии
   }
   function refreshFixedBox() {
@@ -3352,7 +3396,7 @@
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
-    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess });
+    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess: reportGuess });
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + "."))),
       el("div", { class: "print-note " + (pr.ready ? "ready" : "not-ready") }, el("p", { class: "print-status" }, pr.status), el("p", { class: "hint" }, pr.note))];
@@ -3489,8 +3533,9 @@
     return null;
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
-    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, acceptedTypos()),
-    textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
+    // приём — тот, с которым посчитан показанный отчёт, а не поле, которое могли изменить после проверки
+    perDay: lastProduct ? lastProduct.units_per_day : num($("perday").value), perUnit: lastProduct ? lastProduct.amounts_per_unit : $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, acceptedTypos()),
+    textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess: reportGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
     // запись истории: ответа ИИ нет, сомнения сохранены вместе с проверкой — готовность та же, что была выдана
@@ -3539,7 +3584,7 @@
     const forReport = report, owner = curRun, t = performance.now();
     const rev = owner ? owner.meta.revision_id || null : null, before = stamp(report, owner);
     const frozen = snapshot(report), meta = exportMeta();
-    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess }).status;
+    const readiness = BadExport.printReadiness(frozen, { doubts: aiDoubts(), doseGuess: reportGuess }).status;
     entry.promise = (kind === "pdf" ? BadExport.toPdf : BadExport.toDocx)(frozen, meta).then(({ blob, name }) => {
       if (entry.dead || files[kind] !== entry || forReport !== report || owner !== curRun || stamp(report, owner) !== before)
         throw new StaleFile("Результат изменился, пока готовился файл — готовлю заново");
@@ -3613,7 +3658,7 @@
   /** Отчёт текстом: как в приложении — исправленный текст, «исправить вручную», проверка текста ИИ, сомнения ИИ. */
   function reportMarkdown() {
     // готовность к печати — сразу под итогом, как на экране и в PDF/Word
-    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess });
+    const pr = BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess: reportGuess });
     const md = BadEngine.toMarkdown(report).split("\n"), at = md.findIndex((l) => l.startsWith("**Итог:**"));
     md.splice(at + 1, 0, "", `**${pr.status}**`, "", `_${pr.note}_`);
     const out = [md.join("\n")];
@@ -3677,7 +3722,7 @@
   }
   function downloadReport() {
     const blob = new Blob([reportMarkdown()], { type: "text/markdown" });
-    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess }).status });
+    auditOutput(curRun, "md", blob, "анализ-бад.md", { readiness: BadExport.printReadiness(report, { doubts: aiDoubts(), doseGuess: reportGuess }).status });
     const a = el("a", { href: URL.createObjectURL(blob), download: "анализ-бад.md" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -4317,7 +4362,7 @@
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI, doseGuessOf,
     analyzeProduct: async (p, ex = null, run = null) => { await dataReady; return analyzeAIProduct(p, ex, run); },
     audit: AUD, newRun, auditFile, auditText, auditRevision, readinessOf, registryAxes, auditDialog: (o) => auditDialog(o), auditOutput, auditDeliverBatch,
-    ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
+    ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, compSnapshot, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey, ownKey,

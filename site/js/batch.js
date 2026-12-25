@@ -82,7 +82,7 @@
 
   // ---------- проверка одного продукта ---------------------------------------------------
   async function processItem(it, mode) {
-    it.state = "work"; it.pct = 0; it.error = null; it.ai = null; renderItem(it);
+    it.state = "work"; it.pct = 0; it.error = null; it.ai = null; it.note = null; it.warn = null; it.edited = false; it.textCheck = false; it.sgrAI = false; renderItem(it);
     const images = it.sources.filter((s) => s.kind === "image"), textSrc = it.sources.filter((s) => s.kind === "text");
     // новый запуск на каждую обработку позиции (повтор после ошибки — новый run_id со ссылкой на прежний)
     let run = null;
@@ -214,7 +214,7 @@
     // итог в журнале ИИ — после реестра: замечания реестра меняют итог, журнал должен совпадать с отчётом
     if (it.ai) it.ai.log.final = { verdict: report.verdict, counts: report.counts, registry: it.registry ? it.registry.status : null,
       findings: report.findings.filter((f) => f.level !== "ok").map((f) => `${f.level} ${f.code}: ${f.message}`) };
-    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run, { doubts: aiDoubtsOf(it), doseGuess: it.doseFound === false });
+    if ($("batch-history").checked) it.histId = A().saveHistory(product, report, it.photo, run, { doubts: aiDoubtsOf(it), doseGuess: it.doseFound === false, ai: !!it.ai });
     it.scope = scopeOf(it);
     if (run) {
       run.set({ check_scope: it.scope });
@@ -237,7 +237,7 @@
       A().showError("Вставьте ключ OpenRouter."); return;
     }
     A().showError("");
-    running = true; stopFlag = false; setRunning(true);
+    running = true; stopFlag = false; setRunning(true); renderAll();
     const t0 = performance.now();
     A().dbg(`=== Пакет: ${todo.length} продуктов, распознавание: ${mode} ===`);
     // фото через ИИ — по два одновременно
@@ -246,6 +246,8 @@
     const worker = async () => {
       while (queue.length && !stopFlag) {
         const it = queue.shift();
+        // убрали из очереди или уже проверили, открыв вручную, — не распознавать (и не платить за ИИ) ещё раз
+        if (!items.includes(it) || (it.state !== "wait" && it.state !== "error")) continue;
         try { await processItem(it, mode); }
         catch (e) {
           it.state = "error"; it.error = e.message || String(e); it.status = ""; renderItem(it);
@@ -299,7 +301,8 @@
         it.registry && it.registry.status === "error" ? "реестр не ответил — СГР не проверен" : "",
         it.warn ? "текст PDF из скрытого слоя — сверьте с изображением" : "",
         // D17: в пакете не выполнялись корректор и сверка с СГР моделью — итог не полный
-        it.scope && it.scope.text_check !== "done" && it.scope.sgr_ai !== "done" ? "без проверки текста ИИ и сверки с СГР ИИ" : "",
+        it.scope ? [[it.scope.text_check, "без проверки текста ИИ"], [it.scope.sgr_ai, "без сверки с СГР ИИ"]].filter(([s]) => s !== "done").map(([, t]) => t)
+          .join(" и ").replace(" и без сверки", " и сверки") : "",
         // режим приёма не найден или взят наибольший из нескольких — пересчёт на сутки надо проверить
         it.doseFound === false ? (it.doseWhy ? `приём не установлен: ${it.doseWhy}` : "режим приёма не найден — принят 1 приём в сутки, проверьте") : /наибольш|предел/.test(it.doseNote || "") ? `приём: ${it.doseNote}` : ""].filter(Boolean).join(" · ");
     } else if (it.state === "error") sub = `Ошибка: ${it.error}`;
@@ -320,7 +323,7 @@
   /** Несколько скриншотов одного товара → один продукт: источники объединяются, проверка — заново. */
   function joinPrev(it) {
     const i = items.indexOf(it);
-    if (i < 1) return;
+    if (i < 1 || running) return;
     const prev = items[i - 1];
     prev.sources = [...prev.sources, ...it.sources];
     Object.assign(prev, { state: "wait", status: describe(prev.sources), text: null, report: null, product: null, registry: null, error: null, pct: 0,
@@ -331,7 +334,7 @@
   }
   function renderItem(it) {
     const old = $("batch-list").querySelector(`[data-id="${it.id}"]`);
-    if (old) old.replaceWith(itemNode(it)); else $("batch-list").append(itemNode(it));
+    if (old) old.replaceWith(itemNode(it)); else if (items.includes(it)) $("batch-list").append(itemNode(it));
     renderStats();
   }
   function renderAll() {
@@ -376,13 +379,21 @@
     }
     A().openEntry({ ai: it.ai, text, name: it.report ? it.product.name : it.name, perDay: it.perDay, perUnit: it.perUnit, note: `Из пакетной проверки: ${it.name}.${it.warn ? " " + it.warn : ""}`,
       photoFile: photo ? photo.file : null, historyId: it.histId, run: it.run || null,
+      // правки прошлого открытия (состав, текст) — на месте, а не первый ответ ИИ
+      ...(it.edited && it.product ? { edited: true, comp: A().compSnapshot(it.product) } : {}),
       // режим приёма позиции — как в строке пакета и XLSX (не «подтверждён» только потому, что число передано)
       dose: it.product ? { guess: it.doseFound === false, unverified: it.product.dose_unverified || null, minOnly: it.product.dose_min_only || null,
-        regimens: it.product.regimens || null, perDayMin: it.product.units_per_day_min ?? null } : null,
-      onRun: (report, product, reg) => {
-        it.report = report; it.product = product; it.text = product.label_text; it.perDay = product.units_per_day;
-        if (reg) it.registry = reg;
-        it.state = "done"; it.error = null; renderItem(it);
+        regimens: it.product.regimens || null, perDayMin: it.product.units_per_day_min ?? null, confirmed: !!it.product.dose_confirmed } : null,
+      // строка пакета, XLSX и архив — по тому же, что на экране: приём, сомнения ИИ, реестр, что выполнено
+      onRun: (report, product, reg, ctx = {}) => {
+        const sig = (p) => JSON.stringify([A().compSnapshot(p), p.label_text]);
+        if (!it.product || sig(it.product) !== sig(product)) it.edited = true;
+        if (it.perDay !== product.units_per_day) it.doseNote = "";
+        Object.assign(it, { report, product, text: product.label_text, perDay: product.units_per_day, perUnit: product.amounts_per_unit,
+          doseFound: !ctx.doseGuess, doseWhy: ctx.doseWhy || null, ai: ctx.ai || null, histId: ctx.historyId || it.histId,
+          registry: reg || { report, status: "not_requested" }, textCheck: !!ctx.textCheck, sgrAI: !!ctx.sgrAI, state: "done", error: null });
+        it.scope = scopeOf(it);
+        renderItem(it); saveBatchManifest();
       } });
   }
 

@@ -181,10 +181,10 @@
   /** Перед engine.analyze: продукт как есть (для воспроизведения), принятые факты, журнал движка. */
   let engineLog = null;
   function auditAnalyzeStart(run) { engineLog = run ? [] : null; return run ? run.span("analyze", { component: "engine.js", version: window.BAD.rulesHash || null }) : null; }
-  function auditAnalyzeEnd(run, span, product, rep, ex, extraFindings = []) {
+  function auditAnalyzeEnd(run, span, product, rep, ex, extraFindings = [], srcText = null) {
     if (!run) { engineLog = null; return; }
     const lines = engineLog || []; engineLog = null;
-    const pref = run.put(`analysis/product-${(run.meta.nRev || 0) + 1}.json`, { product, ai_data_for_textfindings: ex && ex.data ? { transcript: ex.data.transcript || "" } : null,
+    const pref = run.put(`analysis/product-${(run.meta.nRev || 0) + 1}.json`, { product, ai_data_for_textfindings: srcText != null ? { transcript: srcText } : ex && ex.data ? { transcript: ex.data.transcript || "" } : null,
       engine: "js", rules_hash: window.BAD.rulesHash || null }, { purpose: "analyzer_input", sensitivity: "label_content" });
     run.put(`analysis/engine-log-${(run.meta.nRev || 0) + 1}.txt`, lines.join("\n"), { purpose: "engine_log", sensitivity: "label_content" });
     for (const i of product.ingredients) {

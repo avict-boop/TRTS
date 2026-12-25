@@ -35,7 +35,7 @@ const range = (src, a, b) => { const i = src.indexOf(a); if (i < 0) throw new Er
 S.stale_pdf = async () => {
   const logged = [], resolvers = [];
   const c = vm.createContext({ console, structuredClone, JSON, performance: { now: () => 0 }, URL: { createObjectURL: () => "blob:x", revokeObjectURL: () => {} },
-    File: class { constructor(parts, name) { this.name = name; } }, MIME: { pdf: "application/pdf" }, aiDoubts: () => [], doseGuess: null,
+    File: class { constructor(parts, name) { this.name = name; } }, MIME: { pdf: "application/pdf" }, aiDoubts: () => [], reportGuess: null,
     exportMeta: () => ({}), dbg: () => {}, auditOutput: (run, kind, blob, name, extra) => logged.push({ kind, ...extra }),
     BadExport: { printReadiness: (r) => ({ status: r.counts.warning ? "Требует проверки" : "Можно печатать" }),
       toPdf: (r) => new Promise((res) => resolvers.push(() => res({ blob: { size: 1, verdict: r.verdict }, name: "a.pdf" }))) } });

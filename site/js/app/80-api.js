@@ -34,7 +34,7 @@
     extractWithAI, productFromAI, productFromAIReview, aiCard, factsFromAI, doseGuessOf,
     analyzeProduct: async (p, ex = null, run = null) => { await dataReady; return analyzeAIProduct(p, ex, run); },
     audit: AUD, newRun, auditFile, auditText, auditRevision, readinessOf, registryAxes, auditDialog: (o) => auditDialog(o), auditOutput, auditDeliverBatch,
-    ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
+    ocrToText, analyzeText, registryCheck, applyRegistry, registryError, saveHistory, compSnapshot, openEntry, summaryOf, registryFact, sgrLabelFact, deliver,
     dbg, showError, el, icon, plural, dataReady, IS_IOS, STANDALONE, version: APP_VERSION, groups: GROUPS, groupOf, fixedTextFor, fixedFor,
     recogMode, hasServerVision: () => !$("recog-server-wrap").hidden, backend,
     aiKey, ownKey,

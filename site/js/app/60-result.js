@@ -19,8 +19,9 @@
     if (!registryUrl()) {
       regState = { report: forReport, status: "manual", number: nums[0] && nums[0].raw };
       if (run) { run.ev("registry", "unavailable", { reason_code: "NO_SERVER", message: "сервер программы не подключён — сверка с реестром вручную" });
-        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        auditRevision(run, "registry_unavailable", { report: forReport, readiness: readinessOf(forReport, aiDoubts(), reportGuess), registry: registryAxes(regState) });
         run.finish("succeeded"); }
+      notifyHook();
       if (nums.length) render(); return;
     }
     regState = { report: forReport, status: "loading", number: nums[0] && nums[0].raw };
@@ -41,17 +42,18 @@
         const ref = run.put(`registry/result-${(run.meta.nRev || 0) + 1}.json`, { status: r.status, number: r.number || null, axes: registryAxes(r),
           record: r.record || null, labelDiff: r.labelDiff || null, findings: r.findings }, { purpose: "registry_result", sensitivity: "public_registry" });
         sp.end("completed", { output_refs: [ref], reason_code: r.status });
-        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
+        auditRevision(run, "registry", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(r), sgrLabel: r.labelDiff ? { overall: r.labelDiff.overall ?? null, partial: !!r.labelDiff.partial } : null,
           recheck: recheck ? auditRecheck(run, recheck, product) : null });
         run.route("registry");
         run.finish("succeeded");   // обязательные этапы пройдены; сверки ИИ и выгрузки — новыми ревизиями того же запуска
       }
-      if (runHook) runHook(report, product, regState);
+      notifyHook();
     } catch (e) {
       if (forReport !== report) return;
       dbg(`Реестр ЕАЭС недоступен: ${e.message}`, "warn");
       regState = { report: forReport, status: "error", number: regState.number, error: e.message };
       applyRegistry(report, registryError(e.message));
+      notifyHook();
       if (recheck) recheck.diff = recheckDiff(recheck.base, report, recheck.text);
       saveHistory(product);
       if (run) {
@@ -60,7 +62,7 @@
         run.conflict({ type: "REGISTRY_STATE", stage: "registry", left_ref: run.ref("registry_numbers.jsonl"), right_ref: null, expected_relation: "registry_answered",
           observed: `реестр не ответил: ${e.message}`, status: "insufficient_data", impact: { numeric: "none", verdict: "needs_review", readiness: "not_ready", wording: "sgr_registry_error" },
           context: "сервис недоступен — найденность документа, его действие и соответствие этикетки неизвестны", evidence_refs: [run.ref("registry_requests.jsonl")] });
-        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState) });
+        auditRevision(run, "registry_error", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(regState) });
         run.finish("partial", { reason_code: "REGISTRY_ERROR" });
       }
     }
@@ -279,8 +281,8 @@
       if (call) call.end("failed", { reason_code: "ERROR", message: e.message });
     }
     if (!aiSgr || aiSgr.st !== st) { if (call && next.data) call.end("discarded_stale", { target_run_id: run && run.id, reason_code: "NEW_CHECK" }); return; }     // пока ждали — новая проверка
-    aiSgr = next; refreshSgrCard(true);
-    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(st),
+    aiSgr = next; refreshSgrCard(true); notifyHook();
+    if (call && next.data) { call.end("applied"); auditRevision(run, "ai_sgr", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(st),
       aiSgr: { overall: next.data.overall ?? null, score_note: next.data.scoreNote || null, level: next.data.level || null, level_by_score: next.data.levelByScore || null,
         capped: !!next.data.capped, cap_reasons: next.data.capReasons || [], conflict: next.data.conflict || null, call_id: call.id } }); auditUI(run); }
   }
@@ -605,7 +607,7 @@
         call.adoption({ data: d, accepted_typos: cs.applied, manual_only: d.typos.filter((t) => t.found && (t.amount || t.meaning)).length,
           blocked_sgr_conflict: cs.items.filter((x) => x.decision === "blocked_sgr_conflict").length, rejected_not_found: cs.not_found });
         call.end("applied");
-        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), doseGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
+        auditRevision(run, "ai_text", { report, readiness: readinessOf(report, aiDoubts(), reportGuess), registry: registryAxes(regState && regState.report === report ? regState : null),
           aiText: { typos: d.typos.length, accepted: cs.applied, truncated: !!d.truncated, call_id: call.id } });
         uiAfter = run;          // снимок экрана — после перерисовки черновика (ниже)
       }
@@ -615,7 +617,7 @@
       dbg(`Проверка текста ИИ: ${e.message}`, "error");
       aiText = { error: e.message };
     }
-    refreshFixedBox();
+    refreshFixedBox(); notifyHook();
     if (uiAfter && uiAfter === curRun) auditUI(uiAfter);   // что увидел пользователь в окончательной ревизии
   }
   function refreshFixedBox() {
@@ -726,7 +728,7 @@
     const summary = summaryOf(r);
     lastSummary = summary + ".";
     const photoBtn = photoUrl ? el("button", { type: "button", class: "btn ghost small view-photo", onclick: openPhoto }, "Сверить с фото") : null;
-    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess });
+    const pr = BadExport.printReadiness(r, { doubts: aiDoubts(), doseGuess: reportGuess });
     const nodes = [el("div", { class: "verdict v-" + kind, role: "status" }, icon(kind),
       el("div", {}, el("h2", { class: "verdict-title", tabindex: "-1", id: "verdict-title" }, r.verdict), el("p", {}, summary + "."))),
       el("div", { class: "print-note " + (pr.ready ? "ready" : "not-ready") }, el("p", { class: "print-status" }, pr.status), el("p", { class: "hint" }, pr.note))];
@@ -863,8 +865,9 @@
     return null;
   };
   const exportMeta = () => ({ product: report.product, summary: lastSummary, source: lastSource.trim(), version: APP_VERSION, registry: registryFact(), sgrLabel: sgrLabelFact(),
-    perDay: num($("perday").value), perUnit: $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, acceptedTypos()),
-    textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess });
+    // приём — тот, с которым посчитан показанный отчёт, а не поле, которое могли изменить после проверки
+    perDay: lastProduct ? lastProduct.units_per_day : num($("perday").value), perUnit: lastProduct ? lastProduct.amounts_per_unit : $("perunit").checked, groups: GROUPS, groupOf, fixed: fixedFor(report, lastProduct, acceptedTypos()),
+    textCheck: aiText && aiText.data ? { ...aiText.data, typos: aiText.data.typos.map((t) => ({ ...t, decision: typoDecision(t) })), model: aiText.model } : null, doubts: aiDoubts(), doseGuess: reportGuess });
   /** Сомнения ИИ при распознавании («Проверьте по фото» на шаге «Текст»). */
   function aiDoubts() {
     // запись истории: ответа ИИ нет, сомнения сохранены вместе с проверкой — готовность та же, что была выдана

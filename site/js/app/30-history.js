@@ -87,8 +87,10 @@
   const entryId = (text, perDay, comp = "") => { let h = 2166136261; for (const ch of `${perDay}|${text}${comp ? "|" + comp : ""}`) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return "h" + h.toString(36); };
   /** Состав, как его проверили (с правками на шаге «Текст» и разделом этикетки у каждой строки). */
   const compSnapshot = (product) => product.ingredients.map((i) => ({ name: i.name, amount: i.amount, unit: i.unit, label_pct: i.label_pct,
-    raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}) }));
-  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null, ctx = rep === report ? { doubts: aiDoubts(), doseGuess } : {}) {
+    raw: i.raw, block: i.block || 0, ...(i.role ? { role: i.role } : {}),
+    // пометки строки — часть проверки: диапазон, минус, повторное чтение; без них замечания о них пропадали при открытии
+    ...(i.amount_min != null ? { amount_min: i.amount_min } : {}), ...(i.negative ? { negative: true } : {}), ...(i.reread ? { reread: i.reread } : {}) }));
+  function saveHistory(product, rep = report, file = currentFile, run = rep === report ? curRun : null, ctx = rep === report ? { doubts: aiDoubts(), doseGuess: reportGuess, ai: !!currentAI || restoredAI } : {}) {
     const comp = compSnapshot(product);
     // готовность к печати — той же функцией и с теми же входами, что карточка, отчёт и XLSX (ТЗ .20)
     const pr = BadExport.printReadiness(rep, { doubts: ctx.doubts || [], doseGuess: !!ctx.doseGuess });
@@ -103,7 +105,8 @@
       // режим приёма, как его приняли при проверке: догадка, несвязанные единицы, только минимум, группы, диапазон —
       // открытие из истории восстанавливает их, а не считает число приёмов подтверждённым
       dose: { guess: !!ctx.doseGuess, unverified: product.dose_unverified || null, minOnly: product.dose_min_only || null,
-        regimens: product.regimens || null, perDayMin: product.units_per_day_min ?? null },
+        regimens: product.regimens || null, perDayMin: product.units_per_day_min ?? null, confirmed: !!product.dose_confirmed },
+      ai: !!ctx.ai,                            // состав прочитал ИИ: при открытии он снова сверяется с текстом этикетки
       doubts: ctx.doubts || [], ready: { ready: pr.ready, left: pr.left }, editions: BadExport.editions(),
       // журнал аудита: какой запуск дал эту запись; товар — по product_id, а не по названию
       run_id: run ? run.id : prev.run_id || null, product_id: run ? run.meta.product_id : prev.product_id || null, revision_id: run ? run.meta.revision_id : null,
@@ -112,6 +115,10 @@
     const extra = [];
     // та же проверка без изменений — прежняя дата сохраняется (простое открытие из истории её не переписывает)
     if (prev.id && prev.rules === entry.rules && prev.verdict === entry.verdict) entry.date = prev.date;
+    // дата прежняя, а содержание другое (ответил реестр, подтвердили приём) — отметка изменения: по ней другие
+    // устройства берут свежую запись, а не возвращают старую
+    const body = ({ saved, date, run_id, revision_id, ...x }) => JSON.stringify(x);
+    if (prev.id && entry.date === prev.date) { if (body(prev) !== body(entry)) entry.saved = new Date().toISOString(); else if (prev.saved) entry.saved = prev.saved; }
     // правила обновились — прежний протокол остаётся отдельной записью, пересчёт ссылается на него
     if (prev.id && prev.rules && entry.rules && prev.rules !== entry.rules) {
       const oldId = `${prev.id}-${String(prev.rules).slice(0, 8)}`;
@@ -246,7 +253,7 @@
   }
 
   // синхронизация: свой сервер (/api) или Cloudflare Worker (rules.json → backend.url)
-  let serverApi = null, syncTimer = 0, syncBusy = false, syncInfo = { state: "off" };
+  let serverApi = null, syncTimer = 0, syncBusy = false, syncAgain = false, syncInfo = { state: "off" };
   const backend = () => serverApi || (window.BAD.data && window.BAD.data.rules.backend && window.BAD.data.rules.backend.url) || null;
   const syncKey = () => store.get(SYNC_KEY, null);
   const syncLink = (key) => `${location.origin}${location.pathname}#sync=${key}`;
@@ -256,13 +263,16 @@
   }
   async function syncNow() {
     const key = syncKey();
-    if (!key || !backend() || syncBusy) return;
+    if (!key || !backend()) return;
+    if (syncBusy) { syncAgain = true; return; }   // изменения во время обмена — отправить следующим обменом
     syncBusy = true; syncInfo = { state: "busy" }; if (APP.view === "history") renderSync();
     const t = performance.now();
     try {
       const r = await BadSync.syncNow({ base: backend(), key, local: histState(), max: HISTORY_MAX });
-      setHistState(r.state);
-      await syncPhotos(r.state, key);
+      // пока шёл обмен, проверка могла добавить или удалить запись: ответ сервера объединяется с тем, что есть сейчас
+      const now = BadSync.merge(histState(), r.state, HISTORY_MAX);
+      setHistState(now);
+      await syncPhotos(now, key);
       syncInfo = { state: "ok", at: new Date() };
       dbg(`Синхронизация истории: ${r.state.entries.length} записей, версия ${r.rev}${r.pushed ? ", отправлено" : ""}, ${Math.round(performance.now() - t)} мс`);
     } catch (e) {
@@ -270,6 +280,7 @@
       dbg(`Синхронизация истории не удалась: ${e.message}`, "warn");
     } finally {
       syncBusy = false;
+      if (syncAgain) { syncAgain = false; syncSoon(200); }
       if (APP.view === "history") renderHistory();
     }
   }
@@ -381,7 +392,7 @@
     if (confirm(`Удалить всю историю проверок ${where}?`)) deleteHistory(history().map((h) => h.id));
   });
   /** Открыть проверку в мастере (из истории или пакета): текст разбирается заново, фото — рядом для сверки. */
-  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun, dose, doubts }) {
+  async function openEntry({ text, name, perDay, perUnit, note, photoFile, photoFid, thumb, onRun, historyId, ai, comp, facts, entry, run: parentRun, dose, doubts, aiSource, edited }) {
     location.hash = "#check";
     // повторная проверка — новый запуск со ссылкой на прежний (из истории или позиции пакета)
     // запуск журнала — не «run»: это имя функции проверки, которую openEntry вызывает в конце
@@ -391,7 +402,16 @@
     if (entry && !entry.run_id) aRun.add("trace_gaps", { reason_code: "LEGACY_ENTRY", message: "запись истории без журнала аудита (сделана до версии 2026-12-16.4): прежний запуск восстановить нельзя — прежние входы, ответы ИИ и правки не сохранены" });
     if (ai) { currentFile = null; if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = null; auditText(aRun, ai.data && ai.data.transcript || "", "saved_ai_transcript");
       if (!ai.run) { Object.defineProperty(ai, "run", { value: aRun, enumerable: false, configurable: true }); }
-      await toReviewAI(ai); }
+      await toReviewAI(ai);
+      // текст или разделы позиции исправлены при прошлом открытии — показать исправленное, а не ответ ИИ
+      if (edited && text) {
+        const raw = labelSource(text);
+        if (raw.trim() !== String($("raw-text").value).trim()) {
+          const f = fieldsFromText(raw);
+          $("raw-text").value = raw; $("sec-list").replaceChildren(...(f.secs.length ? f.secs : [{ title: "", body: "" }]).map(secRow));
+          reviewSecs.init = secsNow().join("\n"); reviewSecs.block = f.compBlock;
+        }
+      } }
     else await fromText(text, note, { keepRun: true, origin: entry ? "history_entry" : "reopen_text" });
     if (comp && comp.length) {               // сохранённый проверенный состав — вместо повторного разбора текста
       $("comp-list").replaceChildren(...comp.filter((i) => i.amount != null).map(compRow));
@@ -401,6 +421,7 @@
     }
     restoredFacts = facts || null;
     restoredDoubts = !ai && Array.isArray(doubts) ? doubts : null;
+    restoredAI = !ai && !!aiSource;
     openedEntry = entry || null;
     let file = photoFile || null;
     if (!file && photoFid) {
@@ -420,10 +441,10 @@
         // сохранённый режим приёма (запись .20 и позиция пакета): догадка остаётся догадкой, диапазон и группы — как при проверке
         doseGuess = !!dose.guess; doseUnverified = dose.unverified || null; doseMinOnly = dose.minOnly || null;
         reviewRegimens = dose.regimens || null; reviewPerDayMin = dose.perDayMin ?? null;
-        reviewPerDayAuto = reviewRegimens || reviewPerDayMin != null ? perDay : null;
+        reviewPerDayAuto = reviewRegimens || reviewPerDayMin != null ? perDay : null; doseByUser = !!dose.confirmed;
       } else if (parsed == null || Math.abs(parsed - perDay) > 1e-9) {
         // число приёмов отличается от прочитанного из текста — его указал человек: подтверждено
-        doseGuess = false; doseUnverified = null; doseMinOnly = null; reviewRegimens = null; reviewPerDayAuto = null; reviewPerDayMin = null;
+        doseGuess = false; doseUnverified = null; doseMinOnly = null; reviewRegimens = null; reviewPerDayAuto = null; reviewPerDayMin = null; doseByUser = true;
       }   // старая запись с тем же числом, что в тексте, — признаки разбора (догадка, диапазон) остаются
     }
     if (perUnit != null) $("perunit").checked = perUnit;
@@ -440,13 +461,23 @@
         ? `Из истории: проверка от ${when} («${h.verdict}»). Правила с тех пор обновлены — результат пересчитан по действующим.`
         : `Из истории: проверка от ${when} — состав в том виде, в каком он проверялся.`;
     return openEntry({ text: h.text, name: h.product, perDay: h.perDay, perUnit: h.perUnit, photoFid: h.photo, thumb: h.thumb, historyId: h.id,
-      comp: h.comp, facts: h.facts, note, entry: h, dose: h.dose || null, doubts: h.doubts || null });
+      comp: h.comp, facts: h.facts, note, entry: h, dose: h.dose || null, doubts: h.doubts || null,
+      // записи до .21 без отметки — по замечаниям сверки ИИ с текстом
+      aiSource: h.ai ?? (h.findings || []).some((f) => /^ai_text_mismatch:/.test(f[1])) });
   };
   let runHook = null;                          // кто открыл проверку (пакет) — узнает о повторной проверке после правки
+  /** Кто открыл проверку (пакет) — получает отчёт, реестр и всё, от чего зависят строка пакета и XLSX. */
+  function notifyHook() {
+    if (!runHook || !report) return;
+    const st = regState && regState.report === report ? regState : null, sgr = aiSgrFor(st);
+    runHook(report, lastProduct, st, { doseGuess: reportGuess, doseWhy: lastProduct.dose_unverified || lastProduct.dose_min_only || null,
+      ai: currentAI, historyId: replaceHistory, textCheck: !!(aiText && aiText.data), sgrAI: !!(sgr && sgr.data) });
+  }
   let replaceHistory = null;                   // запись истории, которую заменит повторная проверка
   let recheck = null;                          // { base, diff } — сравнение с прежней проверкой этого товара
   let openedEntry = null;                      // запись, открытая из истории (её отчёт в исходном виде)
   let restoredFacts = null;                    // что ИИ видел на упаковке (ЕАС, «Честный знак») — из записи истории
+  let restoredAI = false;                      // запись истории: состав прочитан ИИ — снова сверить его с текстом этикетки
   let restoredDoubts = null;                   // сомнения ИИ при распознавании — из записи истории (ответа ИИ в ней нет)
 
   let currentFile = null, photoUrl = null, hasReview = false, stale = false;

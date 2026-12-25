@@ -69,7 +69,7 @@
   /** Редакции нормативных документов, по которым составлены справочники (rules.json → norm_editions): «ТР ТС 021/2011 — ред. от 22.04.2024». */
   function editions(rules = root.BAD && root.BAD.data && root.BAD.data.rules) {
     const items = rules && rules.norm_editions && Array.isArray(rules.norm_editions.items) ? rules.norm_editions.items : [];
-    return items.map((i) => `${i.short} — ${i.edition ? `ред. от ${i.edition}` : "без изменений"}`);
+    return items.map((i) => `${i.short} — ${i.edition ? `ред. от ${i.edition}` : "в тексте документа изменения не указаны"}`);
   }
   const EDITIONS_TITLE = "Редакции нормативных документов в справочниках программы";
 
